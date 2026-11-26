@@ -7,6 +7,13 @@
 #   setup.sh   — (required) root-run custom build steps (dnf install, config, etc.)
 #                DNF installs must use: --disableplugin=subscription-manager --disablerepo='*' --enablerepo='ubi-*'
 #   instance/  — (optional) extra files, COPYed to /home/botuser/app/instance/
+#
+# Hermetic builds: every command that fetches packages or files over the
+# network sources /cachi2/cachi2.env first. The Konflux prefetch-dependencies
+# task writes that file when a PipelineRun sets hermetic: "true" with a
+# prefetch-input; it exports variables that point pip/npm/go modules (and RPM
+# consumers) at the prefetched, hash-verified dependencies. The guard keeps
+# non-hermetic and local builds byte-for-byte unchanged when the file is absent.
 
 # Build the coordinator bundle and the pinned OpenCode executable. The runtime
 # image remains UBI-based; the Node executable, its shared runtime libraries,
@@ -21,7 +28,8 @@ COPY dev-bot/coordinator/ ./
 # install.
 # These shared libraries are copied into the runtime image below; patch them here
 # too so they cannot overwrite updated runtime RPMs with vulnerable base copies.
-RUN dnf --disableplugin=subscription-manager --disablerepo='*' --enablerepo='ubi-*' upgrade -y \
+RUN if [ -f /cachi2/cachi2.env ]; then . /cachi2/cachi2.env; fi \
+    && dnf --disableplugin=subscription-manager --disablerepo='*' --enablerepo='ubi-*' upgrade -y \
     && dnf clean all \
     && rm -rf node_modules dist \
     && npm ci --no-audit --no-fund \
@@ -35,7 +43,8 @@ RUN dnf --disableplugin=subscription-manager --disablerepo='*' --enablerepo='ubi
     && cp -L /lib64/libbrotlicommon.so.1 /tmp/node-runtime-libs/
 # Native OpenAI providers are bundled in the pinned OpenCode executable.
 # The custom Vertex adapter is part of the coordinator bundle/dependencies.
-RUN npm install --global --prefix /opt/opencode --omit=dev --no-audit --no-fund \
+RUN if [ -f /cachi2/cachi2.env ]; then . /cachi2/cachi2.env; fi \
+    && npm install --global --prefix /opt/opencode --omit=dev --no-audit --no-fund \
     @opencode/cli@2.1.2 \
     && /opt/opencode/bin/opencode --version | tr -d '\r' | grep -Eq '^(opencode v|v)?2\.1\.2$'
 
@@ -43,20 +52,24 @@ RUN npm install --global --prefix /opt/opencode --omit=dev --no-audit --no-fund 
 FROM registry.access.redhat.com/ubi9/go-toolset:latest@sha256:23c7cb17e9c53a65f9ab01f2edf1a4e07c9a9dc2258ed63d69e06925e7cea381 AS executor-client-builder
 WORKDIR /build
 COPY dev-bot/proxy/executor/ .
-RUN go mod download \
+RUN if [ -f /cachi2/cachi2.env ]; then . /cachi2/cachi2.env; fi \
+    && go mod download \
     && CGO_ENABLED=0 go build -o /tmp/executor-client ./cmd/client
 # Build the pinned kustomize source with the patched Go toolchain, rather than
 # downloading the release binary that still embeds Go 1.22.7.
-RUN CGO_ENABLED=0 GOBIN=/tmp GOTOOLCHAIN=local go install sigs.k8s.io/kustomize/kustomize/v5@v5.7.1
+RUN if [ -f /cachi2/cachi2.env ]; then . /cachi2/cachi2.env; fi \
+    && CGO_ENABLED=0 GOBIN=/tmp GOTOOLCHAIN=local go install sigs.k8s.io/kustomize/kustomize/v5@v5.7.1
 
 FROM registry.access.redhat.com/ubi9/ubi:latest@sha256:6636b79fba9e5044360366f189333c30b5ce528efd92c40c68b074592b971fcd
 
 # Update installed RPMs, including ca-certificates, even with a digest-pinned base.
-RUN dnf --disableplugin=subscription-manager --disablerepo='*' --enablerepo='ubi-*' upgrade -y \
+RUN if [ -f /cachi2/cachi2.env ]; then . /cachi2/cachi2.env; fi \
+    && dnf --disableplugin=subscription-manager --disablerepo='*' --enablerepo='ubi-*' upgrade -y \
     && dnf clean all
 
 # Core system deps + Python 3.12 (env-specific deps installed via presets)
-RUN dnf --disableplugin=subscription-manager --disablerepo='*' --enablerepo='ubi-*' install -y --nodocs --allowerasing \
+RUN if [ -f /cachi2/cachi2.env ]; then . /cachi2/cachi2.env; fi \
+    && dnf --disableplugin=subscription-manager --disablerepo='*' --enablerepo='ubi-*' install -y --nodocs --allowerasing \
     python3.12 python3.12-pip python3.12-devel \
     git \
     curl \
@@ -79,7 +92,8 @@ RUN ln /usr/local/bin/executor-client /usr/local/bin/gh \
     && ln /usr/local/bin/executor-client /usr/local/bin/gpg
 
 # bubblewrap (sandbox runtime for Claude Code)
-RUN dnf --disableplugin=subscription-manager --disablerepo='*' --enablerepo='ubi-*' install -y --nodocs libcap-devel \
+RUN if [ -f /cachi2/cachi2.env ]; then . /cachi2/cachi2.env; fi \
+    && dnf --disableplugin=subscription-manager --disablerepo='*' --enablerepo='ubi-*' install -y --nodocs libcap-devel \
     && pip3.12 install meson ninja \
     && git clone --depth 1 --branch v0.11.1 https://github.com/containers/bubblewrap.git /tmp/bwrap \
     && cd /tmp/bwrap \
@@ -91,7 +105,8 @@ RUN dnf --disableplugin=subscription-manager --disablerepo='*' --enablerepo='ubi
     && dnf clean all
 
 # tini — proper init process that reaps zombie children
-RUN ARCH=$(uname -m | sed 's/x86_64/amd64/' | sed 's/aarch64/arm64/') \
+RUN if [ -f /cachi2/cachi2.env ]; then . /cachi2/cachi2.env; fi \
+    && ARCH=$(uname -m | sed 's/x86_64/amd64/' | sed 's/aarch64/arm64/') \
     && curl -fsSL -o /usr/local/bin/tini "https://github.com/krallin/tini/releases/download/v0.19.0/tini-${ARCH}" \
     && chmod +x /usr/local/bin/tini
 
@@ -99,7 +114,8 @@ RUN ARCH=$(uname -m | sed 's/x86_64/amd64/' | sed 's/aarch64/arm64/') \
 COPY --from=executor-client-builder /tmp/kustomize /usr/local/bin/kustomize
 
 # uv
-RUN pip3.12 install 'uv>=0.13.4'
+RUN if [ -f /cachi2/cachi2.env ]; then . /cachi2/cachi2.env; fi \
+    && pip3.12 install 'uv>=0.13.4'
 
 # Non-root user (Claude Code rejects root)
 RUN useradd -m -s /bin/bash botuser
@@ -108,7 +124,8 @@ WORKDIR /home/botuser/app
 # Copy project files and install Python deps (as root so uv is available)
 COPY dev-bot/pyproject.toml dev-bot/uv.lock* ./
 COPY dev-bot/bot/ bot/
-RUN uv sync --frozen --no-dev
+RUN if [ -f /cachi2/cachi2.env ]; then . /cachi2/cachi2.env; fi \
+    && uv sync --frozen --no-dev
 ENV PATH="/home/botuser/app/.venv/bin:/home/botuser/go/bin:$PATH"
 ENV GOPATH="/home/botuser/go"
 ENV CLAUDE_CODE_USE_VERTEX=1
@@ -144,7 +161,8 @@ ARG GOVERSIONS="1.26.10 1.27.3"
 ENV GOVERSIONS="${GOVERSIONS}"
 ARG PYTHONVERSIONS="3.12.8"
 ENV PYTHONVERSIONS="${PYTHONVERSIONS}"
-RUN bash presets/install-envs.sh
+RUN if [ -f /cachi2/cachi2.env ]; then . /cachi2/cachi2.env; fi \
+    && bash presets/install-envs.sh
 
 ENV HOME=/home/botuser
 USER botuser
@@ -157,6 +175,7 @@ USER 0
 # Run instance-specific build steps
 COPY setup.sh /tmp/instance-setup.sh
 RUN chmod +x /tmp/instance-setup.sh \
+    && if [ -f /cachi2/cachi2.env ]; then . /cachi2/cachi2.env; fi \
     && bash /tmp/instance-setup.sh \
     && rm /tmp/instance-setup.sh
 
