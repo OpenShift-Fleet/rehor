@@ -24,7 +24,7 @@
 #   rpms.in.yaml/.lock.yaml — dnf packages resolved for the UBI9 runtime stage
 # Instance repositories enable this with a prefetch-input of:
 #   [{"type":"gomod","path":"dev-bot/proxy/executor"},
-#    {"type":"pip","path":"dev-bot","allow_binary":"true"},
+#    {"type":"pip","path":"dev-bot","binary":{}},
 #    {"type":"npm","path":"dev-bot/coordinator"},
 #    {"type":"npm","path":"dev-bot/opencode"},
 #    {"type":"generic","path":"dev-bot"},

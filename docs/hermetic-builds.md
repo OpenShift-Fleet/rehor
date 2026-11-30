@@ -29,12 +29,16 @@ the repository root):
 ```yaml
     - name: prefetch-input
       value: '[ {"type":"gomod","path":"dev-bot/proxy/executor"},
-                {"type":"pip","path":"dev-bot","allow_binary":"true"},
+                {"type":"pip","path":"dev-bot","binary":{}},
                 {"type":"npm","path":"dev-bot/coordinator"},
                 {"type":"npm","path":"dev-bot/opencode"},
                 {"type":"generic","path":"dev-bot"},
                 {"type":"rpm","path":"dev-bot"} ]'
 ```
+
+(`binary: {}` fetches wheels alongside sdists; the equivalent deprecated
+spelling is `"allow_binary": "true"`. Without it, packages like pydantic-core
+would have to compile from source inside the build.)
 
 | Entry | What it prefetches |
 | --- | --- |
