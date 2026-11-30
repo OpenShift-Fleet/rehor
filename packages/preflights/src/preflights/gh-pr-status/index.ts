@@ -325,7 +325,9 @@ export function hasNewFeedback(
     return true;
   }
   const lastAddressed = enriched.task.last_addressed;
-  const configuredAuthors = new Set(feedbackBotAuthors?.map((author) => author.toLowerCase()) ?? []);
+  const configuredAuthors = new Set(
+    feedbackBotAuthors?.map((author) => author.toLowerCase()) ?? [],
+  );
   for (const comment of enriched.prComments) {
     const author = commentAuthor(comment);
     if (isBotAuthor(author) && !(author && configuredAuthors.has(author.toLowerCase()))) {
@@ -370,13 +372,21 @@ export function classifyBuckets(
   for (const enriched of enrichedTasks) {
     const { issues } = enriched;
     if (issues.includes("merged")) {
-      if (suppress && enriched.task.last_addressed && !hasNewFeedback(enriched, reviewBot, feedbackBotAuthors)) {
+      if (
+        suppress &&
+        enriched.task.last_addressed &&
+        !hasNewFeedback(enriched, reviewBot, feedbackBotAuthors)
+      ) {
         clean.push(enriched);
       } else {
         merged.push(enriched);
       }
     } else if (issues.includes("closed")) {
-      if (suppress && enriched.task.last_addressed && !hasNewFeedback(enriched, reviewBot, feedbackBotAuthors)) {
+      if (
+        suppress &&
+        enriched.task.last_addressed &&
+        !hasNewFeedback(enriched, reviewBot, feedbackBotAuthors)
+      ) {
         clean.push(enriched);
       } else {
         closed.push(enriched);
@@ -395,7 +405,10 @@ export function classifyBuckets(
     } else if (
       issues.some((issue) => issue === "changes_requested" || issue.startsWith("review:"))
     ) {
-      if (hasNewFeedback(enriched, reviewBot, feedbackBotAuthors) || !enriched.task.last_addressed) {
+      if (
+        hasNewFeedback(enriched, reviewBot, feedbackBotAuthors) ||
+        !enriched.task.last_addressed
+      ) {
         feedback.push(enriched);
       } else {
         clean.push(enriched);

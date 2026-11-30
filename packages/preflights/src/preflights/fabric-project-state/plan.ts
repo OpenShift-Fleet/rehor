@@ -48,10 +48,7 @@ export function linkedIssues(issue: RecordData): { blockers: string[]; related: 
     const key = issueKey(other);
     const name = text(type.name).toLowerCase();
     if (name.includes("relate")) related.add(key);
-    if (
-      inward &&
-      (name.includes("block") || text(type.inward).toLowerCase().includes("block"))
-    )
+    if (inward && (name.includes("block") || text(type.inward).toLowerCase().includes("block")))
       blockers.add(key);
   }
   return { blockers: sorted(blockers), related: sorted(related) };
@@ -111,8 +108,7 @@ function mcpIssueTypeName(raw: unknown): string {
 
 function mcpAssigneeIdentity(raw: unknown): string {
   const assignee = record(raw);
-  if (assignee)
-    return text(assignee.accountId) || text(assignee.name) || text(assignee.key);
+  if (assignee) return text(assignee.accountId) || text(assignee.name) || text(assignee.key);
   return typeof raw === "string" ? raw.trim() : "";
 }
 

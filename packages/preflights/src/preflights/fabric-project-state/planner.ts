@@ -40,6 +40,18 @@ const PLAN_TICKET_LABEL = "plan-ticket:";
 const COMMENT_ID = /^[1-9][0-9]*$/;
 const CONTROL_KEY = /^[A-Z][A-Z0-9_]*-[1-9][0-9]*$/;
 
+function ticketSnapshot(value: unknown): Record<string, RecordData> | undefined {
+  const candidate = record(value);
+  if (!candidate) return undefined;
+  const snapshot: Record<string, RecordData> = {};
+  for (const [key, rawTicket] of Object.entries(candidate)) {
+    const ticket = record(rawTicket);
+    if (!ticket) return undefined;
+    snapshot[key] = ticket;
+  }
+  return snapshot;
+}
+
 /** The newest planner assignment block and whether it covers current tickets. */
 export type PlannerPlan = {
   comment_id: string | null;
@@ -104,52 +116,76 @@ export function currentPlannerPlan(
     const generatedKeys = new Set(generated.values());
     const originalChildren = children.filter((child) => !generatedKeys.has(issueKey(child)));
     const originalKeys = new Set(originalChildren.map((issue) => issueKey(issue)));
-    const inputSnapshot = record(proposal.input_ticket_snapshot);
+    const rawInputSnapshot = record(proposal.input_ticket_snapshot);
+    const inputSnapshot = rawInputSnapshot ? ticketSnapshot(rawInputSnapshot) : undefined;
     const liveSnapshot = plannerTicketSnapshot(originalChildren, teamFieldId);
     currentHash = planDigest(liveSnapshot);
     const expectedPlanIds = new Set([...originalKeys, ...proposals, ...removed]);
     const keys = assignments ? Object.keys(assignments) : [];
-    let valid = assignments != null && keys.length === expectedPlanIds.size && keys.every((key) => expectedPlanIds.has(key));
-    if (inputSnapshot) {
-      const sourceKeys = Object.keys(inputSnapshot);
-      const expectedSourceKeys = new Set([...originalKeys, ...removed]);
-      valid =
-        valid &&
-        sourceKeys.length === expectedSourceKeys.size &&
-        sourceKeys.every((key) => expectedSourceKeys.has(key)) &&
-        planDigest(inputSnapshot) === proposal.input_snapshot_hash;
-      const ticketById = new Map(planTickets.map((ticket) => [String(ticket.id ?? ""), ticket]));
-      for (const key of originalKeys) {
-        const source = record(inputSnapshot[key]);
-        const live = record(liveSnapshot[key]);
-        if (!source || !live) {
-          valid = false;
-          continue;
-        }
-        const assignment = record(assignments?.[key]);
-        const planned = ticketById.get(key);
-        const stableFields = ["summary", "description", "priority", "issue_type", "team_id", "assignee", "related"];
-        for (const field of stableFields) {
-          let expectedValue = source[field] ?? null;
-          if (planned && (planned.action === "refine" || planned.action === "split")) {
-            if (field === "summary") expectedValue = String(planned.summary ?? expectedValue).trim();
-            if (field === "description") expectedValue = String(planned.description ?? expectedValue);
+    let valid =
+      assignments != null &&
+      keys.length === expectedPlanIds.size &&
+      keys.every((key) => expectedPlanIds.has(key));
+    if (rawInputSnapshot) {
+      if (!inputSnapshot) {
+        valid = false;
+      } else {
+        const sourceKeys = Object.keys(inputSnapshot);
+        const expectedSourceKeys = new Set([...originalKeys, ...removed]);
+        valid =
+          valid &&
+          sourceKeys.length === expectedSourceKeys.size &&
+          sourceKeys.every((key) => expectedSourceKeys.has(key)) &&
+          planDigest(inputSnapshot) === proposal.input_snapshot_hash;
+        const ticketById = new Map(planTickets.map((ticket) => [String(ticket.id ?? ""), ticket]));
+        for (const key of originalKeys) {
+          const source = inputSnapshot[key];
+          const live = record(liveSnapshot[key]);
+          if (!source || !live) {
+            valid = false;
+            continue;
           }
-          if (JSON.stringify(live[field] ?? null) !== JSON.stringify(expectedValue)) valid = false;
+          const assignment = record(assignments?.[key]);
+          const planned = ticketById.get(key);
+          const stableFields = [
+            "summary",
+            "description",
+            "priority",
+            "issue_type",
+            "team_id",
+            "assignee",
+            "related",
+          ];
+          for (const field of stableFields) {
+            let expectedValue = source[field] ?? null;
+            if (planned && (planned.action === "refine" || planned.action === "split")) {
+              if (field === "summary")
+                expectedValue = String(planned.summary ?? expectedValue).trim();
+              if (field === "description")
+                expectedValue = String(planned.description ?? expectedValue);
+            }
+            if (JSON.stringify(live[field] ?? null) !== JSON.stringify(expectedValue))
+              valid = false;
+          }
+          const dependencies = Array.isArray(assignment?.dependencies)
+            ? assignment.dependencies.map((item) => generated.get(String(item)) ?? String(item))
+            : [];
+          const expectedBlockers = new Set(dependencies);
+          const sourceBlockers = new Set(
+            Array.isArray(source.blockers) ? source.blockers.map(String) : [],
+          );
+          const liveBlockers = new Set(
+            Array.isArray(live.blockers) ? live.blockers.map(String) : [],
+          );
+          const same = (left: Set<string>, right: Set<string>) =>
+            left.size === right.size && [...left].every((item) => right.has(item));
+          if (!same(liveBlockers, sourceBlockers) && !same(liveBlockers, expectedBlockers))
+            valid = false;
         }
-        const dependencies = Array.isArray(assignment?.dependencies)
-          ? assignment.dependencies.map((item) => generated.get(String(item)) ?? String(item))
-          : [];
-        const expectedBlockers = new Set(dependencies);
-        const sourceBlockers = new Set(Array.isArray(source.blockers) ? source.blockers.map(String) : []);
-        const liveBlockers = new Set(Array.isArray(live.blockers) ? live.blockers.map(String) : []);
-        const same = (left: Set<string>, right: Set<string>) =>
-          left.size === right.size && [...left].every((item) => right.has(item));
-        if (!same(liveBlockers, sourceBlockers) && !same(liveBlockers, expectedBlockers)) valid = false;
-      }
-      for (const key of removed) {
-        if (originalKeys.has(key)) continue;
-        if (!Object.hasOwn(inputSnapshot, key)) valid = false;
+        for (const key of removed) {
+          if (originalKeys.has(key)) continue;
+          if (!Object.hasOwn(inputSnapshot, key)) valid = false;
+        }
       }
     } else {
       valid = valid && proposal.input_snapshot_hash === currentHash;
@@ -178,7 +214,9 @@ export function currentPlannerPlan(
         mappedAssignments[ticketKey] = {
           ...item,
           dependencies: Array.isArray(item.dependencies)
-            ? item.dependencies.map((dependency) => generated.get(String(dependency)) ?? String(dependency))
+            ? item.dependencies.map(
+                (dependency) => generated.get(String(dependency)) ?? String(dependency),
+              )
             : [],
         };
       }
@@ -190,7 +228,9 @@ export function currentPlannerPlan(
       // Python dict.get emits null for a missing key; undefined here would
       // make JSON.stringify drop the field from the project payload.
       input_snapshot_hash: proposal.input_snapshot_hash ?? null,
-      current_snapshot_hash: inputSnapshot ? String(proposal.input_snapshot_hash ?? "") : currentHash,
+      current_snapshot_hash: rawInputSnapshot
+        ? String(proposal.input_snapshot_hash ?? "")
+        : currentHash,
       plan_version: proposal.plan_version,
       diff: Array.isArray(proposal.diff) ? proposal.diff : [],
       questions: Array.isArray(proposal.questions) ? proposal.questions : [],
