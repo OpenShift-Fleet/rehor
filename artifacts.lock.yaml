@@ -1,0 +1,76 @@
+# Hermeto generic-fetcher lock file for the runner image build.
+# Consumed by the {"type":"generic","path":"dev-bot"} entry of an instance
+# repository's prefetch-input; artifacts are placed at
+# /cachi2/output/deps/generic/<filename> during hermetic builds.
+#
+# Version pins are shared with:
+#   Dockerfile.runner          — tini v0.19.0, bubblewrap v0.11.1, GOVERSIONS
+#   presets/envs/node          — nvm v0.40.3, Node.js 24.21.0
+#   presets/envs/go            — golangci-lint v2.13.2, goenv (pinned commit)
+#   presets/envs/container-scan— grype v0.122.1
+#
+# To refresh after a version bump: update the URL, download the file and run
+# `sha256sum <file>`. When bumping a Go/Node version, update the matching ARG
+# or preset pin in the same change — the scripts fail loudly if an artifact is
+# missing rather than silently downloading something else.
+---
+metadata:
+  version: "1.0"
+artifacts:
+  # tini v0.19.0 — init process (Dockerfile.runner)
+  - download_url: https://github.com/krallin/tini/releases/download/v0.19.0/tini-amd64
+    checksum: sha256:93dcc18adc78c65a028a84799ecf8ad40c936fdfc5f2a57b1acda5a8117fa82c
+    filename: tini-amd64
+  - download_url: https://github.com/krallin/tini/releases/download/v0.19.0/tini-arm64
+    checksum: sha256:07952557df20bfd2a95f9bef198b445e006171969499a1d361bd9e6f8e5e0e81
+    filename: tini-arm64
+
+  # bubblewrap v0.11.1 — sandbox runtime, compiled at image-build time
+  - download_url: https://github.com/containers/bubblewrap/archive/refs/tags/v0.11.1.tar.gz
+    checksum: sha256:fb6ebf0264dfe9fb88777d352deeedf5aecf2e36e78da148157036b647f86e0f
+    filename: bubblewrap-0.11.1.tar.gz
+
+  # nvm v0.40.3 + Node.js 24.21.0 (presets/envs/node)
+  - download_url: https://github.com/nvm-sh/nvm/archive/refs/tags/v0.40.3.tar.gz
+    checksum: sha256:5f4d6aaa04a177dc93c985e31dbc411ab6b8c6e1e21d8015dbc1372625fcd1d0
+    filename: nvm-0.40.3.tar.gz
+  - download_url: https://nodejs.org/dist/v24.21.0/node-v24.21.0-linux-x64.tar.xz
+    checksum: sha256:fd8e59d5a511510f6a298afb548f18c7d2b1be404d8b4a27d94fbe49f56cb2d6
+    filename: node-v24.21.0-linux-x64.tar.xz
+  - download_url: https://nodejs.org/dist/v24.21.0/node-v24.21.0-linux-arm64.tar.xz
+    checksum: sha256:6ad1325edbdb5649c379b75a237147a666c95d4f9ae8d340fef2d1575d289ad2
+    filename: node-v24.21.0-linux-arm64.tar.xz
+
+  # goenv (pinned commit 951fa39, 2026-11-12) + Go toolchains matching the
+  # GOVERSIONS build arg (presets/envs/go)
+  - download_url: https://codeload.github.com/go-nv/goenv/tar.gz/951fa395e28a3d536ec3a48f3acedf7691000064
+    checksum: sha256:c641d5462d8314f7fa65e3b155d3596236a7109e63121151cf679385f3f64eb6
+    filename: goenv-951fa39.tar.gz
+  - download_url: https://dl.google.com/go/go1.26.10.linux-amd64.tar.gz
+    checksum: sha256:ccfe7ae822d2c2f41f4fe7c956199967a4dac22d0ee0d2b2bfdb440aab3b20c5
+    filename: go1.26.10.linux-amd64.tar.gz
+  - download_url: https://dl.google.com/go/go1.26.10.linux-arm64.tar.gz
+    checksum: sha256:3f4227ce7b206a513e794f1393adb473a07b46e94d18bd15d1c684bbb7319797
+    filename: go1.26.10.linux-arm64.tar.gz
+  - download_url: https://dl.google.com/go/go1.27.3.linux-amd64.tar.gz
+    checksum: sha256:65efbc80fdc1fa2cd2631cad5b481777a68e8725f34e89f50fc6ac714e379b40
+    filename: go1.27.3.linux-amd64.tar.gz
+  - download_url: https://dl.google.com/go/go1.27.3.linux-arm64.tar.gz
+    checksum: sha256:a06e99309dbcbdca1a8ccd2282c3ee146e55930886e26b4f1193269587165f49
+    filename: go1.27.3.linux-arm64.tar.gz
+
+  # golangci-lint v2.13.2 (presets/envs/go)
+  - download_url: https://github.com/golangci/golangci-lint/releases/download/v2.13.2/golangci-lint-2.13.2-linux-amd64.tar.gz
+    checksum: sha256:2277d43b98ec0054280f2ac26b53268bae97682444678a59a657dd565da021d6
+    filename: golangci-lint-2.13.2-linux-amd64.tar.gz
+  - download_url: https://github.com/golangci/golangci-lint/releases/download/v2.13.2/golangci-lint-2.13.2-linux-arm64.tar.gz
+    checksum: sha256:a2a4e0065aa41be71f7c5ac90f271b61751331e5d04314e62afe4027855f0893
+    filename: golangci-lint-2.13.2-linux-arm64.tar.gz
+
+  # grype v0.122.1 (presets/envs/container-scan)
+  - download_url: https://github.com/anchore/grype/releases/download/v0.122.1/grype_0.122.1_linux_amd64.tar.gz
+    checksum: sha256:f1ba7e2917ee1395618de20a98da0aa7c0fb1788927797651047c50502a37538
+    filename: grype_0.122.1_linux_amd64.tar.gz
+  - download_url: https://github.com/anchore/grype/releases/download/v0.122.1/grype_0.122.1_linux_arm64.tar.gz
+    checksum: sha256:819e5be3d9516432fedb7b6b56df7306c3a16607606dfc05826eefbb00e471da
+    filename: grype_0.122.1_linux_arm64.tar.gz
