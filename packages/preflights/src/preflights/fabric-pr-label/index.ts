@@ -19,12 +19,9 @@ import { upstreamRepo } from "../../shared/repos.js";
  *
  * Behavior parity with the Python script, with the agreed adaptations:
  *
- * - The `BOT_PR_LABEL` (default `dev-bot`) and `GH_USER_NAME` environment
- *   variables become the `pr_label` and `gh_user_name` input parameters
- *   with the same defaults. The other-bot author set, the foreign branch
- *   prefixes (`bot/`, `chore/consolidate-`), the `pr-label:` task key
- *   prefix, and the bracketed Jira-key title pattern stay constants, like
- *   the source.
+ * - `BOT_PR_LABEL` (default `dev-bot`) becomes `pr_label`. A label is the
+ *   eligibility signal regardless of the author's identity or branch. The
+ *   former `gh_user_name` input remains accepted for profile compatibility.
  * - The `gh pr list --label` subprocesses become the package's GitHub
  *   client on the auth-proxy route, under the shared failure policy: the
  *   Python `gh_pr_list` swallowed every failure and returned `[]` (a
@@ -34,10 +31,8 @@ import { upstreamRepo } from "../../shared/repos.js";
  *   required route when every attempted listing failed — the same reading
  *   the hcc/obsint ports gave this swallow pattern. Memory-server fetches
  *   fail closed through the shared client (auth rejections raise).
- * - The Python printed per-PR foreign skips to stderr only; the port
- *   appends them to the result content so the cycle report shows why a PR
- *   was not a candidate, and adds the `task_add` claim instruction (the
- *   workflow's own convention) after the JSON payload.
+ * - The port adds the `task_add` claim instruction (the workflow's own
+ *   convention) after the JSON payload.
  */
 
 /** Task key prefix — this workflow's tasks, never the Jira/Konflux ones. */
@@ -67,8 +62,7 @@ export const FABRIC_PR_LABEL_INPUT = z.strictObject({
    */
   pr_label: z.string().default("dev-bot"),
   /**
-   * GitHub login of this fleet's Jira-bot user (the Python `GH_USER_NAME`
-   * env): PRs authored by it belong to the Jira workflow and are foreign.
+   * Retained for existing profiles. Author identity does not gate eligibility.
    */
   gh_user_name: z.string().default(""),
 });
@@ -123,7 +117,8 @@ export function authorLogin(pr: GhOpenPr): string {
 /**
  * True when this PR belongs to the Jira or Konflux squash workflow — the
  * Python `is_foreign_pr`: a foreign branch prefix, the configured bot
- * user, or a known foreign bot author (all comparisons lowercased).
+ * user, or a known foreign bot author (all comparisons lowercased). This
+ * classification is informational and does not gate labeled PR eligibility.
  */
 export function isForeignPr(pr: GhOpenPr, ghUserName: string): boolean {
   const branch = (pr.headRefName ?? "").toLowerCase();
@@ -152,7 +147,7 @@ export function canPush(pr: GhOpenPr): boolean {
 
 /**
  * The ported `main()` flow: own-task capacity gate, project-repos scan for
- * open labeled PRs, foreign/tracked filtering, then the candidate payload.
+ * open labeled PRs, tracked-task filtering, then the candidate payload.
  */
 export async function runFabricPrLabel(
   deps: GitHubPreflightDeps,
@@ -189,9 +184,7 @@ export async function runFabricPrLabel(
 
   const tracker = new FetchTracker();
   const candidates: LabeledPrCandidate[] = [];
-  const skipReasons: string[] = [];
   let tracked = 0;
-  let foreign = 0;
 
   for (const upstreamPath of ghRepos) {
     let prs: readonly GhOpenPr[];
@@ -207,14 +200,6 @@ export async function runFabricPrLabel(
 
     for (const pr of prs) {
       if (!pr.number) {
-        continue;
-      }
-      if (isForeignPr(pr, params.gh_user_name)) {
-        foreign += 1;
-        skipReasons.push(
-          `  ${upstreamPath}#${pr.number}: owned by Jira/Konflux bot ` +
-            `(branch=${pr.headRefName ?? ""}, author=${authorLogin(pr)})`,
-        );
         continue;
       }
       const key = prLabelTaskKey(upstreamPath, pr.number);
@@ -255,25 +240,16 @@ export async function runFabricPrLabel(
     if (tracked > 0) {
       bits.push(`${tracked} already tracked`);
     }
-    if (foreign > 0) {
-      bits.push(`${foreign} owned by other-bot workflows`);
-    }
     const extra = bits.length > 0 ? ` (${bits.join(", ")})` : "";
-    let content = `No open PRs with label '${params.pr_label}'${extra}`;
-    if (skipReasons.length > 0) {
-      content += `\n${skipReasons.join("\n")}`;
-    }
+    const content = `No open PRs with label '${params.pr_label}'${extra}`;
     return { status: "skip", content: appendFetchEvidence(content, evidence) };
   }
 
   deps.state.set("labeled_prs", candidates.length);
   // The payload is the Python's json.dumps(..., indent=2) shape: {label,
-  // prs[]} with every candidate field. Skip reasons and the claim
-  // instruction follow the JSON so the payload stays extractable.
+  // prs[]} with every candidate field. The claim instruction follows the JSON
+  // so the payload stays extractable.
   let content = JSON.stringify({ label: params.pr_label, prs: candidates }, null, 2);
-  if (skipReasons.length > 0) {
-    content += `\n\nSkipped PRs:\n${skipReasons.join("\n")}`;
-  }
   content +=
     "\n\nClaim one candidate per cycle with task_add: external_key = its task_key, " +
     'source_type "github", instance_id from BOT_INSTANCE_ID, repo, branch, title, ' +
