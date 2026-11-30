@@ -13,6 +13,7 @@ This page documents the checks registered in this repository's `@rehor/preflight
 | `jira-sprint` | Active-task triage + sprint/backlog candidate search | `label` |
 | `jira-kanban` | Active-task triage + kanban candidate search | `project`, `label` |
 | `jira-triage` | Active-task triage only | — |
+| `obsint-cve-scan` | Unlabeled CVE ticket + security-label candidate scan | `label` |
 | `onboarding` | Onboarding candidates + phase advancement | `label` |
 
 Only checks with no required inputs may appear in a workflow's default set. Currently `jira-sprint` defaults to `gh-pr-status` and `gl-mr-status` when `preflights:` is omitted; an explicit list replaces the defaults entirely.
@@ -111,6 +112,25 @@ preflights:
 | Input | Type | Required | Default | Notes |
 |---|---|---|---|---|
 | `interrupted_retry_minutes` | integer | no | `30` | Cooldown a task blocked on external input waits out before it counts as interrupted again. |
+
+## `obsint-cve-scan`
+
+Backlog-groomer support check. Searches for team CVE tickets (Vulnerability type, summary matching `CVE-YYYY-NNNNN`) that do not carry the dev-bot exclusion label, pre-assigns the current quarterly fixVersion (`YYYYQ[1-4]`, preserving existing versions) on any such ticket that has none yet, and emits a `## CVE Grooming` section. A second scan looks for security-label candidates — team tickets carrying a security label whose summary has no CVE ID — emitted as a separate `## Security Label Grooming` section with a longer description excerpt; no fixVersion is pre-assigned for those. Both scans share one ticket budget: the security-candidate scan runs with the remainder of `limit` and is skipped entirely when the CVE scan used it all. `start` when either section is non-empty, `skip` otherwise. The check self-throttles to one run per UTC hour through the persistent state store.
+
+```yaml
+preflights:
+  - id: obsint-cve-scan
+    with:
+      label: obsint-processing
+```
+
+| Input | Type | Required | Default | Notes |
+|---|---|---|---|---|
+| `label` | string | **yes** | — | Groomer's own team label; excluded from the displayed `labels:` line. Must not be blank. |
+| `exclude_label` | string | no | `"obsint-processing-ai"` | Dev-bot label excluded from both searches (tickets already claimed by the dev bot). |
+| `team_labels` | string list | no | `["obsint-processing", "ccx-processing"]` | Nonempty list of nonblank team labels a ticket must carry (OR-ed in both JQL queries). |
+| `security_labels` | string list | no | `["Security", "SecurityTracking"]` | Nonempty list of nonblank Jira labels marking a security-label candidate (OR-ed in the second scan's JQL). |
+| `limit` | integer | no | `10` | Shared per-cycle ticket budget: the CVE search limit; the security-candidate scan runs with the remainder and is skipped when nothing is left. |
 
 ## `onboarding`
 

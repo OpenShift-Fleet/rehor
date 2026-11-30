@@ -80,13 +80,21 @@ export function fakeSlack({ ok = true } = {}) {
   };
 }
 
-/** A Jira client fake with search and update recording. */
-export function fakeJira({ issues = [] } = {}) {
+/**
+ * A Jira client fake with search and update recording. `searchIssues`
+ * returns `issues` for any JQL unless `securityIssues` is set: the obsint
+ * CVE scan's second (security-candidate) JQL — the only one containing
+ * `type != Epic` — then gets its own response list.
+ */
+export function fakeJira({ issues = [], securityIssues } = {}) {
   const calls = { jqls: [], updated: [] };
   return {
     calls,
     searchIssues: async (jql) => {
       calls.jqls.push(jql);
+      if (securityIssues !== undefined && jql.includes("type != Epic")) {
+        return securityIssues;
+      }
       return issues;
     },
     getIssue: async (key) => ({ key, fields: {} }),
