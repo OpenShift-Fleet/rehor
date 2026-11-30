@@ -2,29 +2,44 @@
 # Go env preset — goenv (go-nv) + default Go versions + golangci-lint
 set -e
 
+. "$(dirname "${BASH_SOURCE[0]}")/../../lib/hermetic.sh"
+
 export GOENV_ROOT="${GOENV_ROOT:-/usr/local/goenv}"
 ARCH=$(uname -m | sed 's/x86_64/amd64/' | sed 's/aarch64/arm64/')
+GOVERSIONS="${GOVERSIONS:-1.26.10 1.27.3}"
+DEFAULT=$(echo $GOVERSIONS | awk '{print $1}')
 
-# Install goenv
-if [ ! -d "$GOENV_ROOT" ]; then
-    git clone --depth 1 https://github.com/go-nv/goenv.git "$GOENV_ROOT"
+if is_hermetic; then
+    # No network: goenv and the Go toolchain tarballs come from the prefetched
+    # artifacts (artifacts.lock.yaml) and are unpacked straight into goenv's
+    # version layout — goenv then manages them like any installed version.
+    mkdir -p "$GOENV_ROOT"
+    tar -xzf "$(hermetic_artifact goenv-951fa39.tar.gz)" -C "$GOENV_ROOT" --strip-components=1
+    for v in $GOVERSIONS; do
+        mkdir -p "$GOENV_ROOT/versions/$v"
+        tar -xzf "$(hermetic_artifact "go${v}.linux-${ARCH}.tar.gz")" \
+            -C "$GOENV_ROOT/versions/$v" --strip-components=1
+    done
+else
+    # Install goenv
+    if [ ! -d "$GOENV_ROOT" ]; then
+        git clone --depth 1 https://github.com/go-nv/goenv.git "$GOENV_ROOT"
+    fi
+
+    # Pre-install default Go versions
+    for v in $GOVERSIONS; do
+        if goenv versions --bare 2>/dev/null | grep -q "^${v}$"; then
+            echo "Go ${v} already installed, skipping"
+            continue
+        fi
+        echo "Installing Go ${v}..."
+        goenv install "${v}"
+    done
 fi
 
 # Add goenv to PATH for this script
 export PATH="$GOENV_ROOT/bin:$PATH"
 eval "$(goenv init -)"
-
-# Pre-install default Go versions
-GOVERSIONS="${GOVERSIONS:-1.26.10 1.27.3}"
-DEFAULT=$(echo $GOVERSIONS | awk '{print $1}')
-for v in $GOVERSIONS; do
-    if goenv versions --bare 2>/dev/null | grep -q "^${v}$"; then
-        echo "Go ${v} already installed, skipping"
-        continue
-    fi
-    echo "Installing Go ${v}..."
-    goenv install "${v}"
-done
 
 # Set default (global) version
 goenv global "${DEFAULT}"
@@ -46,8 +61,13 @@ if [ -f "$GO_BIN" ]; then
     ln -sf "$(goenv prefix)/bin/gofmt" /usr/local/bin/gofmt
 fi
 
-# golangci-lint
+# golangci-lint v2.13.2 (pinned in artifacts.lock.yaml for hermetic builds)
 if ! command -v golangci-lint &>/dev/null; then
-    curl -fsSL "https://github.com/golangci/golangci-lint/releases/download/v2.13.2/golangci-lint-2.13.2-linux-${ARCH}.tar.gz" \
-        | tar -xz -C /usr/local/bin --strip-components=1 --wildcards '*/golangci-lint'
+    if is_hermetic; then
+        tar -xz -C /usr/local/bin --strip-components=1 --wildcards '*/golangci-lint' \
+            -f "$(hermetic_artifact "golangci-lint-2.13.2-linux-${ARCH}.tar.gz")"
+    else
+        curl -fsSL "https://github.com/golangci/golangci-lint/releases/download/v2.13.2/golangci-lint-2.13.2-linux-${ARCH}.tar.gz" \
+            | tar -xz -C /usr/local/bin --strip-components=1 --wildcards '*/golangci-lint'
+    fi
 fi

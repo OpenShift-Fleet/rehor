@@ -326,6 +326,10 @@ case "${BOT_EXECUTION_ENGINE:-python}" in
     python)
         if [ "${REHOR_PRIVATE_RUNTIME:-}" = "1" ]; then
             exec .venv/bin/python -c 'from bot.run import main; main()' --label "$BOT_LABEL"
+        elif [ -x .venv/bin/dev-bot ]; then
+            # Image builds install the bot package directly into .venv (pip,
+            # no uv at runtime); local dev keeps the uv workflow below.
+            exec .venv/bin/dev-bot --label "$BOT_LABEL"
         else
             exec uv run dev-bot --label "$BOT_LABEL"
         fi

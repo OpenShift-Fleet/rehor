@@ -1,7 +1,16 @@
 #!/bin/bash
 # Python env preset — pyenv (version manager) + ruff + mypy
-# System Python 3.12 (bot runtime via uv) is left untouched — no python/python3 symlinks.
+# System Python 3.12 (bot runtime venv) is left untouched — no python/python3 symlinks.
 set -e
+
+. "$(dirname "${BASH_SOURCE[0]}")/../../lib/hermetic.sh"
+
+# Not yet hermetic-compatible — fail loudly instead of hanging on a network
+# call that cannot succeed (see docs/hermetic-builds.md, exceptions).
+if is_hermetic; then
+    echo "ERROR: the python preset is not yet hermetic-compatible" >&2
+    exit 1
+fi
 
 export PYENV_ROOT="${PYENV_ROOT:-/usr/local/pyenv}"
 

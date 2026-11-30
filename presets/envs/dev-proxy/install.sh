@@ -2,6 +2,15 @@
 # Dev-proxy env preset — custom Caddy for local UI verification against stage
 set -e
 
+. "$(dirname "${BASH_SOURCE[0]}")/../../lib/hermetic.sh"
+
+# Not yet hermetic-compatible — fail loudly instead of hanging on a network
+# call that cannot succeed (see docs/hermetic-builds.md, exceptions).
+if is_hermetic; then
+    echo "ERROR: the dev-proxy preset is not yet hermetic-compatible" >&2
+    exit 1
+fi
+
 if ! command -v go &>/dev/null; then
     echo "ERROR: dev-proxy preset requires go preset (go not found)" >&2
     exit 1

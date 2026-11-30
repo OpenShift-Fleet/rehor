@@ -14,6 +14,22 @@
 # prefetch-input; it exports variables that point pip/npm/go modules (and RPM
 # consumers) at the prefetched, hash-verified dependencies. The guard keeps
 # non-hermetic and local builds byte-for-byte unchanged when the file is absent.
+#
+# Hermetic dependency sources (all relative to this submodule's root, so from
+# the instance repository they live under dev-bot/):
+#   requirements.txt        — bot runtime Python deps, hashed (uv export)
+#   requirements-build.txt  — image-build-time Python tools, hashed
+#   artifacts.lock.yaml     — hermeto generic fetcher: tini/bubblewrap/Go/Node/
+#                             golangci-lint/grype/nvm/goenv tarballs, checksummed
+#   rpms.in.yaml/.lock.yaml — dnf packages resolved for the UBI9 runtime stage
+# Instance repositories enable this with a prefetch-input of:
+#   [{"type":"gomod","path":"dev-bot/proxy/executor"},
+#    {"type":"pip","path":"dev-bot","allow_binary":"true"},
+#    {"type":"npm","path":"dev-bot/coordinator"},
+#    {"type":"npm","path":"dev-bot/opencode"},
+#    {"type":"generic","path":"dev-bot"},
+#    {"type":"rpm","path":"dev-bot"}]
+# See docs/hermetic-builds.md for the full guide and current exceptions.
 
 # Build the coordinator bundle and the pinned OpenCode executable. The runtime
 # image remains UBI-based; the Node executable, its shared runtime libraries,
@@ -28,9 +44,14 @@ COPY dev-bot/coordinator/ ./
 # install.
 # These shared libraries are copied into the runtime image below; patch them here
 # too so they cannot overwrite updated runtime RPMs with vulnerable base copies.
-RUN if [ -f /cachi2/cachi2.env ]; then . /cachi2/cachi2.env; fi \
-    && dnf --disableplugin=subscription-manager --disablerepo='*' --enablerepo='ubi-*' upgrade -y \
-    && dnf clean all \
+# The dnf upgrade runs only outside hermetic builds: "upgrade everything" is not
+# expressible in rpms.lock.yaml, so hermetic builds rely on Mintmaker digest
+# bumps of the pinned FROM images (deprecated-base-image-check flags stale bases).
+RUN if [ ! -f /cachi2/cachi2.env ]; then \
+        dnf --disableplugin=subscription-manager --disablerepo='*' --enablerepo='ubi-*' upgrade -y \
+        && dnf clean all; \
+    fi \
+    && if [ -f /cachi2/cachi2.env ]; then . /cachi2/cachi2.env; fi \
     && rm -rf node_modules dist \
     && npm ci --no-audit --no-fund \
     && npm run build \
@@ -41,12 +62,15 @@ RUN if [ -f /cachi2/cachi2.env ]; then . /cachi2/cachi2.env; fi \
     && cp -L /lib64/libbrotlidec.so.1 /tmp/node-runtime-libs/ \
     && cp -L /lib64/libbrotlienc.so.1 /tmp/node-runtime-libs/ \
     && cp -L /lib64/libbrotlicommon.so.1 /tmp/node-runtime-libs/
-# Native OpenAI providers are bundled in the pinned OpenCode executable.
-# The custom Vertex adapter is part of the coordinator bundle/dependencies.
+
+# OpenCode native binaries (arch-specific packages, no postinstall scripts).
+# The dev-bot/opencode npm root exists so cachi2 can prefetch the pinned
+# @opencode/cli-linux-{x64,arm64} packages; the runtime stage picks the binary
+# for its own architecture. Replaces the former network `npm install --global`.
+WORKDIR /build/opencode
+COPY dev-bot/opencode/package.json dev-bot/opencode/package-lock.json ./
 RUN if [ -f /cachi2/cachi2.env ]; then . /cachi2/cachi2.env; fi \
-    && npm install --global --prefix /opt/opencode --omit=dev --no-audit --no-fund \
-    @opencode/cli@2.1.2 \
-    && /opt/opencode/bin/opencode --version | tr -d '\r' | grep -Eq '^(opencode v|v)?2\.1\.2$'
+    && npm ci --ignore-scripts --no-audit --no-fund
 
 # Build executor thin client (gh/glab shim that forwards via UDS to proxy sidecar)
 FROM registry.access.redhat.com/ubi9/go-toolset:latest@sha256:23c7cb17e9c53a65f9ab01f2edf1a4e07c9a9dc2258ed63d69e06925e7cea381 AS executor-client-builder
@@ -56,18 +80,28 @@ RUN if [ -f /cachi2/cachi2.env ]; then . /cachi2/cachi2.env; fi \
     && go mod download \
     && CGO_ENABLED=0 go build -o /tmp/executor-client ./cmd/client
 # Build the pinned kustomize source with the patched Go toolchain, rather than
-# downloading the release binary that still embeds Go 1.22.7.
+# downloading the release binary that still embeds Go 1.22.7. The version is
+# pinned in proxy/executor/tools.go so the gomod prefetch includes it in the
+# local module cache — `go install ...@v5.7.1` then resolves offline.
 RUN if [ -f /cachi2/cachi2.env ]; then . /cachi2/cachi2.env; fi \
     && CGO_ENABLED=0 GOBIN=/tmp GOTOOLCHAIN=local go install sigs.k8s.io/kustomize/kustomize/v5@v5.7.1
 
 FROM registry.access.redhat.com/ubi9/ubi:latest@sha256:6636b79fba9e5044360366f189333c30b5ce528efd92c40c68b074592b971fcd
 
-# Update installed RPMs, including ca-certificates, even with a digest-pinned base.
-RUN if [ -f /cachi2/cachi2.env ]; then . /cachi2/cachi2.env; fi \
-    && dnf --disableplugin=subscription-manager --disablerepo='*' --enablerepo='ubi-*' upgrade -y \
-    && dnf clean all
+# Update installed RPMs, including ca-certificates, even with a digest-pinned
+# base — but only when the build has network access. Hermetic builds skip it:
+# "upgrade everything" is not expressible in rpms.lock.yaml, so they rely on
+# Mintmaker digest bumps of the pinned FROM images instead, and the
+# deprecated-base-image-check task flags stale bases.
+RUN if [ ! -f /cachi2/cachi2.env ]; then \
+        dnf --disableplugin=subscription-manager --disablerepo='*' --enablerepo='ubi-*' upgrade -y \
+        && dnf clean all; \
+    fi
 
-# Core system deps + Python 3.12 (env-specific deps installed via presets)
+# Core system deps + Python 3.12 (env-specific deps installed via presets).
+# Hermetic builds resolve these from rpms.lock.yaml via the local hermeto
+# repos mounted at /etc/yum.repos.d; the repo ids keep the ubi-* prefix so the
+# --enablerepo glob below matches both local and CDN repos.
 RUN if [ -f /cachi2/cachi2.env ]; then . /cachi2/cachi2.env; fi \
     && dnf --disableplugin=subscription-manager --disablerepo='*' --enablerepo='ubi-*' install -y --nodocs --allowerasing \
     python3.12 python3.12-pip python3.12-devel \
@@ -91,41 +125,59 @@ RUN ln /usr/local/bin/executor-client /usr/local/bin/gh \
     && ln /usr/local/bin/executor-client /usr/local/bin/glab \
     && ln /usr/local/bin/executor-client /usr/local/bin/gpg
 
-# bubblewrap (sandbox runtime for Claude Code)
+# bubblewrap (sandbox runtime for Claude Code) v0.11.1.
+# Hermetic: meson+ninja come from the pip-prefetched requirements-build.txt and
+# the source tarball from the hermeto generic fetcher (artifacts.lock.yaml).
+# Non-hermetic/local: pip resolves from PyPI and the source is cloned from GitHub.
+COPY dev-bot/requirements-build.txt /tmp/requirements-build.txt
 RUN if [ -f /cachi2/cachi2.env ]; then . /cachi2/cachi2.env; fi \
     && dnf --disableplugin=subscription-manager --disablerepo='*' --enablerepo='ubi-*' install -y --nodocs libcap-devel \
-    && pip3.12 install meson ninja \
-    && git clone --depth 1 --branch v0.11.1 https://github.com/containers/bubblewrap.git /tmp/bwrap \
+    && dnf clean all
+RUN if [ -f /cachi2/cachi2.env ]; then . /cachi2/cachi2.env; fi \
+    && pip3.12 install -r /tmp/requirements-build.txt \
+    && mkdir /tmp/bwrap \
+    && if [ -f /cachi2/output/deps/generic/bubblewrap-0.11.1.tar.gz ]; then \
+        tar -xzf /cachi2/output/deps/generic/bubblewrap-0.11.1.tar.gz -C /tmp/bwrap --strip-components=1; \
+    else \
+        git clone --depth 1 --branch v0.11.1 https://github.com/containers/bubblewrap.git /tmp/bwrap; \
+    fi \
     && cd /tmp/bwrap \
     && meson setup _builddir \
     && meson compile -C _builddir \
     && meson install -C _builddir \
-    && cd / && rm -rf /tmp/bwrap \
-    && pip3.12 uninstall -y meson ninja \
-    && dnf clean all
+    && cd / && rm -rf /tmp/bwrap /tmp/requirements-build.txt \
+    && pip3.12 uninstall -y meson ninja
 
-# tini — proper init process that reaps zombie children
+# tini v0.19.0 — proper init process that reaps zombie children.
+# Hermetic: checksummed binary from artifacts.lock.yaml; otherwise downloaded.
 RUN if [ -f /cachi2/cachi2.env ]; then . /cachi2/cachi2.env; fi \
     && ARCH=$(uname -m | sed 's/x86_64/amd64/' | sed 's/aarch64/arm64/') \
-    && curl -fsSL -o /usr/local/bin/tini "https://github.com/krallin/tini/releases/download/v0.19.0/tini-${ARCH}" \
+    && if [ -f "/cachi2/output/deps/generic/tini-${ARCH}" ]; then \
+        cp "/cachi2/output/deps/generic/tini-${ARCH}" /usr/local/bin/tini; \
+    else \
+        curl -fsSL -o /usr/local/bin/tini "https://github.com/krallin/tini/releases/download/v0.19.0/tini-${ARCH}"; \
+    fi \
     && chmod +x /usr/local/bin/tini
 
 # kustomize — needed by konflux-release-data build-single.sh
 COPY --from=executor-client-builder /tmp/kustomize /usr/local/bin/kustomize
 
-# uv
-RUN if [ -f /cachi2/cachi2.env ]; then . /cachi2/cachi2.env; fi \
-    && pip3.12 install 'uv>=0.13.4'
-
 # Non-root user (Claude Code rejects root)
 RUN useradd -m -s /bin/bash botuser
 WORKDIR /home/botuser/app
 
-# Copy project files and install Python deps (as root so uv is available)
-COPY dev-bot/pyproject.toml dev-bot/uv.lock* ./
+# Copy project files and install Python deps from the hashed requirements
+# export. Hermetic builds install from the cachi2 pip index (requirements.txt
+# is fully pinned with hashes); the bot package itself is installed with
+# --no-deps so pip never needs to resolve anything over the network. This
+# replaces `uv sync` — cachi2 has no uv support, and uv would try to reach
+# PyPI for both the lock and the install.
+COPY dev-bot/pyproject.toml dev-bot/requirements.txt ./
 COPY dev-bot/bot/ bot/
-RUN if [ -f /cachi2/cachi2.env ]; then . /cachi2/cachi2.env; fi \
-    && uv sync --frozen --no-dev
+RUN python3.12 -m venv .venv \
+    && if [ -f /cachi2/cachi2.env ]; then . /cachi2/cachi2.env; fi \
+    && .venv/bin/pip install -r requirements.txt \
+    && .venv/bin/pip install --no-deps .
 ENV PATH="/home/botuser/app/.venv/bin:/home/botuser/go/bin:$PATH"
 ENV GOPATH="/home/botuser/go"
 ENV CLAUDE_CODE_USE_VERTEX=1
@@ -139,8 +191,13 @@ RUN ldconfig
 COPY --from=coordinator-builder /build/coordinator/dist /home/botuser/app/coordinator/dist
 COPY --from=coordinator-builder /build/coordinator/node_modules /home/botuser/app/coordinator/node_modules
 COPY --from=coordinator-builder /build/coordinator/opencode-deployment.default.json /home/botuser/app/coordinator/opencode-deployment.default.json
-COPY --from=coordinator-builder /opt/opencode /opt/opencode
-RUN ln -sf /opt/opencode/bin/opencode /usr/local/bin/opencode
+# OpenCode native binaries — both architectures were fetched into the npm root;
+# select the one matching this image's architecture. The version check pins the
+# exact release that the coordinator bundle was integration-tested against.
+COPY --from=coordinator-builder /build/opencode/node_modules /opt/opencode/node_modules
+RUN ARCH=$(uname -m | sed 's/x86_64/x64/' | sed 's/aarch64/arm64/') \
+    && ln -sf "/opt/opencode/node_modules/@opencode/cli-linux-${ARCH}/bin/opencode" /usr/local/bin/opencode \
+    && /usr/local/bin/opencode --version | tr -d '\r' | grep -Eq '^(opencode v|v)?2\.1\.2$'
 ENV OPENCODE_EXPECTED_VERSION=2.1.2
 ENV COORDINATOR_METRICS_PORT=9091
 EXPOSE 9091
