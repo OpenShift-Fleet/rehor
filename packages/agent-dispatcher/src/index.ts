@@ -283,12 +283,11 @@ async function start(): Promise<void> {
             }
           }
           const environment = sandboxEnvironment(hostEnvironment, profile.preflightEnv, serviceGatewayUrl, modelProxyUrl, sandboxEnv);
-          // Approval identity uses the exact configured repository URL, not a value from the profile.
+          // Declared egress requests ride the run options; repository and
+          // profile identity stay in lifecycle logging only.
           const runOptions = {
             sandboxEnv,
-            ...(profile.sandboxEgress !== undefined ? {
-              profileEgress: { repository, profile: profile.name, requests: profile.sandboxEgress },
-            } : {}),
+            ...(profile.sandboxEgress !== undefined ? { profileEgress: profile.sandboxEgress } : {}),
           };
           // The run ID is minted here so the registry record can exist before
           // the session starts; the session reuses it for names and labels.

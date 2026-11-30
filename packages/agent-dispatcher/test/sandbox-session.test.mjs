@@ -20,12 +20,7 @@ const token = "synthetic-secret-never-workload";
 const decision = { action: "start", prompt, scripts: [{ name: "one.mjs", status: "start", content: "private script output" }] };
 const image = "registry.example.test/team/runner:latest";
 const absent = () => { throw new ConnectError("private error", Code.NotFound); };
-const profileEgressApproval = { repository: "https://github.com/example/instances.git", profile: "synthetic", host: "api.example.com", allowedIps: ["93.184.215.14"] };
-const profileEgress = {
-  repository: profileEgressApproval.repository,
-  profile: profileEgressApproval.profile,
-  requests: [{ host: profileEgressApproval.host, port: 443 }],
-};
+const profileEgress = [{ host: "api.example.com", port: 443 }];
 
 function fixture(options = {}) {
   const calls = [];
@@ -164,8 +159,8 @@ function fixture(options = {}) {
   };
   let minted = 0;
   const memory = { url: new URL("https://memory.example.test/health"), credentialProvider: { async mint() { minted++; return { token, expiresAt: Date.now() + 600_000 }; } } };
-  const { cleanupBudgetMs, modelProxyUrl, publicEgress, profileEgressApprovals, sandboxRetentionMs, onRetention } = options;
-  const session = new SandboxSession({ raw, memory, cleanupBudgetMs, modelProxyUrl, publicEgress, profileEgressApprovals, sandboxRetentionMs, onRetention });
+  const { cleanupBudgetMs, modelProxyUrl, publicEgress, sandboxRetentionMs, onRetention } = options;
+  const session = new SandboxSession({ raw, memory, cleanupBudgetMs, modelProxyUrl, publicEgress, sandboxRetentionMs, onRetention });
   return { raw, calls, memory, session, minted: () => minted, workspace: () => workspace,
     resources: () => ({ workspace, sandbox, provider, profile }) };
 }
@@ -305,10 +300,10 @@ test("public egress flag merges the static rule into the sandbox policy without 
   );
 });
 
-test("an approved profile request appends a credential-free rule without changing any core policy", async () => {
+test("a declared profile request appends a credential-free rule without changing any core policy", async () => {
   const runId = randomUUID();
   const options = {
-    publicEgress: true, profileEgressApprovals: [profileEgressApproval], memoryRuntime: true,
+    publicEgress: true, memoryRuntime: true,
     modelProxyUrl: new URL("https://model-gateway.example.test/v1"),
     serviceGatewayUrl: new URL("https://service-gateway.example.test:8454"),
   };
@@ -328,11 +323,15 @@ test("an approved profile request appends a credential-free rule without changin
   const endpoints = profileRule.endpoints;
   assert.equal(endpoints.length, 1);
   const [endpoint] = endpoints;
-  assert.equal(endpoint.host, profileEgressApproval.host);
+  assert.equal(endpoint.host, "api.example.com");
   assert.equal(endpoint.port, 443);
   assert.equal(endpoint.protocol, "");
   assert.equal(endpoint.tls, NetworkTlsMode.SKIP);
-  assert.deepEqual(endpoint.allowedIps, ["93.184.215.14/32"]);
+  // Hostname-only team grant: byte-identical to a central public-list
+  // endpoint apart from the host, so no address pins or any other field
+  // can appear on it.
+  const centralReference = createPublicEgressRule().endpoints.find(({ host: centralHost }) => centralHost === "github.com");
+  assert.deepEqual({ ...endpoint, host: "github.com" }, centralReference);
   assert.equal(endpoint.credentialBinding, undefined);
   assert.equal(endpoint.providerCredentialed ?? false, false);
   assert.deepEqual(providers, [result.provider.name]);
@@ -340,18 +339,14 @@ test("an approved profile request appends a credential-free rule without changin
 });
 
 test("invalid and denied profile requests fail at policy construction before any gateway call", async (t) => {
-  const approvals = [profileEgressApproval];
-  for (const [name, publicEgress, profileEgressApprovals, context, errorCode] of [
-    ["wrong profile", true, approvals, { ...profileEgress, profile: "different" }, "permission_denied"],
-    ["non-exact repository URL", true, approvals, { ...profileEgress, repository: profileEgress.repository.replace(/\.git$/, "") }, "permission_denied"],
-    ["unapproved host", true, approvals, { ...profileEgress, requests: [{ host: "other.example.com", port: 443 }] }, "permission_denied"],
-    ["empty production approvals", true, undefined, profileEgress, "permission_denied"],
-    ["flag off", false, approvals, profileEgress, "permission_denied"],
-    ["malformed request", true, approvals, { ...profileEgress, requests: [{ host: profileEgressApproval.host, port: 80 }] }, "invalid_argument"],
+  for (const [name, publicEgress, requests, errorCode] of [
+    ["gateway-only destination", true, [{ host: "atlassian.net", port: 443 }], "permission_denied"],
+    ["flag off", false, profileEgress, "permission_denied"],
+    ["malformed request", true, [{ host: "api.example.com", port: 80 }], "invalid_argument"],
   ]) {
     await t.test(name, async () => {
-      const f = fixture({ publicEgress, profileEgressApprovals });
-      const result = await f.session.run(image, decision, {}, undefined, { profileEgress: context });
+      const f = fixture({ publicEgress });
+      const result = await f.session.run(image, decision, {}, undefined, { profileEgress: requests });
       assert.equal(result.stage, "policy");
       assert.equal(result.errorCode, errorCode);
       assert.equal(result.completion, "not-created");
@@ -366,10 +361,10 @@ test("a missing or changed effective profile rule prevents input delivery and ru
   for (const [name, mutate] of [
     ["missing rule", (rules) => { delete rules.profile_egress; }],
     ["changed TLS mode", (rules) => { rules.profile_egress.endpoints[0].tls = NetworkTlsMode.UNSPECIFIED; }],
-    ["removed address pin", (rules) => { rules.profile_egress.endpoints[0].allowedIps = []; }],
+    ["changed host", (rules) => { rules.profile_egress.endpoints[0].host = "other.example.com"; }],
   ]) {
     await t.test(name, async () => {
-      const f = fixture({ publicEgress: true, profileEgressApprovals: [profileEgressApproval], enrichPolicy: (policy) => mutate(policy.networkPolicies) });
+      const f = fixture({ publicEgress: true, enrichPolicy: (policy) => mutate(policy.networkPolicies) });
       const result = await f.session.run(image, decision, {}, undefined, { profileEgress });
       assert.equal(result.stage, "readiness");
       assert.equal(result.completion, "gone");
@@ -385,7 +380,7 @@ test("only sessions with profile egress reject endpoints in the reserved provide
     assert.ok(key);
     networkPolicies[key].endpoints.push(networkPolicies.public_egress.endpoints[0]);
   };
-  const f = fixture({ publicEgress: true, profileEgressApprovals: [profileEgressApproval], enrichPolicy });
+  const f = fixture({ publicEgress: true, enrichPolicy });
   const result = await f.session.run(image, decision, {}, undefined, { profileEgress });
   assert.equal(result.stage, "readiness");
   assert.equal(result.completion, "gone");
