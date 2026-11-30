@@ -174,16 +174,18 @@ RUN useradd -m -s /bin/bash botuser
 WORKDIR /home/botuser/app
 
 # Copy project files and install Python deps from the hashed requirements
-# export. Hermetic builds install from the cachi2 pip index (requirements.txt
-# is fully pinned with hashes); the bot package itself is installed with
-# --no-deps so pip never needs to resolve anything over the network. This
-# replaces `uv sync` — cachi2 has no uv support, and uv would try to reach
-# PyPI for both the lock and the install.
+# export. The export is a fully resolved closure, so both installs use
+# --no-deps: pip installs exactly the pinned set without consulting package
+# metadata. That also sidesteps pip's hash mode rejecting extras-variant
+# transitive requirements (mcp declares pyjwt[crypto]>=2.10.1, which the
+# export restates only as pyjwt==2.15.0). Hermetic builds resolve from the
+# cachi2 pip index. This replaces `uv sync` — cachi2 has no uv support, and
+# uv would try to reach PyPI for both the lock and the install.
 COPY dev-bot/pyproject.toml dev-bot/requirements.txt ./
 COPY dev-bot/bot/ bot/
 RUN python3.12 -m venv .venv \
     && if [ -f /cachi2/cachi2.env ]; then . /cachi2/cachi2.env; fi \
-    && .venv/bin/pip install -r requirements.txt \
+    && .venv/bin/pip install --no-deps -r requirements.txt \
     && .venv/bin/pip install --no-deps .
 ENV PATH="/home/botuser/app/.venv/bin:/home/botuser/go/bin:$PATH"
 ENV GOPATH="/home/botuser/go"
