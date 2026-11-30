@@ -14,7 +14,8 @@ if is_hermetic; then
     mkdir -p "$NVM_DIR"
     tar -xzf "$(hermetic_artifact nvm-0.40.3.tar.gz)" -C "$NVM_DIR" --strip-components=1
     mkdir -p "$NVM_DIR/versions/node/v${NODE_VERSION}"
-    tar -xJf "$(hermetic_artifact "node-v${NODE_VERSION}-linux-${NODE_ARCH}.tar.xz")" \
+    # .tar.gz: the image ships no xz (nvm's online path makes the same choice)
+    tar -xzf "$(hermetic_artifact "node-v${NODE_VERSION}-linux-${NODE_ARCH}.tar.gz")" \
         -C "$NVM_DIR/versions/node/v${NODE_VERSION}" --strip-components=1
     . "$NVM_DIR/nvm.sh"
     nvm alias default "${NODE_VERSION}"

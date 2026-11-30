@@ -30,16 +30,17 @@ artifacts:
     checksum: sha256:fb6ebf0264dfe9fb88777d352deeedf5aecf2e36e78da148157036b647f86e0f
     filename: bubblewrap-0.11.1.tar.gz
 
-  # nvm v0.40.3 + Node.js 24.21.0 (presets/envs/node)
+  # nvm v0.40.3 + Node.js 24.21.0 (presets/envs/node) — .tar.gz because the
+  # image ships no xz; nvm's non-hermetic path falls back to the same files
   - download_url: https://github.com/nvm-sh/nvm/archive/refs/tags/v0.40.3.tar.gz
     checksum: sha256:5f4d6aaa04a177dc93c985e31dbc411ab6b8c6e1e21d8015dbc1372625fcd1d0
     filename: nvm-0.40.3.tar.gz
-  - download_url: https://nodejs.org/dist/v24.21.0/node-v24.21.0-linux-x64.tar.xz
-    checksum: sha256:fd8e59d5a511510f6a298afb548f18c7d2b1be404d8b4a27d94fbe49f56cb2d6
-    filename: node-v24.21.0-linux-x64.tar.xz
-  - download_url: https://nodejs.org/dist/v24.21.0/node-v24.21.0-linux-arm64.tar.xz
-    checksum: sha256:6ad1325edbdb5649c379b75a237147a666c95d4f9ae8d340fef2d1575d289ad2
-    filename: node-v24.21.0-linux-arm64.tar.xz
+  - download_url: https://nodejs.org/dist/v24.21.0/node-v24.21.0-linux-x64.tar.gz
+    checksum: sha256:6e1db87ef58b8819e5d5402eff1536491b18edd8eb7bee5ef7897876e88dc5ff
+    filename: node-v24.21.0-linux-x64.tar.gz
+  - download_url: https://nodejs.org/dist/v24.21.0/node-v24.21.0-linux-arm64.tar.gz
+    checksum: sha256:724282c3b43aec998aa9527380465b45d229e021b58035f5f4f63095eabfe5d5
+    filename: node-v24.21.0-linux-arm64.tar.gz
 
   # goenv (pinned commit 951fa39, 2026-11-12) + Go toolchains matching the
   # GOVERSIONS build arg (presets/envs/go)
