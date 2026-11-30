@@ -14,6 +14,8 @@ This page documents the checks registered in this repository's `@rehor/preflight
 | `jira-kanban` | Active-task triage + kanban candidate search | `project`, `label` |
 | `jira-triage` | Active-task triage only | — |
 | `obsint-cve-scan` | Unlabeled CVE ticket + security-label candidate scan | `label` |
+| `obsint-jenkins-status` | Watchduty Jenkins triage + compact Slack report | — |
+| `obsint-weekly-status-update` | Weekly status report watcher + announcement | — |
 | `onboarding` | Onboarding candidates + phase advancement | `label` |
 
 Only checks with no required inputs may appear in a workflow's default set. Currently `jira-sprint` defaults to `gh-pr-status` and `gl-mr-status` when `preflights:` is omitted; an explicit list replaces the defaults entirely.
@@ -131,6 +133,50 @@ preflights:
 | `team_labels` | string list | no | `["obsint-processing", "ccx-processing"]` | Nonempty list of nonblank team labels a ticket must carry (OR-ed in both JQL queries). |
 | `security_labels` | string list | no | `["Security", "SecurityTracking"]` | Nonempty list of nonblank Jira labels marking a security-label candidate (OR-ed in the second scan's JQL). |
 | `limit` | integer | no | `10` | Shared per-cycle ticket budget: the CVE search limit; the security-candidate scan runs with the remainder and is skipped when nothing is left. |
+
+## `obsint-jenkins-status`
+
+Watchduty Jenkins triage before the AI session: fetches every job of the configured Jenkins instances with its last 10 builds, classifies them deterministically (disabled/building exclusions, prod-before-stage priority, failure patterns), cleans up recovered jobs, and sends a compact Slack report when known failures repeat unchanged. `start` when jobs fail with new or changed errors, `skip` otherwise. Requires dispatcher-side Jenkins wiring (an unwired client is an execution error); an unwired Slack client degrades the report to "Slack skipped (no webhook)", never an error.
+
+```yaml
+preflights:
+  - obsint-jenkins-status                  # shorthand: all defaults
+  - id: obsint-jenkins-status              # parameterized: report webhook
+    with:
+      webhook: "${{ secret('obsint-reports', 'SLACK_WEBHOOK_URL') }}"
+```
+
+| Input | Type | Required | Default | Notes |
+|---|---|---|---|---|
+| `webhook` | string | no | — | Slack webhook URL for the compact report. A credential: declare it as a tier-2 secret reference, never a literal. Wins over the dispatcher-side Slack wiring; absent keeps the wiring, and no wiring degrades the report to "Slack skipped (no webhook)". Non-empty after trim, must be an https URL, validated after rendering; the value is never echoed into result content. |
+
+## `obsint-weekly-status-update`
+
+The weekly status watcher: polls the exact expected report paths of the HP weekly status repo during Friday working hours, sends one combined Slack message once every expected report is present, and runs one Monday AI fallback (a `start`) for reports still missing before closing the watcher for the week. Requires dispatcher-side services-gateway and persistent-state wiring; an unwired Slack client degrades the announcement to a "Slack announcement failed" skip that retries next cycle.
+
+```yaml
+preflights:
+  - obsint-weekly-status-update            # shorthand: all defaults
+  - id: obsint-weekly-status-update        # parameterized: webhooks
+    with:
+      webhook: "${{ secret('obsint-reports', 'SLACK_WEBHOOK_URL') }}"
+      weeklyStatusWebhook: "${{ secret('obsint-reports', 'WEEKLY_STATUS_WEBHOOK_URL') }}"
+```
+
+| Input | Type | Required | Default | Notes |
+|---|---|---|---|---|
+| `timezone` | string | no | `"Europe/Prague"` | IANA time zone the publication windows are read in. |
+| `poll_weekday` | integer | no | `4` | Weekday of the Friday exact-path polling window (Monday=0 … Sunday=6). |
+| `poll_start_hour` | integer | no | `8` | First hour of the polling window, in `timezone`. |
+| `poll_end_hour` | integer | no | `16` | Hour the polling window ends (exclusive), in `timezone`. |
+| `ai_check_weekday` | integer | no | `0` | Weekday of the Monday one-shot AI fallback window. |
+| `ai_check_start_hour` | integer | no | `8` | First hour of the fallback window, in `timezone`. |
+| `ai_check_end_hour` | integer | no | `12` | Hour the fallback window ends (exclusive), in `timezone`. |
+| `repo` | string | no | `"openshift-eng/hp-weekly-status"` | Repository of the weekly status reports, `owner/repo`. |
+| `ref` | string | no | `"main"` | Ref the reports are read from. |
+| `reports` | list | no | advisor + MPEX definitions | Expected reports (id, title, path template with `{year}`/`{date}` substitution, search hint). |
+| `webhook` | string | no | — | Default Slack webhook URL for the combined announcement. A credential: declare it as a tier-2 secret reference, never a literal. Wins over the dispatcher-side Slack wiring; absent keeps the wiring, and no wiring degrades to the "Slack announcement failed" skip. Non-empty after trim, must be an https URL, validated after rendering; the value is never echoed into result content. |
+| `weeklyStatusWebhook` | string | no | — | `weeklyStatus` channel override — the Python `WEEKLY_STATUS_SLACK_WEBHOOK_URL`. Wins over the dispatcher wiring's channel override; when absent but `webhook` is present, the weeklyStatus channel falls back to `webhook`. Same validation and secrecy rules as `webhook`. |
 
 ## `onboarding`
 

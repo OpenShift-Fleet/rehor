@@ -6,6 +6,10 @@ import type { MemoryServerClient } from "../../shared/memory-server.js";
 import type { PreflightRunContext } from "../../shared/run-context.js";
 import type { SlackClient } from "../../shared/slack.js";
 import { executionErrorResult } from "../jira-common/errors.js";
+import {
+  compactReportSlackClient,
+  SLACK_WEBHOOK_PARAMETER,
+} from "../obsint-common/slack-webhook.js";
 import { appendWarnings, errorMessage } from "../obsint-common/warnings.js";
 import {
   type ClassifiedJobs,
@@ -57,12 +61,25 @@ import {
  * - Per-entry cleanup failures (archiving one task, deleting one memory)
  *   are caught and continue, surfaced as `WARN:` lines in the result
  *   content — the Python printed them to stderr.
- * - The compact Slack report goes through the run context's Slack client;
- *   an unwired client or a failed send degrades the report to
- *   "Slack skipped (no webhook)" exactly like the Python, never an error.
+ * - The compact Slack report goes through the run context's Slack client,
+ *   or — when the entry declares the optional secret-rendered `webhook`
+ *   parameter — a client built from that parameter, which wins over the
+ *   dispatcher wiring; an unwired client or a failed send degrades the
+ *   report to "Slack skipped (no webhook)" exactly like the Python, never
+ *   an error.
  */
 
-export const OBSINT_JENKINS_STATUS_INPUT = z.strictObject({});
+export const OBSINT_JENKINS_STATUS_INPUT = z.strictObject({
+  /**
+   * Optional Slack webhook URL for the compact report — a credential that
+   * normally arrives as a secret-rendered `with:` parameter
+   * (`${{ secret('name', 'key') }}`). Wins over the dispatcher-side Slack
+   * wiring; absent keeps the wiring, and no wiring degrades the report to
+   * "Slack skipped (no webhook)". Non-empty after trim, must be an https
+   * URL (validated after rendering); never echoed into result content.
+   */
+  webhook: SLACK_WEBHOOK_PARAMETER.optional(),
+});
 
 export type ObsintJenkinsStatusParams = z.infer<typeof OBSINT_JENKINS_STATUS_INPUT>;
 
@@ -86,8 +103,12 @@ const JENKINS_TAG_PREFIX = "watchduty:jenkins:";
 
 export async function runObsintJenkinsStatus(
   deps: ObsintJenkinsStatusDeps,
+  params: ObsintJenkinsStatusParams,
 ): Promise<PreflightExecutionResult> {
   const { jenkins, memory } = deps;
+  // A with-parameter webhook wins over the dispatcher wiring; absent
+  // parameters keep the wiring, and no wiring degrades the report.
+  const slack = compactReportSlackClient(params.webhook, deps.slack);
   const data = await jenkins.getAllJobs(N_BUILDS);
   if (data === null) {
     return {
@@ -156,7 +177,7 @@ export async function runObsintJenkinsStatus(
     }
 
     if (changedJobs.length === 0) {
-      const sent = await sendCompactSlack(deps, classified, false);
+      const sent = await sendCompactSlack(deps, slack, classified, false);
       const statusMsg = sent ? "compact Slack sent" : "Slack skipped (no webhook)";
       return {
         status: "skip",
@@ -324,6 +345,7 @@ async function fetchBuildDetailForJob(
  */
 async function sendCompactSlack(
   deps: ObsintJenkinsStatusDeps,
+  slack: SlackClient | undefined,
   classified: ClassifiedJobs,
   changedJobs: boolean,
 ): Promise<boolean> {
@@ -360,16 +382,19 @@ async function sendCompactSlack(
     lines.push(`🛠️ Building (${building.length})`);
   }
 
-  if (deps.slack === undefined) {
+  if (slack === undefined) {
     return false;
   }
-  return await deps.slack.send(lines.join("\n"));
+  return await slack.send(lines.join("\n"));
 }
 
 export const obsintJenkinsStatus = definePreflight({
   id: "obsint-jenkins-status",
   input: OBSINT_JENKINS_STATUS_INPUT,
-  run: async (ctx: PreflightRunContext): Promise<PreflightExecutionResult> => {
+  run: async (
+    ctx: PreflightRunContext,
+    params: ObsintJenkinsStatusParams,
+  ): Promise<PreflightExecutionResult> => {
     if (ctx.jenkins === undefined) {
       return {
         status: "error",
@@ -377,10 +402,13 @@ export const obsintJenkinsStatus = definePreflight({
           "obsint-jenkins-status requires a wired Jenkins client (deployment configuration must render the instance endpoints)",
       };
     }
-    return runObsintJenkinsStatus({
-      jenkins: ctx.jenkins,
-      memory: ctx.memory,
-      slack: ctx.slack,
-    }).catch(executionErrorResult);
+    return runObsintJenkinsStatus(
+      {
+        jenkins: ctx.jenkins,
+        memory: ctx.memory,
+        slack: ctx.slack,
+      },
+      params,
+    ).catch(executionErrorResult);
   },
 });

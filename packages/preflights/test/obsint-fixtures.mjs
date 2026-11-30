@@ -142,6 +142,67 @@ export function obsintContext({ memory = fakeMemory(), ...clients } = {}) {
   });
 }
 
+/**
+ * The exact `${{ secret('name', 'key') }}` reference form the dispatcher's
+ * renderer accepts (`packages/agent-dispatcher/src/secret-rendering.ts` —
+ * not importable from this package's tests). Together with a fake reader
+ * of the engine's `(name) => Promise<Map<key, Buffer>>` shape it exercises
+ * the deferred-declaration → per-entry render → post-render validation
+ * path the dispatcher runs for `with:` secret references.
+ */
+const SECRET_REFERENCE = /\$\{\{\s*secret\(\s*'([^']+)'\s*,\s*'([^']+)'\s*\)\s*\}\}/;
+
+/** Placeholder detector shaped like the engine's `containsSecretTemplate`. */
+export const isSecretTemplate = (value) =>
+  typeof value === "string" && SECRET_REFERENCE.test(value);
+
+/**
+ * The reference syntax for a declaration, assembled so no single string
+ * literal carries the `${{ … }}` placeholder text (the linter's
+ * template-curly-in-string rule) and no concatenation trips the
+ * template-literal rule.
+ */
+export const secretReference = (name, key) => ["$", `{{ secret('${name}', '${key}') }}`].join("");
+
+/** Render one reference through a fake engine secret reader. */
+export async function renderSecretReference(template, readSecret) {
+  const match = SECRET_REFERENCE.exec(template);
+  if (match === null) throw new Error(`not a secret reference: ${template}`);
+  const data = await readSecret(match[1]);
+  const value = data.get(match[2]);
+  if (value === undefined) throw new Error(`Secret has no key ${match[2]}`);
+  return value.toString("utf8");
+}
+
+/** A fake engine secret reader serving one `name -> { key: value }` map. */
+export function fakeSecretReader(secrets) {
+  return async (name) => {
+    const entry = secrets[name];
+    if (entry === undefined) throw new Error(`no Secret named ${name}`);
+    return new Map(Object.entries(entry).map(([key, value]) => [key, Buffer.from(value)]));
+  };
+}
+
+/**
+ * Stub the global fetch (the one `createSlackClient` falls back to when a
+ * preflight builds its client from a webhook parameter) and record every
+ * call. Returns the call log and the restore function.
+ */
+export function stubGlobalFetch(respond = async () => ({ ok: true })) {
+  const original = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), init });
+    return await respond(String(url), init);
+  };
+  return [
+    calls,
+    () => {
+      globalThis.fetch = original;
+    },
+  ];
+}
+
 /** A Jenkins build record. */
 export const build = (number, result) => ({ number, result });
 

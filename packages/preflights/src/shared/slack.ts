@@ -2,12 +2,17 @@
  * Slack webhook client for preflights that report without an AI session
  * (compact watchduty reports, weekly-status announcements).
  *
- * Webhook URLs are credentials: they arrive only through dispatcher-side
- * wiring (deployment-owned configuration), never through preflight
- * parameters or profiles. The client sends one JSON `{text}` payload per
- * call and resolves `false` on any transport failure — the Python
- * preflights warned and continued, so a failed notification degrades that
- * cycle's report instead of failing the preflight.
+ * Webhook URLs are credentials: they arrive through dispatcher-side wiring
+ * (deployment-owned configuration) or, since the #694 per-entry `with:`
+ * secret rendering, as secret-rendered parameters on the report preflights
+ * that declare them — fresh read per entry, post-render schema validation,
+ * rotation-ledger recording, never logged, never included in preflight
+ * results or diagnostics. Registered preflight code is platform-reviewed;
+ * it must never echo a webhook value into start/skip content. The client
+ * sends one JSON `{text}` payload per call and resolves `false` on any
+ * transport failure — the Python preflights warned and continued, so a
+ * failed notification degrades that cycle's report instead of failing the
+ * preflight.
  */
 import type { FetchLike } from "./http.js";
 
