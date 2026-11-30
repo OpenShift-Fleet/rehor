@@ -21,8 +21,9 @@ import {
  * `01-jenkins-status.py` (Jenkins CI triage before the AI session).
  *
  * Fetches every job of both configured Jenkins instances with its last 10
- * builds (the Python invoked the `triage-jenkins` skill without arguments,
- * whose all-jobs default is 10 builds), classifies them deterministically
+ * builds (the Python invoked the `triage-jenkins` skill without arguments;
+ * its all-jobs path fetches 10 builds when `--builds` is not passed),
+ * classifies them deterministically
  * (disabled/building exclusions, prod-before-stage priority, failure
  * patterns), and cleans up recovered jobs:
  *
@@ -72,7 +73,12 @@ export interface ObsintJenkinsStatusDeps {
   readonly slack?: SlackClient;
 }
 
-/** The Python invoked the all-jobs skill mode, whose default is 10 builds. */
+/**
+ * The Python invoked the skill's all-jobs CLI path without `--builds`,
+ * which fetches 10 builds (`get_all_jobs(n_builds=args.builds or 10)` in
+ * `triage_jenkins.py`). The function-signature default of 7 is used only
+ * by the single-job path, never by this one.
+ */
 const N_BUILDS = 10;
 
 /** The 12-char md5 prefix marker tag namespace the watchduty agent writes. */
