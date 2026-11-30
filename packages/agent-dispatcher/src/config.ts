@@ -1,5 +1,5 @@
 import type { JenkinsInstance, JenkinsInstances, SlackWebhookConfig } from "@rehor/preflights";
-import { parseHttpsUrl } from "./url.js";
+import { parseHttpsUrl, strictRoute } from "./url.js";
 
 export type AuthConfig = {
   namespace: string;
@@ -75,24 +75,8 @@ export function readModelProxyUrl(env: NodeJS.ProcessEnv): URL | undefined {
 }
 
 // Reject syntax that URL normalization would otherwise erase, including empty
-// userinfo, query/fragment delimiters and dot-segment paths.
-function strictRoute(value: string, label: string, path: "origin" | "memory" | "health"): URL {
-  const shape = path === "origin"
-    ? /^https:\/\/[^/?#@\\\s]+\/?$/i
-    : path === "memory" ? /^https:\/\/[^/?#@\\\s]+\/mcp$/i : /^https:\/\/[^/?#@\\\s]+\/health$/i;
-  if (!shape.test(value)) throw new Error(`${label} has an invalid HTTPS route`);
-  if (value.slice(value.indexOf("://") + 3).split("/")[0].endsWith(":")) {
-    throw new Error(`${label} has an invalid host or port`);
-  }
-  const url = parseHttpsUrl(value, label);
-  if (!/^[a-z0-9.-]+$/.test(url.hostname) || (url.port !== "" && Number(url.port) === 0)) {
-    throw new Error(`${label} has an invalid host or port`);
-  }
-  // The path spelling itself is exact, not case-insensitive.
-  if (path === "memory" && url.pathname !== "/mcp") throw new Error(`${label} must use the exact /mcp path`);
-  if (path === "health" && url.pathname !== "/health") throw new Error(`${label} must use the exact /health path`);
-  return url;
-}
+// userinfo, query/fragment delimiters and dot-segment paths. Shared via
+// url.ts so per-profile origins accept exactly the deployment route shapes.
 
 export function readServiceGatewayUrl(env: NodeJS.ProcessEnv, auth: AuthConfig | undefined, modelProxyUrl?: URL): URL | undefined {
   const value = env.AGENT_DISPATCHER_SERVICE_GATEWAY_URL;
@@ -133,6 +117,23 @@ export function readPublicEgressEnabled(env: NodeJS.ProcessEnv): boolean {
   if (value === "true") return true;
   if (value === "false") return false;
   throw new Error(`${publicEgressFlagVariable}, when set, must be exactly "true" or "false"`);
+}
+
+const profileGatewayFlagVariable = "AGENT_DISPATCHER_PROFILE_GATEWAY_ENABLED";
+
+// Global deployment-owned opt-in for per-profile services-gateway selection
+// via the reserved sandbox.env PROXY_URL name. Default false keeps every
+// profile on the deployment-global AGENT_DISPATCHER_SERVICE_GATEWAY_URL
+// exactly as today; this is a dispatcher-deployment rollout switch, never a
+// per-team or per-instance knob. Parsing is fail-closed: only the exact
+// strings "true" and "false" are accepted so a typo cannot silently disable
+// or enable it.
+export function readProfileGatewayEnabled(env: NodeJS.ProcessEnv): boolean {
+  const value = env[profileGatewayFlagVariable];
+  if (value === undefined) return false;
+  if (value === "true") return true;
+  if (value === "false") return false;
+  throw new Error(`${profileGatewayFlagVariable}, when set, must be exactly "true" or "false"`);
 }
 
 const sessionLockTtlVariable = "AGENT_DISPATCHER_SESSION_LOCK_TTL_MS";

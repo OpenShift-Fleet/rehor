@@ -8,6 +8,7 @@ import {
   readJenkinsInstances,
   readModelProxyUrl,
   readPreflightStateDir,
+  readProfileGatewayEnabled,
   readPublicEgressEnabled,
   readSandboxRetentionMs,
   readSessionLockTtlMs,
@@ -26,6 +27,7 @@ import { readRuntimeLayout } from "./runtime-layout.js";
 import { sandboxEnvironment } from "./runtime-environment.js";
 import { createKubernetesSecretReader } from "./kubernetes-secrets.js";
 import { renderSandboxEnvironment, SecretRenderError } from "./secret-rendering.js";
+import { profileGatewayRequest } from "./profile-gateway.js";
 import { createSessionLockClient, withSessionLock, type SessionLockLog } from "./session-lock.js";
 import { createSessionRegistryClient, reconcileOpenSessions } from "./session-registry.js";
 import type { JenkinsInstances, SlackWebhookConfig } from "@rehor/preflights";
@@ -112,6 +114,7 @@ async function start(): Promise<void> {
   let serviceGatewayUrl: URL | undefined;
   let botMemoryUrl: URL | undefined;
   let publicEgress = false;
+  let profileGatewayEnabled = false;
   let sandboxRetentionMs = 0;
   let sessionLockTtlMs = 0;
   let preflightStateDir: string | undefined;
@@ -126,6 +129,7 @@ async function start(): Promise<void> {
     modelProxyUrl = readModelProxyUrl(process.env);
     serviceGatewayUrl = readServiceGatewayUrl(process.env, authConfig, modelProxyUrl);
     publicEgress = readPublicEgressEnabled(process.env);
+    profileGatewayEnabled = readProfileGatewayEnabled(process.env);
     sandboxRetentionMs = readSandboxRetentionMs(process.env);
     sessionLockTtlMs = readSessionLockTtlMs(process.env);
     preflightStateDir = readPreflightStateDir(process.env);
@@ -192,6 +196,7 @@ async function start(): Promise<void> {
         memoryRuntime: !!botMemoryUrl,
         ...(serviceGatewayUrl ? { serviceGatewayUrl } : {}),
         ...(publicEgress ? { publicEgress } : {}),
+        ...(profileGatewayEnabled ? { profileGatewayEnabled } : {}),
         sandboxRetentionMs,
         onRetention: (info) => logger.log("sandbox.retention", "success", {
           retentionMs: info.retentionMs, workspaceName: info.workspaceName, sandboxName: info.sandboxName,
@@ -282,11 +287,31 @@ async function start(): Promise<void> {
               return "not-created";
             }
           }
-          const environment = sandboxEnvironment(hostEnvironment, profile.preflightEnv, serviceGatewayUrl, modelProxyUrl, sandboxEnv);
-          // Declared egress requests ride the run options; repository and
-          // profile identity stay in lifecycle logging only.
+          // Reserved sandbox.env PROXY_URL: the per-profile services gateway.
+          // The rendered value's shape is validated here, at launch — before
+          // the session starts (before the session lock, the registry, and
+          // any session code), so an empty or malformed rendered origin
+          // allocates nothing and mints nothing. The collision and flag
+          // gates run later, at the session's policy stage. The parsed URL
+          // feeds the derived sandbox service coordinates; the raw value
+          // rides the run options and is revalidated at the session
+          // boundary.
+          let profileGateway: ReturnType<typeof profileGatewayRequest>;
+          try {
+            profileGateway = profileGatewayRequest(sandboxEnv);
+          } catch {
+            logger.log("sandbox.env", "failure", { category: "configuration" });
+            return "not-created";
+          }
+          const environment = sandboxEnvironment(
+            hostEnvironment, profile.preflightEnv, serviceGatewayUrl, modelProxyUrl, sandboxEnv, profileGateway?.url,
+          );
+          // Declared egress requests and the rendered PROXY_URL value ride
+          // the run options; repository and profile identity stay in
+          // lifecycle logging only.
           const runOptions = {
             sandboxEnv,
+            ...(profileGateway !== undefined ? { profileGateway: profileGateway.origin } : {}),
             ...(profile.sandboxEgress !== undefined ? { profileEgress: profile.sandboxEgress } : {}),
           };
           // The run ID is minted here so the registry record can exist before

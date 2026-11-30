@@ -17,6 +17,30 @@ test("sandbox gateway routing is isolated from host preflight and profile memory
   assert.equal(sandboxEnvironment({}, profile).BOT_MEMORY_URL, undefined);
 });
 
+test("a per-profile gateway origin replaces the deployment origin for derived service coordinates", () => {
+  const host = { PATH: "/bin", BOT_MEMORY_URL: "https://memory.example/mcp" };
+  const profile = { BOT_LABEL: "profile" };
+  const deployment = new URL("https://gateway.example:8443/");
+  const modelProxy = new URL("https://model.example/v1");
+  const perProfile = new URL("https://team-gateway.example:8454");
+  const sandboxEnv = { PROXY_URL: "https://team-gateway.example:8454" };
+  const sandbox = sandboxEnvironment(host, profile, deployment, modelProxy, sandboxEnv, perProfile);
+  assert.equal(sandbox.PROXY_URL, "https://team-gateway.example:8454");
+  assert.equal(sandbox.JIRA_MCP_URL, "https://team-gateway.example:8454/jira/mcp");
+  assert.equal(sandbox.EXECUTOR_HTTP_URL, "https://team-gateway.example:8454/executor/execute");
+  assert.equal(sandbox.GH_RELEASE_UPLOAD_URL, "https://team-gateway.example:8454/screenshots/upload");
+  // The model proxy stays deployment-global.
+  assert.equal(sandbox.REHOR_MODEL_PROXY_URL, "https://model.example/v1");
+  // Without a per-profile origin the deployment coordinates apply unchanged.
+  const fallback = sandboxEnvironment(host, profile, deployment, modelProxy, sandboxEnv);
+  assert.equal(fallback.JIRA_MCP_URL, "https://gateway.example:8443/jira/mcp");
+  assert.equal(fallback.EXECUTOR_HTTP_URL, "https://gateway.example:8443/executor/execute");
+  assert.equal(fallback.GH_RELEASE_UPLOAD_URL, "https://gateway.example:8443/screenshots/upload");
+  // A per-profile origin with no deployment gateway still derives coordinates.
+  const solo = sandboxEnvironment(host, profile, undefined, modelProxy, sandboxEnv, perProfile);
+  assert.equal(solo.JIRA_MCP_URL, "https://team-gateway.example:8454/jira/mcp");
+});
+
 test("rendered instance sandbox env is delivered under deployment-owned coordinates", () => {
   const host = { PATH: "/bin", BOT_MEMORY_URL: "https://memory.example/mcp", BOT_LABEL: "host" };
   const profile = { BOT_LABEL: "profile" };

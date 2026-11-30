@@ -89,6 +89,8 @@ sandbox:
 
 In `secret(name, key)`, `name` is the target Secret name from step 3 — `spec.target.name` of the `ExternalSecret` — and `key` is one of its `secretKey` entries. Neither argument is a Vault path or a Vault property name unless the private mapping intentionally uses the same text. Only approved `secret()` references are supported; this is not a general-purpose template language. Plain strings pass through unchanged.
 
+`PROXY_URL` is a reserved `sandbox.env` name: it selects the per-profile services gateway and is also delivered into the sandbox environment like any other `sandbox.env` value — resolved values are intentionally agent-visible, so it remains an ordinary runner value too. It renders through this same normal tier-2 path (or as a plain literal) and is then validated by the dispatcher — a bare HTTPS origin whose canonical hostname is disjoint from the memory and model-gateway hosts, gated by the deployment flag `AGENT_DISPATCHER_PROFILE_GATEWAY_ENABLED`; the team owns its origin choice under the #699 model, and anything malformed or colliding fails closed before sandbox creation. See [Instance Configuration](presets/instance-config.md) and [Agent Dispatcher Deployment](agent-dispatcher-deployment.md) for the full contract.
+
 Target Secret names are unique within a namespace. Kubernetes RBAC grants access to the whole Secret object, not individual keys, so keep each target object limited to one workload's approved values. If a requested Secret or key is missing or denied, resolution fails closed and the dispatcher does not create a partially configured sandbox.
 
 Top-level `env` configures allowed non-secret `BOT_*` profile settings for both
