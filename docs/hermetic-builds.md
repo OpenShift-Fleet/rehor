@@ -29,7 +29,9 @@ the repository root):
 ```yaml
     - name: prefetch-input
       value: '[ {"type":"gomod","path":"dev-bot/proxy/executor"},
-                {"type":"pip","path":"dev-bot","binary":{}},
+                {"type":"pip","path":"dev-bot",
+                 "requirements_files":["requirements.txt","requirements-tools.txt"],
+                 "requirements_build_files":["requirements-build.txt"],"binary":{}},
                 {"type":"npm","path":"dev-bot/coordinator"},
                 {"type":"npm","path":"dev-bot/opencode"},
                 {"type":"generic","path":"dev-bot"},
@@ -43,7 +45,7 @@ would have to compile from source inside the build.)
 | Entry | What it prefetches |
 | --- | --- |
 | `gomod dev-bot/proxy/executor` | executor client deps **and kustomize v5.7.1** (pinned in `proxy/executor/tools.go`) |
-| `pip dev-bot` (`allow_binary`) | bot runtime deps (`requirements.txt`) and image-build tools (`requirements-build.txt`) |
+| `pip dev-bot` (`allow_binary`) | bot runtime deps (`requirements.txt`), the uv runtime tool (`requirements-tools.txt`), and image-build-time tools (`requirements-build.txt`) |
 | `npm dev-bot/coordinator` | coordinator bundle dependencies |
 | `npm dev-bot/opencode` | OpenCode CLI native binaries, both architectures |
 | `generic dev-bot` | tini, bubblewrap source, nvm, Node.js, goenv, Go toolchains, golangci-lint, grype (`artifacts.lock.yaml`) |
@@ -68,7 +70,7 @@ path in the Dockerfile and presets has a network fallback.
 | `curl tini` | Checksummed binary from `artifacts.lock.yaml` (fallback: curl). |
 | `go install kustomize@v5.7.1` | Still built from source with the patched toolchain; the module is pinned in `proxy/executor/tools.go` so the gomod prefetch includes it in the local module cache. |
 | `npm install --global @opencode/cli` | `dev-bot/opencode` npm root installs the arch-specific `@opencode/cli-linux-{x64,arm64}` packages with `--ignore-scripts`; the runtime stage selects its own arch and still verifies the exact version. |
-| `pip install uv` + `uv sync` | **Removed.** The venv is created with `python3.12 -m venv` and installed from the hashed `requirements.txt` plus `pip install --no-deps .`; `entrypoint.sh` prefers `.venv/bin/dev-bot`. cachi2 has no uv support. |
+| `pip install uv` + `uv sync` | uv stays (image contract: e2e tool checks, entrypoint fallback) but is now pinned+hashed in `requirements-tools.txt`. The venv itself is built with `python3.12 -m venv` and installed from the hashed `requirements.txt` plus `pip install --no-deps .` — cachi2 has no uv support, and `uv sync` would resolve over the network. |
 | `presets/envs/{node,go,container-scan}` downloads | Prefetched via `artifacts.lock.yaml` (see `presets/lib/hermetic.sh`). |
 | `presets/install-buildah.sh` | Unchanged — `dnf` resolves from `rpms.lock.yaml`. |
 
@@ -108,8 +110,8 @@ migrated:
   (`make requirements`); the export is Linux-only (`--no-emit-package
   pywin32 --no-emit-package colorama`) because hermeto fetches every declared
   package regardless of platform markers and the win32-only entries have no
-  Linux distributions. `requirements-build.txt` regenerates with
-  `uv pip compile` (header comment in the file).
+  Linux distributions. `requirements-build.txt` and `requirements-tools.txt`
+  regenerate with `uv pip compile` (header comment in each file).
 - **OpenCode**: bump the version in `opencode/package.json`,
   `opencode/package-lock.json`, and the `OPENCODE_EXPECTED_VERSION` /
   version-check regex in `Dockerfile.runner` together.

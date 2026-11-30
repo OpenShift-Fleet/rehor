@@ -24,7 +24,9 @@
 #   rpms.in.yaml/.lock.yaml — dnf packages resolved for the UBI9 runtime stage
 # Instance repositories enable this with a prefetch-input of:
 #   [{"type":"gomod","path":"dev-bot/proxy/executor"},
-#    {"type":"pip","path":"dev-bot","binary":{}},
+#    {"type":"pip","path":"dev-bot",
+#     "requirements_files":["requirements.txt","requirements-tools.txt"],
+#     "requirements_build_files":["requirements-build.txt"],"binary":{}},
 #    {"type":"npm","path":"dev-bot/coordinator"},
 #    {"type":"npm","path":"dev-bot/opencode"},
 #    {"type":"generic","path":"dev-bot"},
@@ -168,6 +170,15 @@ RUN if [ -f /cachi2/cachi2.env ]; then . /cachi2/cachi2.env; fi \
 
 # kustomize — needed by konflux-release-data build-single.sh
 COPY --from=executor-client-builder /tmp/kustomize /usr/local/bin/kustomize
+
+# uv — runtime tool required by the image contract (container e2e tool checks,
+# verify-bot, and the entrypoint's local-dev fallback). Pinned and hashed;
+# hermetic builds resolve it from the cachi2 pip index. The bot's venv is still
+# built with pip from the hashed requirements export — uv never manages it.
+COPY dev-bot/requirements-tools.txt /tmp/requirements-tools.txt
+RUN if [ -f /cachi2/cachi2.env ]; then . /cachi2/cachi2.env; fi \
+    && pip3.12 install --no-deps -r /tmp/requirements-tools.txt \
+    && rm /tmp/requirements-tools.txt
 
 # Non-root user (Claude Code rejects root)
 RUN useradd -m -s /bin/bash botuser
