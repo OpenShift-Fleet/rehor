@@ -107,7 +107,10 @@ migrated:
   version in the consuming script/Dockerfile ARG, then refresh the `sha256`
   checksums by downloading the URLs.
 - **Python**: `requirements.txt` regenerates from `uv.lock`
-  (`make requirements`); `requirements-build.txt` regenerates with
+  (`make requirements`); the export is Linux-only (`--no-emit-package
+  pywin32 --no-emit-package colorama`) because hermeto fetches every declared
+  package regardless of platform markers and the win32-only entries have no
+  Linux distributions. `requirements-build.txt` regenerates with
   `uv pip compile` (header comment in the file).
 - **OpenCode**: bump the version in `opencode/package.json`,
   `opencode/package-lock.json`, and the `OPENCODE_EXPECTED_VERSION` /
@@ -115,15 +118,38 @@ migrated:
 
 ## Local end-to-end test
 
-Reproduce a Konflux hermetic build locally (requires podman):
+Reproduce a Konflux hermetic build locally (requires podman). Run from the
+INSTANCE repository root, with dev-bot pointing at the branch under test:
 
 ```bash
-# from the INSTANCE repository root, with dev-bot pointing at your branch
-hermeto fetch-deps --source . --output ./hermeto-output '<same JSON as prefetch-input>'
-podman build . \
-  --volume "$PWD/hermeto-output":/cachi2/output:Z \
-  --volume "$PWD/hermeto-output/cachi2.env":/cachi2/cachi2.env:Z \
-  --volume "$PWD/hermeto-output/deps/rpm/$(uname -m)/repos.d":/etc/yum.repos.d:Z \
+HERMETO=quay.io/konflux-ci/hermeto:0.63.0   # match the prefetch task's image
+INPUT='[{"type":"gomod","path":"dev-bot/proxy/executor"},{"type":"pip","path":"dev-bot","binary":{}},{"type":"npm","path":"dev-bot/coordinator"},{"type":"npm","path":"dev-bot/opencode"},{"type":"generic","path":"dev-bot"},{"type":"rpm","path":"dev-bot"}]'
+
+# 1-3: prefetch, env file, and source injection (rewrites package-lock.json
+#      resolved URLs to file:///cachi2/output/deps/npm/*.tgz — check git diff)
+mkdir -p ../hermeto-out
+podman run --rm -v "$PWD:/workspace:Z" -w /workspace $HERMETO \
+    fetch-deps --source /workspace --output /workspace/../hermeto-out/deps-root "$INPUT"
+podman run --rm -v "$PWD:/workspace:Z" -w /workspace $HERMETO \
+    generate-env /workspace/../hermeto-out/deps-root -o ../hermeto-out/cachi2.env --for-output-dir /cachi2/output
+podman run --rm -v "$PWD:/workspace:Z" -w /workspace $HERMETO \
+    inject-files /workspace/../hermeto-out/deps-root --for-output-dir /cachi2/output
+
+# 4: build with no network, mounting the output the way the Konflux buildah
+#    task does (--prefetch-output-mount /cachi2/output, --prefetch-env-mount
+#    /cachi2/cachi2.env, and the fetched repos.d over /etc/yum.repos.d)
+podman build \
+  --volume "$(realpath ../hermeto-out/deps-root)":/cachi2/output:Z \
+  --volume "$(realpath ../hermeto-out/cachi2.env)":/cachi2/cachi2.env \
+  --volume "$(realpath ../hermeto-out/deps-root/deps/rpm/$(uname -m)/repos.d)":/etc/yum.repos.d:Z \
   --network none \
-  -f dev-bot/Dockerfile.runner -t runner-hermetic-test
+  -f dev-bot/Dockerfile.runner -t runner-hermetic-test .
 ```
+
+Notes:
+- The git remotes of the instance repo and the dev-bot submodule must be
+  canonical URLs (hermeto records them in the SBOM purls); a clone from a
+  local path fails with "Could not canonicalize repository origin url".
+- Keep the hermeto output directory out of the build context.
+- hermeto ≥ 0.63 must accept the pip `binary` option; the equivalent
+  deprecated spelling is `allow_binary: true`.
