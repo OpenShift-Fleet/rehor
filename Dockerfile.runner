@@ -74,6 +74,10 @@ RUN if [ -f /cachi2/cachi2.env ]; then . /cachi2/cachi2.env; fi \
 
 # Build executor thin client (gh/glab shim that forwards via UDS to proxy sidecar)
 FROM registry.access.redhat.com/ubi9/go-toolset:latest@sha256:23c7cb17e9c53a65f9ab01f2edf1a4e07c9a9dc2258ed63d69e06925e7cea381 AS executor-client-builder
+# Run as root: the go toolchain writes its FIPS module unpack and build cache
+# into the cachi2 module cache mounted at /cachi2/output (GOCACHE/GOMODCACHE
+# from cachi2.env), which is not writable by the image's default user.
+USER 0
 WORKDIR /build
 COPY dev-bot/proxy/executor/ .
 RUN if [ -f /cachi2/cachi2.env ]; then . /cachi2/cachi2.env; fi \
