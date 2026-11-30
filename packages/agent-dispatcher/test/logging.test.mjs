@@ -843,7 +843,14 @@ test("SIGTERM during memory preflight drains current work without starting Gatew
   const preload = `
     import { createRequire, syncBuiltinESMExports } from 'node:module';
     const fs = createRequire(process.cwd() + '/preload.cjs')('node:fs/promises');
-    fs.readFile = async () => { await new Promise(resolve => setTimeout(resolve, 400)); throw new Error('file-secret'); };
+    const originalReadFile = fs.readFile.bind(fs);
+    fs.readFile = async (path, ...args) => {
+      if (String(path).startsWith('/var/run/secrets/kubernetes.io/serviceaccount/')) {
+        await new Promise(resolve => setTimeout(resolve, 2000));
+        throw new Error('file-secret');
+      }
+      return originalReadFile(path, ...args);
+    };
     syncBuiltinESMExports();
   `;
   const child = spawn(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(preload)}`, "dist/index.js"], {

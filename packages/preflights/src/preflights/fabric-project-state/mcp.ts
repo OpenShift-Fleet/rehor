@@ -372,8 +372,10 @@ export function simplifyLinks(links: unknown): SimplifiedLink[] {
     }
     const link: SimplifiedLink = { id: idField(obj, "link") };
     if (pyTruthy(obj.type)) link.type = simplifyLinkType(obj.type);
-    if (pyTruthy(obj.inwardIssue)) link.inward_issue = simplifyLinkedIssue(obj.inwardIssue);
-    if (pyTruthy(obj.outwardIssue)) link.outward_issue = simplifyLinkedIssue(obj.outwardIssue);
+    const inwardIssue = obj.inwardIssue ?? obj.inward_issue;
+    const outwardIssue = obj.outwardIssue ?? obj.outward_issue;
+    if (pyTruthy(inwardIssue)) link.inward_issue = simplifyLinkedIssue(inwardIssue);
+    if (pyTruthy(outwardIssue)) link.outward_issue = simplifyLinkedIssue(outwardIssue);
     simplified.push(link);
   }
   return simplified;

@@ -190,13 +190,6 @@ export function isAssigned(value: unknown): boolean {
   if (Array.isArray(value)) return value.some(isAssigned);
   const obj = record(value);
   if (obj) {
-    const identifiers = ["accountId", "account_id", "name", "key", "username", "emailAddress", "id"]
-      .map((key) => obj[key])
-      .filter(
-        (item) => (typeof item === "string" || typeof item === "number") && String(item).trim(),
-      );
-    if (identifiers.length)
-      return identifiers.some((item) => !unassigned.has(String(item).trim().toLowerCase()));
     if (
       ["displayName", "display_name"].some(
         (key) =>
@@ -204,6 +197,13 @@ export function isAssigned(value: unknown): boolean {
       )
     )
       return false;
+    const identifiers = ["accountId", "account_id", "name", "key", "username", "emailAddress", "id"]
+      .map((key) => obj[key])
+      .filter(
+        (item) => (typeof item === "string" || typeof item === "number") && String(item).trim(),
+      );
+    if (identifiers.length)
+      return identifiers.some((item) => !unassigned.has(String(item).trim().toLowerCase()));
     for (const key of ["value", "user", "assignee"])
       if (obj[key] != null) return isAssigned(obj[key]);
     return pyTruthy(obj);
