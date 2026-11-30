@@ -1,4 +1,3 @@
-import nunjucks from "nunjucks";
 import type { ErrorCategory } from "./logging.js";
 
 /** Decoded Kubernetes Secret payload: key to raw bytes. The reader (see
@@ -55,14 +54,32 @@ export function isSecretReferenceKey(key: string): boolean {
 
 export type SecretReference = { readonly name: string; readonly key: string };
 
-/** Placeholder spans use the fixed `${{ … }}` nunjucks tags. */
+/** Placeholder spans use the fixed `${{ … }}` delimiters. */
 const PLACEHOLDER = /\$\{\{([\s\S]*?)\}\}/g;
 /** A `secret(…)` call inside one placeholder span: exactly two literal string
- * arguments, either quote style, any surrounding whitespace. References that
- * use anything else (dynamic arguments, escaped quotes) are not prefetched
- * and fail closed at render time in the `secret()` wrapper. The leading
- * boundary rejects member calls and identifiers ending in "secret". */
+ * arguments, either quote style, any surrounding whitespace. This is the
+ * pre-scan that decides what to prefetch: references that use anything else
+ * (dynamic arguments, escaped quotes) are not prefetched and fail closed at
+ * parse time in the renderer. The leading boundary rejects member calls and
+ * identifiers ending in "secret". */
 const SECRET_CALL = /(?:^|[^\w.])secret\s*\(\s*(["'])([^"']*)\1\s*,\s*(["'])([^"']*)\3\s*\)/g;
+
+/** The entire template grammar for one `${{ … }}` expression: `secret` `(`,
+ * a non-empty literal string, `,`, a second non-empty literal string, `)` —
+ * optional whitespace between every token, either quote style per argument,
+ * and no quote characters inside the literals (a dashed Secret name or a
+ * dotted key is a quoted literal; a quote never is). This is a restricted
+ * grammar, not a template language: anything else fails closed at parse
+ * time, and nothing is ever evaluated — there is no evaluator. */
+const SECRET_EXPRESSION = /^\s*secret\s*\(\s*(["'])([^"']+)\1\s*,\s*(["'])([^"']+)\3\s*\)\s*$/;
+/** An expression that names `secret(` without completing the grammar —
+ * wrong arity, unquoted, empty, or computed arguments. These carry the
+ * literal-arguments failure message. */
+const SECRET_CALL_SHAPE = /^\s*secret\s*\(/;
+/** Legacy Nunjucks block and comment tags. The restricted grammar has no
+ * equivalent, so a render-path value still carrying one fails closed
+ * instead of delivering it as text. */
+const TAG_SYNTAX = /\{%|\{#/;
 
 /** Identity of one reference, shared by the render-time provenance check
  * and the rotation ledger's per-reference keying. */
@@ -121,67 +138,50 @@ export type SecretRenderHooks = {
   onResolved?: (reference: SecretReference, value: string) => void;
 };
 
-/** Render one template with a synchronous lookup over prefetched values.
- * `declared` is the set of literal `(name, key)` pairs the pre-scan
- * established for this render batch: the runtime `secret()` wrapper accepts
- * only those pairs, so an argument resolved at render time (a nested
- * expression) is rejected before any lookup runs — a resolved value must
- * never become a reference name or key, because it could then be
- * interpolated into a lookup failure message.
- * Nunjucks wraps errors thrown inside globals, so the original
- * `SecretRenderError` is tracked out-of-band and rethrown rather than parsed
- * out of the wrapper message. */
+/** Substitute every placeholder span in one template from prefetched
+ * values. The value is parsed, never evaluated — there is no evaluator:
+ * each `${{ … }}` span must match the literal `secret()` grammar exactly,
+ * and the text between spans is copied verbatim, so mixed text and
+ * multiple references in one value work. Grammar failures are fixed and
+ * value-free: an expression naming `secret(` without two literal string
+ * arguments — a nested call, a computed name or key, wrong arity — fails
+ * with the provenance message; anything else (unknown names, member
+ * access, filters, arithmetic, legacy block tags, an unterminated `${{`)
+ * fails with the subject message. Template text is public repository
+ * content, but it never appears in an error. */
 function renderTemplate(
   template: string,
   lookup: (name: string, key: string) => string,
   subject: string,
-  declared: ReadonlySet<string>,
 ): string {
-  let failure: SecretRenderError | undefined;
-  const environment = new nunjucks.Environment(null, {
-    autoescape: false,
-    throwOnUndefined: true,
-    tags: { variableStart: "${{", variableEnd: "}}" },
-  });
-  environment.addGlobal(
-    "secret",
-    (...args: unknown[]): string => {
-      const invalid = (message: string): never => {
-        const error = new SecretRenderError(message, "configuration", "invalid-reference");
-        failure ??= error;
-        throw error;
-      };
-      // Nunjucks does not validate arity: a missing argument arrives as
-      // undefined and would otherwise render the string "undefined".
-      if (args.length !== 2) {
-        throw invalid("secret() requires exactly 2 arguments");
-      }
-      const [name, key] = args;
-      if (typeof name !== "string" || typeof key !== "string" || !name || !key) {
-        throw invalid("secret() requires 2 non-empty string arguments");
-      }
-      // Provenance: only declared literal pairs pass. A name or key computed
-      // at render time (a nested expression — including a nested secret()
-      // call, whose argument is a resolved value) fails closed here with a
-      // fixed message, never by interpolating the arguments anywhere.
-      if (!declared.has(referenceIdentity(name, key))) {
+  const invalid = (message: string): SecretRenderError =>
+    new SecretRenderError(message, "configuration", "invalid-reference");
+  if (TAG_SYNTAX.test(template)) throw invalid(`${subject} is not a valid template`);
+  let rendered = "";
+  let cursor = 0;
+  for (;;) {
+    const start = template.indexOf("${{", cursor);
+    if (start === -1) return rendered + template.slice(cursor);
+    // The closing search starts after the opening delimiter, so a span
+    // closes at the first `}}`; an argument can itself contain `${{`
+    // (splitting never interprets quotes — argument validation rejects
+    // such inputs), and spans split identically to the pre-scan.
+    const end = template.indexOf("}}", start + 3);
+    // An opening delimiter with no closing one is malformed, never text.
+    if (end === -1) throw invalid(`${subject} is not a valid template`);
+    const expression = template.slice(start + 3, end);
+    const match = SECRET_EXPRESSION.exec(expression);
+    if (match === null) {
+      // A secret() call whose arguments are not two literal strings is
+      // exactly the runtime-resolved-argument case: rejected with the
+      // fixed provenance message, never by interpolating the arguments.
+      if (SECRET_CALL_SHAPE.test(expression)) {
         throw invalid("secret() name and key must be literal strings");
       }
-      try {
-        return lookup(name, key);
-      } catch (error) {
-        if (error instanceof SecretRenderError) failure ??= error;
-        throw error;
-      }
-    },
-  );
-  try {
-    return environment.renderString(template, {});
-  } catch (error) {
-    if (failure) throw failure;
-    // Nunjucks parse or render failure (unknown variable, syntax). Template
-    // text is public repository content, but the failure stays fixed-message.
-    throw new SecretRenderError(`${subject} is not a valid template`, "configuration", "invalid-reference");
+      throw invalid(`${subject} is not a valid template`);
+    }
+    rendered += `${template.slice(cursor, start)}${lookup(match[2], match[4])}`;
+    cursor = end + 2;
   }
 }
 
@@ -202,10 +202,18 @@ async function renderTemplates(
   }
   const secrets = await prefetchReferences(references, read);
   // The provenance set: every literal (name, key) pair this batch declared.
-  // The runtime secret() wrapper accepts only these pairs, so resolved
-  // values can never flow into a name, a key, or a failure message.
+  // The parser only emits literal pairs drawn from the same spans the
+  // pre-scan read, so a pair outside this set is structurally impossible;
+  // the lookup keeps the check as an unreachable fail-closed backstop, so
+  // resolved values can never flow into a name, a key, or a failure message
+  // even if a future parser change loses the literal guarantee.
   const declared = new Set(references.map((reference) => referenceIdentity(reference.name, reference.key)));
   const lookup = (name: string, key: string): string => {
+    // Unreachable in practice (see above); kept as a fail-closed backstop.
+    // The message is fixed and never interpolates the arguments.
+    if (!declared.has(referenceIdentity(name, key))) {
+      throw new SecretRenderError("secret() name and key must be literal strings", "configuration", "invalid-reference");
+    }
     const secret = secrets.get(name);
     if (secret === undefined) {
       // Unreachable in practice (a declared pair's name was prefetched);
@@ -217,7 +225,7 @@ async function renderTemplates(
     hooks?.onResolved?.({ name, key }, value);
     return value;
   };
-  return templates.map((template) => renderTemplate(template, lookup, subject, declared));
+  return templates.map((template) => renderTemplate(template, lookup, subject));
 }
 
 /** Whether a literal value tree carries at least one `${{ … }}` placeholder:
@@ -362,13 +370,12 @@ export function createSecretValueLedger(): SecretValueLedger {
 
 /** Render instance `sandbox.env` values for one dispatch. Plain values pass
  * through unrendered; values containing `${{ secret('name','key') }}`
- * placeholders render from prefetched tier-2 Kubernetes Secrets. Rendering is
- * synchronous, so literal references are scanned and batch-read first; a
- * render-time `secret()` call whose name or key is not a declared literal
- * pair — anything computed at render time, including a nested expression —
- * fails closed with a fixed, value-free message. All-or-nothing: one bad
- * value rejects the whole set, and no resolved value ever appears in an
- * error, log, or diagnostic. */
+ * placeholders render from prefetched tier-2 Kubernetes Secrets. Rendering
+ * is parsing, not evaluation: each placeholder must be a literal `secret()`
+ * reference — anything else fails closed with a fixed, value-free message
+ * before any lookup runs. All-or-nothing: one bad value rejects the whole
+ * set, and no resolved value ever appears in an error, log, or
+ * diagnostic. */
 export async function renderSandboxEnvironment(
   values: Readonly<Record<string, string>>,
   read: SecretReader,

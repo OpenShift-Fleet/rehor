@@ -518,9 +518,9 @@ test("a literal containing ${{ no longer passes through verbatim: it renders or 
   const { read, reads } = sequencingReader([]);
   // Before secret references existed, a literal like this reached the
   // preflight verbatim. It is now a render template, exactly like a
-  // sandbox.env value: a span that is not a valid secret() reference renders
-  // through the template engine or fails closed — verbatim passthrough
-  // cannot be offered, because a malformed intended reference would then be
+  // sandbox.env value: a span that is not a valid literal secret()
+  // reference fails closed at parse time — verbatim passthrough cannot be
+  // offered, because a malformed intended reference would then be
   // delivered to the preflight as if it were the configured value.
   const result = await runTsPreflight({
     profile: profile({ preflights: [{ id: "fielded", with: { teamFieldId: "literal ${{ nosuchvar }} value" } }] }),
@@ -533,21 +533,51 @@ test("a literal containing ${{ no longer passes through verbatim: it renders or 
   assert.equal(result.transcript, "agent: Preflight parameter value is not a valid template");
   assert.deepEqual(calls, []);
   assert.deepEqual(reads, []);
-  // An evaluable span renders — the value the preflight receives is the
-  // rendered text, not the declaration. Use an unconstrained string field;
-  // the reader is wired but never read (the span carries no reference).
+  // There is no evaluator, so an arithmetic span fails closed the same
+  // way instead of rendering; the reader is wired but never read.
   const plain = fakeRegistry({ plain: z.strictObject({ note: z.string() }) });
   const neverRead = async () => {
     throw new Error("no Secret may be read for a reference-free template");
   };
-  const rendered = await runTsPreflight({
+  const rejected = await runTsPreflight({
     profile: profile({ preflights: [{ id: "plain", with: { note: "v${{ 1 }}" } }] }),
     wiring: wiring(),
     registry: plain.registry,
     readSecret: neverRead,
   });
-  assert.equal(rendered.action, "skip");
-  assert.equal(plain.calls[0].params.note, "v1");
+  assert.equal(rejected.action, "error");
+  assert.equal(rejected.reason, "configuration");
+  assert.equal(rejected.transcript, "agent: Preflight parameter value is not a valid template");
+  assert.deepEqual(plain.calls, []);
+});
+
+test("the review canary constructor traversal fails closed at parse time and never executes", async () => {
+  const { registry, calls } = fakeRegistry({ hooked: z.strictObject({ webhook: z.string() }) });
+  const { read, reads } = sequencingReader([]);
+  // The review's RCE chain: unrestricted template evaluation once let
+  // repository-controlled constructor traversal run before any gateway or
+  // egress admission check. The restricted grammar has no evaluator, so
+  // the payload cannot parse, nothing executes, nothing is read, and the
+  // payload string appears nowhere in any result. The global flag pins
+  // "never executes" independently of the returned decision: even an
+  // evaluate-then-reject regression would trip it.
+  delete globalThis.__REVIEW_CANARY_FIRED;
+  const result = await runTsPreflight({
+    profile: profile({ preflights: [{ id: "hooked", with: {
+      webhook: "${{ range.constructor(\"globalThis.__REVIEW_CANARY_FIRED = true; return 'REVIEW_CANARY'\")() }}",
+    } }] }),
+    wiring: wiring(),
+    registry,
+    readSecret: read,
+  });
+  assert.equal(result.action, "error");
+  assert.equal(result.reason, "configuration");
+  assert.equal(result.transcript, "agent: Preflight parameter value is not a valid template");
+  assert.deepEqual(result.scripts, [{ name: "hooked", status: "error", content: "Preflight parameter value is not a valid template" }]);
+  assert.deepEqual(reads, []);
+  assert.deepEqual(calls, []);
+  assert.ok(!globalThis.__REVIEW_CANARY_FIRED, "the canary payload executed");
+  assert.ok(!JSON.stringify(result).includes("REVIEW_CANARY"), "result leaked the canary payload");
 });
 
 // --- regression: runtime-resolved secret() arguments and the obsint webhook parameters ---
@@ -608,7 +638,7 @@ test("a nested secret() key expression fails closed the same way", async () => {
 });
 
 test("literal references keep rendering, keep recording in the ledger, and missing keys keep naming the declared literals", async () => {
-  const { registry, calls } = fakeRegistry({ hooked: z.strictObject({ webhook: z.string() }) });
+  const { registry, calls } = fakeRegistry({ hooked: z.strictObject({ webhook: z.string() }) }, { hooked: "start" });
   const ledger = createSecretValueLedger();
   const good = sequencingReader([secret({ SLACK_WEBHOOK_URL: WEEKLY_RAW })]);
   const result = await runTsPreflight({
@@ -618,11 +648,13 @@ test("literal references keep rendering, keep recording in the ledger, and missi
     readSecret: good.read,
     secretLedger: ledger,
   });
-  assert.equal(result.action, "skip");
-  // The rendered value reached the preflight verbatim, and the ledger bound
-  // the same observation the launch path would verify.
+  assert.equal(result.action, "start");
+  // The rendered value reached the preflight verbatim, and the start
+  // bound the ledger observation the launch path verifies — the matching
+  // verify passes non-vacuously and a rotated value throws.
   assert.equal(calls[0].params.webhook, WEEKLY_RAW);
   ledger.verify({ name: "obsint-reports", key: "SLACK_WEBHOOK_URL" }, WEEKLY_RAW);
+  assert.throws(() => ledger.verify({ name: "obsint-reports", key: "SLACK_WEBHOOK_URL" }, "rotated-value"));
   noSentinel(result);
 
   const missingKey = sequencingReader([secret({ OTHER_KEY: "unrelated" })]);
