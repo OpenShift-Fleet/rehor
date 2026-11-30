@@ -25,7 +25,14 @@ else
     if [ ! -d "$GOENV_ROOT" ]; then
         git clone --depth 1 https://github.com/go-nv/goenv.git "$GOENV_ROOT"
     fi
+fi
 
+# goenv is on disk either way (cloned or extracted) — put it on PATH before
+# any goenv command runs.
+export PATH="$GOENV_ROOT/bin:$PATH"
+eval "$(goenv init -)"
+
+if ! is_hermetic; then
     # Pre-install default Go versions
     for v in $GOVERSIONS; do
         if goenv versions --bare 2>/dev/null | grep -q "^${v}$"; then
@@ -36,10 +43,6 @@ else
         goenv install "${v}"
     done
 fi
-
-# Add goenv to PATH for this script
-export PATH="$GOENV_ROOT/bin:$PATH"
-eval "$(goenv init -)"
 
 # Set default (global) version
 goenv global "${DEFAULT}"
