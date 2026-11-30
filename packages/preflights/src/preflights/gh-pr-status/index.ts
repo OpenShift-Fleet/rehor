@@ -73,6 +73,8 @@ export const GH_PR_STATUS_INPUT = z
     review_bot_author: z.string().trim().min(1).optional(),
     /** Case-insensitive body markers that flag a review finding; requires `review_bot_author`. */
     review_bot_markers: z.array(z.string().min(1)).min(1).optional(),
+    /** Bot logins whose new comments should be treated as actionable feedback. */
+    feedback_bot_authors: z.array(z.string().trim().min(1)).min(1).optional(),
   })
   .refine(
     ({ review_bot_author, review_bot_markers }) =>
@@ -147,6 +149,8 @@ export interface GhPrStatusOptions {
    * bot-comment exclusion.
    */
   readonly reviewBotFeedback?: ReviewBotFeedback;
+  /** Treat new comments from these automated reviewers as actionable feedback. */
+  readonly feedbackBotAuthors?: readonly string[];
   /**
    * Replace the default per-task GitHub enrichment. Workflows that augment
    * the Renovate/PR data (fix-PR handoff, Renovate-only conflict
@@ -312,13 +316,19 @@ function hasNewReviewBotFeedback(enriched: EnrichedGhTask, reviewBot: ReviewBotF
 }
 
 /** True when a non-bot PR comment is newer than the task's last_addressed. */
-export function hasNewFeedback(enriched: EnrichedGhTask, reviewBot?: ReviewBotFeedback): boolean {
+export function hasNewFeedback(
+  enriched: EnrichedGhTask,
+  reviewBot?: ReviewBotFeedback,
+  feedbackBotAuthors?: readonly string[],
+): boolean {
   if (reviewBot !== undefined && hasNewReviewBotFeedback(enriched, reviewBot)) {
     return true;
   }
   const lastAddressed = enriched.task.last_addressed;
+  const configuredAuthors = new Set(feedbackBotAuthors?.map((author) => author.toLowerCase()) ?? []);
   for (const comment of enriched.prComments) {
-    if (isBotAuthor(commentAuthor(comment))) {
+    const author = commentAuthor(comment);
+    if (isBotAuthor(author) && !(author && configuredAuthors.has(author.toLowerCase()))) {
       continue;
     }
     if (!lastAddressed || isNewer(commentTimestamp(comment), lastAddressed)) {
@@ -332,8 +342,9 @@ export function hasNewFeedback(enriched: EnrichedGhTask, reviewBot?: ReviewBotFe
 export function ciFailureNeedsSession(
   enriched: EnrichedGhTask,
   reviewBot?: ReviewBotFeedback,
+  feedbackBotAuthors?: readonly string[],
 ): boolean {
-  return !enriched.task.last_addressed || hasNewFeedback(enriched, reviewBot);
+  return !enriched.task.last_addressed || hasNewFeedback(enriched, reviewBot, feedbackBotAuthors);
 }
 
 /**
@@ -352,19 +363,20 @@ export function classifyBuckets(
   const clean: EnrichedGhTask[] = [];
   const suppress = options.suppressTerminalIfAddressed ?? false;
   const reviewBot = options.reviewBotFeedback;
+  const feedbackBotAuthors = options.feedbackBotAuthors;
   const needsSession =
     options.ciFailureNeedsSession ??
-    ((enriched: EnrichedGhTask) => ciFailureNeedsSession(enriched, reviewBot));
+    ((enriched: EnrichedGhTask) => ciFailureNeedsSession(enriched, reviewBot, feedbackBotAuthors));
   for (const enriched of enrichedTasks) {
     const { issues } = enriched;
     if (issues.includes("merged")) {
-      if (suppress && enriched.task.last_addressed && !hasNewFeedback(enriched, reviewBot)) {
+      if (suppress && enriched.task.last_addressed && !hasNewFeedback(enriched, reviewBot, feedbackBotAuthors)) {
         clean.push(enriched);
       } else {
         merged.push(enriched);
       }
     } else if (issues.includes("closed")) {
-      if (suppress && enriched.task.last_addressed && !hasNewFeedback(enriched, reviewBot)) {
+      if (suppress && enriched.task.last_addressed && !hasNewFeedback(enriched, reviewBot, feedbackBotAuthors)) {
         clean.push(enriched);
       } else {
         closed.push(enriched);
@@ -383,12 +395,12 @@ export function classifyBuckets(
     } else if (
       issues.some((issue) => issue === "changes_requested" || issue.startsWith("review:"))
     ) {
-      if (hasNewFeedback(enriched, reviewBot) || !enriched.task.last_addressed) {
+      if (hasNewFeedback(enriched, reviewBot, feedbackBotAuthors) || !enriched.task.last_addressed) {
         feedback.push(enriched);
       } else {
         clean.push(enriched);
       }
-    } else if (hasNewFeedback(enriched, reviewBot)) {
+    } else if (hasNewFeedback(enriched, reviewBot, feedbackBotAuthors)) {
       feedback.push(enriched);
     } else {
       clean.push(enriched);
@@ -575,7 +587,11 @@ export const ghPrStatus = definePreflight({
       };
     }
     try {
-      const { review_bot_author: author, review_bot_markers: markers } = params;
+      const {
+        review_bot_author: author,
+        review_bot_markers: markers,
+        feedback_bot_authors: feedbackBotAuthors,
+      } = params;
       return await runGhPrStatus(
         {
           memory: ctx.memory,
@@ -590,6 +606,7 @@ export const ghPrStatus = definePreflight({
           taskKeyPrefix: params.task_key_prefix,
           reviewBotFeedback:
             author !== undefined && markers !== undefined ? { author, markers } : undefined,
+          feedbackBotAuthors,
         },
       );
     } catch (error) {
