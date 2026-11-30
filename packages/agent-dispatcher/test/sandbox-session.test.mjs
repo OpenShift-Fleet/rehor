@@ -21,6 +21,7 @@ const decision = { action: "start", prompt, scripts: [{ name: "one.mjs", status:
 const image = "registry.example.test/team/runner:latest";
 const absent = () => { throw new ConnectError("private error", Code.NotFound); };
 const profileEgress = [{ host: "api.example.com", port: 443 }];
+const profileGateway = "https://team-gateway.example.test:8454/";
 
 function fixture(options = {}) {
   const calls = [];
@@ -159,8 +160,8 @@ function fixture(options = {}) {
   };
   let minted = 0;
   const memory = { url: new URL("https://memory.example.test/health"), credentialProvider: { async mint() { minted++; return { token, expiresAt: Date.now() + 600_000 }; } } };
-  const { cleanupBudgetMs, modelProxyUrl, publicEgress, sandboxRetentionMs, onRetention } = options;
-  const session = new SandboxSession({ raw, memory, cleanupBudgetMs, modelProxyUrl, publicEgress, sandboxRetentionMs, onRetention });
+  const { cleanupBudgetMs, modelProxyUrl, publicEgress, profileGatewayEnabled, sandboxRetentionMs, onRetention } = options;
+  const session = new SandboxSession({ raw, memory, cleanupBudgetMs, modelProxyUrl, publicEgress, profileGatewayEnabled, sandboxRetentionMs, onRetention });
   return { raw, calls, memory, session, minted: () => minted, workspace: () => workspace,
     resources: () => ({ workspace, sandbox, provider, profile }) };
 }
@@ -189,6 +190,14 @@ test("session options preserve default, explicit undefined, and custom values", 
     assert.equal(session.sandboxRetentionMs, 2500);
     assert.equal(typeof session.onRetention, "function");
   }
+});
+
+test("session options preserve profile gateway defaults and explicit values", () => {
+  const { raw, memory } = fixture();
+  const session = new SandboxSession({ raw, memory });
+  assert.equal(session.profileGatewayEnabled, false);
+  const enabled = new SandboxSession({ raw, memory, profileGatewayEnabled: true });
+  assert.equal(enabled.profileGatewayEnabled, true);
 });
 
 test("sandbox retention config is opt-in, whole seconds, and fail-closed", () => {
@@ -390,6 +399,122 @@ test("only sessions with profile egress reject endpoints in the reserved provide
   const globalOnly = fixture({ publicEgress: true, enrichPolicy });
   const globalResult = await globalOnly.session.run(image, decision, {});
   assert.equal(globalResult.outcome, "passed");
+});
+
+// Deterministic serialization for the fallback-parity baseline: object keys
+// are sorted recursively; arrays and scalars keep their order and value.
+const stable = (value) => JSON.stringify(value, (_, item) => {
+  if (item && typeof item === "object" && !Array.isArray(item)) {
+    return Object.fromEntries(Object.keys(item).sort().map((key) => [key, item[key]]));
+  }
+  return item;
+});
+
+test("an absent profile gateway request keeps the deployment gateway policy identical to a fixed serialized baseline", async () => {
+  const serviceGatewayUrl = new URL("https://service-gateway.example.test:8454");
+  // The policy embeds run-derived provider names, so the baseline is only
+  // comparable with a fixed run ID.
+  const runId = "01234567-89ab-cdef-0123-456789abcdef";
+  const base = fixture();
+  assert.equal((await new SandboxSession({ raw: base.raw, memory: base.memory, serviceGatewayUrl }).run(image, decision, {}, undefined, { runId })).outcome, "passed");
+  const baselinePolicy = base.calls.find((call) => call.name === "createSandbox").request.spec.policy;
+  // The fixed baseline below is the serialized deployment-gateway policy for
+  // this exact wiring. Any change to the fallback policy shape itself — not
+  // just drift between two current-code runs — fails against it.
+  const expected = "{\"filesystem\":{\"includeWorkdir\":false,\"readOnly\":[\"/home/botuser/app\"],\"readWrite\":[\"/home/botuser/repos\",\"/home/botuser/data\",\"/tmp\"]},\"networkPolicies\":{\"memory_health\":{\"binaries\":[{\"path\":\"/usr/bin/python3.12\"},{\"path\":\"/usr/local/bin/node\"},{\"path\":\"/usr/local/nvm/versions/node/*/bin/node\"}],\"endpoints\":[{\"credentialBinding\":{\"provider\":\"vn1azs5kkwzrxa98bn3\"},\"enforcement\":1,\"host\":\"memory.example.test\",\"path\":\"/health\",\"port\":443,\"protocol\":\"rest\",\"rules\":[{\"allow\":{\"method\":\"GET\",\"path\":\"/health\"}}],\"tls\":0}],\"name\":\"memory-health\"},\"service_gateway_executor\":{\"binaries\":[{\"path\":\"/usr/local/bin/executor-client\"},{\"path\":\"/usr/local/bin/gh\"},{\"path\":\"/usr/local/bin/glab\"},{\"path\":\"/usr/local/bin/gpg\"}],\"endpoints\":[{\"credentialBinding\":{\"provider\":\"vn1azs5kkwzrxa98bn3\"},\"enforcement\":1,\"host\":\"service-gateway.example.test\",\"path\":\"/executor/execute\",\"port\":8454,\"protocol\":\"rest\",\"rules\":[{\"allow\":{\"method\":\"POST\",\"path\":\"/executor/execute\"}}],\"tls\":0}],\"name\":\"service-gateway-executor\"},\"service_gateway_git\":{\"binaries\":[{\"path\":\"/usr/libexec/git-core/git-remote-https\"},{\"path\":\"/usr/libexec/git-core/git-remote-http\"}],\"endpoints\":[{\"credentialBinding\":{\"provider\":\"vn1azs5kkwzrxa98bn3\"},\"enforcement\":1,\"host\":\"service-gateway.example.test\",\"path\":\"/git/**\",\"port\":8454,\"protocol\":\"rest\",\"rules\":[{\"allow\":{\"method\":\"GET\",\"path\":\"/git/**\"}},{\"allow\":{\"method\":\"POST\",\"path\":\"/git/**\"}}],\"tls\":0}],\"name\":\"service-gateway-git\"},\"service_gateway_jira\":{\"binaries\":[{\"path\":\"/usr/bin/python3.12\"},{\"path\":\"/usr/local/bin/node\"},{\"path\":\"/usr/local/nvm/versions/node/*/bin/node\"},{\"path\":\"/opt/opencode/bin/opencode\"}],\"endpoints\":[{\"credentialBinding\":{\"provider\":\"vn1azs5kkwzrxa98bn3\"},\"enforcement\":1,\"host\":\"service-gateway.example.test\",\"path\":\"/jira/mcp\",\"port\":8454,\"protocol\":\"rest\",\"rules\":[{\"allow\":{\"method\":\"GET\",\"path\":\"/jira/mcp\"}},{\"allow\":{\"method\":\"POST\",\"path\":\"/jira/mcp\"}},{\"allow\":{\"method\":\"DELETE\",\"path\":\"/jira/mcp\"}}],\"tls\":0}],\"name\":\"service-gateway-jira\"},\"service_gateway_screenshots\":{\"binaries\":[{\"path\":\"/usr/bin/python3.12\"}],\"endpoints\":[{\"credentialBinding\":{\"provider\":\"vn1azs5kkwzrxa98bn3\"},\"enforcement\":1,\"host\":\"service-gateway.example.test\",\"path\":\"/screenshots/upload\",\"port\":8454,\"protocol\":\"rest\",\"rules\":[{\"allow\":{\"method\":\"POST\",\"path\":\"/screenshots/upload\"}}],\"tls\":0}],\"name\":\"service-gateway-screenshots\"}},\"version\":1}";
+  assert.equal(stable(baselinePolicy), expected);
+  for (const options of [undefined, {}, { profileGateway: undefined }]) {
+    const f = fixture({ profileGatewayEnabled: true });
+    const result = await new SandboxSession({
+      raw: f.raw, memory: f.memory, serviceGatewayUrl, profileGatewayEnabled: true,
+    }).run(image, decision, {}, undefined, { ...options, runId });
+    assert.equal(result.outcome, "passed");
+    assert.equal(result.completion, "gone");
+    assert.equal(stable(f.calls.find((call) => call.name === "createSandbox").request.spec.policy), expected);
+  }
+});
+
+test("an admitted profile gateway pins the service_gateway rules to the per-profile origin", async () => {
+  const options = {
+    serviceGatewayUrl: new URL("https://service-gateway.example.test:8454"),
+    modelProxyUrl: new URL("https://model-gateway.example.test/v1"),
+    memoryRuntime: true,
+    profileGatewayEnabled: true,
+  };
+  const f = fixture(options);
+  const result = await new SandboxSession({ raw: f.raw, memory: f.memory, ...options }).run(image, decision, {}, undefined, { profileGateway });
+  assert.equal(result.outcome, "passed");
+  assert.equal(result.completion, "gone");
+  const policy = f.calls.find((call) => call.name === "createSandbox").request.spec.policy;
+  assert.deepEqual(Object.keys(policy.networkPolicies), [
+    "memory_health", "memory_runtime", "service_gateway_jira", "service_gateway_executor",
+    "service_gateway_screenshots", "service_gateway_git", "model_proxy",
+  ]);
+  for (const name of ["service_gateway_jira", "service_gateway_executor", "service_gateway_screenshots", "service_gateway_git"]) {
+    const endpoint = policy.networkPolicies[name].endpoints[0];
+    assert.equal(endpoint.host, "team-gateway.example.test", name);
+    assert.equal(endpoint.port, 8454, name);
+    assert.deepEqual(endpoint.credentialBinding, { provider: result.provider.name }, name);
+  }
+  // Memory and model rules stay pinned to the deployment coordinates.
+  assert.equal(policy.networkPolicies.memory_health.endpoints[0].host, "memory.example.test");
+  assert.equal(policy.networkPolicies.memory_runtime.endpoints[0].host, "memory.example.test");
+  assert.equal(policy.networkPolicies.model_proxy.endpoints[0].host, "model-gateway.example.test");
+  assert.equal(f.calls.filter((call) => call.name === "execSandbox").length, 2);
+
+  // The per-profile origin also stands alone without a deployment gateway.
+  const soloOptions = { profileGatewayEnabled: true };
+  const solo = fixture(soloOptions);
+  const soloResult = await new SandboxSession({ raw: solo.raw, memory: solo.memory, ...soloOptions }).run(image, decision, {}, undefined, { profileGateway });
+  assert.equal(soloResult.outcome, "passed");
+  const soloPolicy = solo.calls.find((call) => call.name === "createSandbox").request.spec.policy;
+  assert.equal(soloPolicy.networkPolicies.service_gateway_git.endpoints[0].host, "team-gateway.example.test");
+  assert.equal(soloPolicy.networkPolicies.service_gateway_git.endpoints[0].port, 8454);
+});
+
+test("invalid and denied profile gateway requests fail at policy construction before any gateway call", async (t) => {
+  for (const [name, profileGatewayEnabled, origin, errorCode] of [
+    ["flag off", false, profileGateway, "permission_denied"],
+    ["malformed origin", true, "https://team-gateway.example.test/path", "invalid_argument"],
+    ["empty after render", true, " ", "invalid_argument"],
+    ["memory host collision", true, "https://memory.example.test", "invalid_argument"],
+    ["model gateway host collision", true, "https://model-gateway.example.test", "invalid_argument"],
+    ["memory host collision on a different port", true, "https://memory.example.test:8443", "invalid_argument"],
+    ["memory host collision via trailing DNS dot", true, "https://memory.example.test./", "invalid_argument"],
+  ]) {
+    await t.test(name, async () => {
+      const f = fixture({ profileGatewayEnabled, modelProxyUrl: new URL("https://model-gateway.example.test/v1") });
+      const result = await f.session.run(image, decision, {}, undefined, { profileGateway: origin });
+      assert.equal(result.stage, "policy");
+      assert.equal(result.errorCode, errorCode);
+      assert.equal(result.completion, "not-created");
+      assert.equal(result.cleanup, "not-needed");
+      assert.equal(f.minted(), 0);
+      assert.deepEqual(f.calls, []);
+    });
+  }
+});
+
+test("a changed effective per-profile service rule prevents input delivery and runner execution", async (t) => {
+  for (const [name, mutate] of [
+    ["missing rule", (rules) => { delete rules.service_gateway_git; }],
+    ["pinned back to the deployment host", (rules) => { rules.service_gateway_git.endpoints[0].host = "service-gateway.example.test"; }],
+    ["widened port", (rules) => { rules.service_gateway_git.endpoints[0].port = 443; }],
+    ["rebound credential", (rules) => { rules.service_gateway_git.endpoints[0].credentialBinding.provider = "someone-else"; }],
+    ["uncredentialed endpoint", (rules) => { rules.service_gateway_git.endpoints[0].providerCredentialed = false; }],
+  ]) {
+    await t.test(name, async () => {
+      const f = fixture({
+        profileGatewayEnabled: true,
+        enrichPolicy: (policy) => mutate(policy.networkPolicies),
+      });
+      const result = await f.session.run(image, decision, {}, undefined, { profileGateway });
+      assert.equal(result.stage, "readiness");
+      assert.equal(result.completion, "gone");
+      assert.equal(result.cleanup, "deleted");
+      assert.ok(!f.calls.some((call) => call.name === "execSandbox"));
+    });
+  }
 });
 
 test("extra effective network rules fail closed only while public egress is enabled", async () => {

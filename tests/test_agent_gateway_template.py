@@ -387,3 +387,23 @@ def test_dispatcher_public_egress_flag_default_false_and_deployment_owned():
     entry = env["AGENT_DISPATCHER_PUBLIC_EGRESS_ENABLED"]
     assert entry["value"] == "${AGENT_DISPATCHER_PUBLIC_EGRESS_ENABLED}"
     assert "valueFrom" not in entry  # plain GitOps flag, not a secret
+
+
+def test_dispatcher_profile_gateway_flag_default_false_and_deployment_owned():
+    """Central opt-in only: default false, env-wired, no per-agent knob."""
+    template = yaml.safe_load(DISPATCHER_TEMPLATE.read_text())
+    params = {p["name"]: p for p in template["parameters"]}
+    flag = params["AGENT_DISPATCHER_PROFILE_GATEWAY_ENABLED"]
+    assert flag["value"] == "false"
+    # No per-agent gateway parameters: the per-profile origin comes from the
+    # reserved sandbox.env PROXY_URL name, never a template parameter.
+    gateway_params = [n for n in params if "PROFILE_GATEWAY" in n]
+    assert gateway_params == ["AGENT_DISPATCHER_PROFILE_GATEWAY_ENABLED"]
+
+    deployments = [o for o in template["objects"] if o["kind"] == "Deployment"]
+    assert len(deployments) == 1  # single central deployment, no per-agent
+    container_spec = deployments[0]["spec"]["template"]["spec"]["containers"][0]
+    env = {e["name"]: e for e in container_spec["env"]}
+    entry = env["AGENT_DISPATCHER_PROFILE_GATEWAY_ENABLED"]
+    assert entry["value"] == "${AGENT_DISPATCHER_PROFILE_GATEWAY_ENABLED}"
+    assert "valueFrom" not in entry  # plain GitOps flag, not a secret
