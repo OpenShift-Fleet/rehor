@@ -1,4 +1,4 @@
-.PHONY: install run run-coordinator init dashboard costs costs-today costs-week seed-costs stop logs help memory-server memory-server-stop memory-dump memory-import memory-reset verify ts-verify ts-format coordinator-install coordinator-build coordinator-verify memory-verify precommit-install precommit-run prepush-install prepush-check verify-required-checks check-branch-protection container-verify container-e2e container-e2e-browser test-unit test-integration requirements requirements-check rpm-lockfile rpm-lockfile-check
+.PHONY: install run run-coordinator init dashboard costs costs-today costs-week seed-costs stop logs help memory-server memory-server-stop memory-dump memory-import memory-reset verify ts-verify ts-format coordinator-install coordinator-build coordinator-verify memory-verify precommit-install precommit-run prepush-install prepush-check verify-required-checks check-branch-protection container-verify container-e2e container-e2e-browser test-unit test-integration requirements requirements-check requirements-build requirements-tools artifacts-update artifacts-update-check rpm-lockfile rpm-lockfile-check
 
 LABEL ?= hcc-ai-framework
 BIOME_VERSION ?= 2.5.12
@@ -25,6 +25,20 @@ requirements-check: ## Fail if requirements.txt drifts from uv.lock
 	@$(MAKE) --no-print-directory requirements
 	@git diff --exit-code HEAD -- requirements.txt \
 		|| { echo "requirements.txt is out of date; run: make requirements"; exit 1; }
+
+requirements-build: ## Export hashed build-time Python tools (see target body for the tool list)
+	# meson+ninja compile bubblewrap; setuptools/wheel/hatchling are the pip
+	# build-isolation backends for 'pip install .' of the bot package.
+	printf 'meson\nninja\nsetuptools\nwheel\nhatchling\n' | uv pip compile - --generate-hashes --no-annotate -o requirements-build.txt
+
+requirements-tools: ## Export hashed runtime Python tools (uv — image contract)
+	printf 'uv\n' | uv pip compile - --generate-hashes --no-annotate -o requirements-tools.txt
+
+artifacts-update: ## Update artifacts.lock.yaml pins + checksums from upstream releases
+	python3 scripts/update-artifacts.py
+
+artifacts-update-check: ## Fail if newer upstream artifact versions are available
+	@python3 scripts/update-artifacts.py --check
 
 rpm-lockfile: ## Regenerate rpms.lock.yaml from rpms.in.yaml (requires podman; image from konflux-ci/rpm-lockfile-prototype)
 	@command -v podman >/dev/null 2>&1 || { echo "podman is required"; exit 1; }

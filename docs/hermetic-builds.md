@@ -94,27 +94,41 @@ migrated:
 
 ## Maintenance
 
-- **RPMs**: regenerate `rpms.lock.yaml` after changing any `dnf install` list
-  or the UBI9 base image digest: `make rpm-lockfile` (requires podman; builds
-  the [konflux-ci/rpm-lockfile-prototype](https://github.com/konflux-ci/rpm-lockfile-prototype)
-  tool image on first use). The dependency-audit workflow runs
-  `make rpm-lockfile-check` on relevant changes and weekly — the UBI CDN keeps
-  no old package versions, so the lockfile URLs rot even with no repo change,
-  and the drift job surfaces that here instead of as a prefetch 404 in an
-  instance repo.
-- **Generic artifacts**: after bumping tini/bubblewrap/Node/Go/golangci-lint/
-  grype/goenv, update the matching pin in `artifacts.lock.yaml` **and** the
-  version in the consuming script/Dockerfile ARG, then refresh the `sha256`
-  checksums by downloading the URLs.
-- **Python**: `requirements.txt` regenerates from `uv.lock`
-  (`make requirements`); the export is Linux-only (`--no-emit-package
-  pywin32 --no-emit-package colorama`) because hermeto fetches every declared
-  package regardless of platform markers and the win32-only entries have no
-  Linux distributions. `requirements-build.txt` and `requirements-tools.txt`
-  regenerate with `uv pip compile` (header comment in each file).
-- **OpenCode**: bump the version in `opencode/package.json`,
-  `opencode/package-lock.json`, and the `OPENCODE_EXPECTED_VERSION` /
-  version-check regex in `Dockerfile.runner` together.
+Mostly robots:
+
+- **Weekly refresh PR** — the `dependency-refresh` workflow (activates on
+  master after this lands) regenerates everything that can rot and opens or
+  updates a single PR: `rpms.lock.yaml` against the pinned UBI9 base,
+  `artifacts.lock.yaml` pins + checksums against upstream releases, and
+  `requirements-build.txt` / `requirements-tools.txt`. It runs the pin-sync
+  test before opening the PR; PRs created with the default token don't
+  trigger CI, which is why the check runs in the job itself. Merge the
+  refresh PR when convenient — the drift jobs below keep anything stale loud
+  in the meantime.
+- **`requirements.txt`** — Mintmaker bumps `uv.lock`, the pre-commit hook and
+  `make requirements-check` regenerate the export. The export is Linux-only
+  (`--no-emit-package pywin32 --no-emit-package colorama`): hermeto fetches
+  every declared package regardless of platform markers and the win32-only
+  entries have no Linux distributions.
+- **Drift alarms** — `make rpm-lockfile-check` runs in the dependency-audit
+  workflow on relevant changes and weekly (the UBI CDN keeps no old package
+  versions, so the lockfile URLs rot even with no repo change);
+  `test_hermetic_artifact_pins_match_artifacts_lock` fails when
+  `artifacts.lock.yaml` and the consuming pins disagree.
+
+Manual, by design:
+
+- **goenv** — pinned to a commit; rolling master is not a release. Bump by
+  hand: update the codeload URL + checksum and the pin in
+  `presets/envs/go/install.sh`.
+- **OpenCode** — the version is deliberately pinned to the release the
+  coordinator bundle was integration-tested against. Bump in three places
+  together: `opencode/package.json`, `opencode/package-lock.json`, and
+  `OPENCODE_EXPECTED_VERSION` + the version check in `Dockerfile.runner`.
+
+Local regeneration commands: `make rpm-lockfile`, `make artifacts-update`
+(`--check` via `make artifacts-update-check`), `make requirements-build`,
+`make requirements-tools`, `make requirements`.
 
 ## Local end-to-end test
 
