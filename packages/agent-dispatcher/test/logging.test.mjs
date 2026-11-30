@@ -467,10 +467,7 @@ test("production wiring preserves decision, filters runner env, and drains signa
     // Rendered plain sandbox.env values must reach run options for the
     // native sandbox environment, separate from the merged runner env.
     assert.deepEqual(messages[2].sandboxEnv, { SLACK_WEBHOOK_URL: "wired-plain-value" });
-    assert.deepEqual(messages[2].profileEgress, {
-      repository: "https://github.com/org/fixture-config.git", profile: "fixture-profile",
-      requests: [{ host: "downloads.example.com", port: 443 }],
-    });
+    assert.deepEqual(messages[2].profileEgress, [{ host: "downloads.example.com", port: 443 }]);
     assert.equal(messages[3].aborted, true);
     assert.equal(messages[4].completion, "gone");
     const records = stdout.trim().split("\n").map(JSON.parse);
