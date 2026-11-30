@@ -16,6 +16,11 @@ import {
 } from "./snapshot.js";
 
 const PHASE = /^phase:\d{2}$/;
+const PLANNER_OUTPUT_LABELS = new Set([
+  "dev-bot-agent-ready",
+  "dev-bot-human-ready",
+  "dev-bot-needs-info",
+]);
 
 /**
  * Raw REST dependency links, used for execution gating only. This reads the
@@ -36,41 +41,32 @@ export function linkedIssues(issue: RecordData): { blockers: string[]; related: 
     const link = record(item);
     const type = record(link?.type);
     if (!link || !type) throw new Error(`Invalid Jira link on ${issueKey(issue)}`);
-    const other = link.inwardIssue || link.outwardIssue;
+    const inward = link.inwardIssue || link.inward_issue;
+    const outward = link.outwardIssue || link.outward_issue;
+    const other = inward || outward;
     if (!other) continue;
     const key = issueKey(other);
     const name = text(type.name).toLowerCase();
     if (name.includes("relate")) related.add(key);
-    if (
-      link.inwardIssue &&
-      (name.includes("block") || text(type.inward).toLowerCase().includes("block"))
-    )
+    if (inward && (name.includes("block") || text(type.inward).toLowerCase().includes("block")))
       blockers.add(key);
   }
   return { blockers: sorted(blockers), related: sorted(related) };
 }
 
 /**
- * project_coordinator.linked_issues() over the mcp-atlassian 0.23.1 link
- * shape: the server model renames inwardIssue/outwardIssue to snake_case, so
- * the Python camelCase reads find no counterpart and both sets stay empty.
- * The REST links are normalized through the same simplification first, and
- * the camelCase reads are ported verbatim from the deployed Python. If
- * Fabric later reads the snake_case keys instead, this port must be updated
- * (and the goldens regenerated) in lockstep — it does not flip by itself.
+ * Match the coordinator's link extraction over both Jira REST camelCase and
+ * mcp-atlassian snake_case link fields. `simplifyLinks` emits snake_case.
  */
 export function mcpLinkedIssues(rawLinks: unknown): { blockers: string[]; related: string[] } {
   const simplified = simplifyLinks(rawLinks);
   const blockers = new Set<string>();
   const related = new Set<string>();
   for (const link of simplified) {
-    // Python reads camelCase inwardIssue/outwardIssue keys, which the
-    // simplified server shape never carries (it uses snake_case), so no link
-    // is ever observed. Keep the camelCase reads verbatim to stay faithful.
     const linkType = record(link.type) ?? {};
     const name = text(linkType.name).toLowerCase();
-    const inward = (link as RecordData).inwardIssue;
-    const outward = (link as RecordData).outwardIssue;
+    const inward = link.inward_issue;
+    const outward = link.outward_issue;
     const other = keyOf(inward || outward);
     if (!other) continue;
     if (name.includes("relate")) related.add(other);
@@ -110,6 +106,12 @@ function mcpIssueTypeName(raw: unknown): string {
     : "Unknown";
 }
 
+function mcpAssigneeIdentity(raw: unknown): string {
+  const assignee = record(raw);
+  if (assignee) return text(assignee.accountId) || text(assignee.name) || text(assignee.key);
+  return typeof raw === "string" ? raw.trim() : "";
+}
+
 export function planSnapshot(
   children: readonly RecordData[],
   teamFieldId: string,
@@ -138,6 +140,8 @@ export function planSnapshot(
             !PHASE.test(label) &&
             !label.startsWith("repo:") &&
             !label.startsWith("dev-bot-coordinator:") &&
+            !PLANNER_OUTPUT_LABELS.has(label) &&
+            !label.startsWith("plan-ticket:") &&
             label !== implementationLabel,
         ),
       ),
@@ -177,6 +181,7 @@ function ticketInputs(issue: RecordData, teamFieldId: string) {
     priority: mcpPriorityName(field(issue, "priority")),
     issue_type: mcpIssueTypeName(issueType),
     team_id: teamId(issue, teamFieldId),
+    assignee: mcpAssigneeIdentity(field(issue, "assignee")),
     ...mcpLinkedIssues(field(issue, "issuelinks")),
   };
 }
@@ -185,10 +190,9 @@ export function planDigest(snapshot: Record<string, RecordData>): string {
   return createHash("sha256").update(pythonJson(snapshot)).digest("hex");
 }
 
-// Python compares only these fields, in this (sorted) order; older snapshots
-// that carried runtime fields (updated, status, assignee, labels) are ignored
-// for change detection because ordinary execution progress must not force a
-// plan reapproval.
+// Python compares only these fields, in this (sorted) order. Routine status,
+// update timestamps, and bot-generated labels do not force plan reapproval;
+// assignee remains an input because it changes agent-versus-human routing.
 const PLAN_FIELDS = [
   "blockers",
   "description",
@@ -200,6 +204,7 @@ const PLAN_FIELDS = [
   "repo_labels",
   "summary",
   "team_id",
+  "assignee",
 ] as const;
 
 // Older task snapshots included the implementation bot label in

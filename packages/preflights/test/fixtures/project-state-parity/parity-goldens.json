@@ -1,7 +1,7 @@
 {
   "cases": [
     {
-      "digest": "40f90643d76d0fb69e0b3c4cab6bef7c96bb1113fc877245d7b4bfe0f9eccb89",
+      "digest": "f93f9e15c5aeb70910c4f03251b93b8d2390107df06219af59ca9f8a6661b9e4",
       "implementation_label": "implementation-bot",
       "mcp": [
         {
@@ -15,9 +15,10 @@
         }
       ],
       "name": "plain-converges",
-      "planner_digest": "ccf40b8f4a62442dc94af339d337617ffbeaa544b75da467a1810f6792225fe5",
+      "planner_digest": "b0e34b243f31542c8d390d485089e607d2a631275a5f382f24c12562de9255cf",
       "planner_snapshot": {
         "RHCLOUD-7": {
+          "assignee": "",
           "blockers": [],
           "description": "Plain text",
           "issue_type": "Story",
@@ -61,6 +62,7 @@
       ],
       "snapshot": {
         "RHCLOUD-7": {
+          "assignee": "",
           "blockers": [],
           "description": "Plain text",
           "issue_type": "Story",
@@ -80,7 +82,7 @@
       "team_field_id": "customfield_10001"
     },
     {
-      "digest": "430b4fbfc4e7b6a2eeb70fc8a37ad1fbbf0b3e3340009337fbee64b2ff823ea5",
+      "digest": "a1faef92ef1686e951d177be0fe79d3af384ead85ad4936c08acd2fcf51524e2",
       "implementation_label": "implementation-bot",
       "mcp": [
         {
@@ -94,9 +96,10 @@
         }
       ],
       "name": "adf-paragraph-two-texts",
-      "planner_digest": "1d92bd6ad30c1511c9ef9facc57d2c6d7fe1446d17ca714f41375a1be80a094c",
+      "planner_digest": "8f38e9585f105ac0cac635a90e6fa4b79d17257c81085e352d508a99e02da57f",
       "planner_snapshot": {
         "RHCLOUD-4": {
+          "assignee": "",
           "blockers": [],
           "description": "hello \nworld",
           "issue_type": "",
@@ -152,6 +155,7 @@
       ],
       "snapshot": {
         "RHCLOUD-4": {
+          "assignee": "",
           "blockers": [],
           "description": "hello \nworld",
           "issue_type": "",
@@ -169,7 +173,7 @@
       "team_field_id": "customfield_10001"
     },
     {
-      "digest": "f33e72a58523e8a35e0371a7a175d0d2fd38932f7e161881b1a849f38fb7c0b9",
+      "digest": "6d7a3c2accfe462841c8f1a57dee7aca96577c6a919e4a2603e5117973e9ce29",
       "implementation_label": "implementation-bot",
       "mcp": [
         {
@@ -183,9 +187,10 @@
         }
       ],
       "name": "adf-rich-blocks",
-      "planner_digest": "f843c5e983c3c4e5c78a9de99ed61d0af86c3f9fc5419980e3ce4d3ea7d54f75",
+      "planner_digest": "7bacc2994c84f08a0ed7f0c46f06492998f0c6e230df6eb0f487a53a67267bb7",
       "planner_snapshot": {
         "RHCLOUD-4": {
+          "assignee": "",
           "blockers": [],
           "description": "intro\n```\nx=1\n```\nHeading\nitem\nbreak\n\n\nafter\n@Martin\n:coffee:\n[LOVE]\n2024-11-27\nhttps://example.com/card",
           "issue_type": "",
@@ -332,6 +337,7 @@
       ],
       "snapshot": {
         "RHCLOUD-4": {
+          "assignee": "",
           "blockers": [],
           "description": "intro\n```\nx=1\n```\nHeading\nitem\nbreak\n\n\nafter\n@Martin\n:coffee:\n[LOVE]\n2024-11-27\nhttps://example.com/card",
           "issue_type": "",
@@ -349,7 +355,7 @@
       "team_field_id": "customfield_10001"
     },
     {
-      "digest": "2381059df4d1c8c954aa341a75d939f7bd1100299d67884d20ecadd89b3bb7d2",
+      "digest": "0b51c2217132b73e4746af1c93d4f6cfb444383c1bc500dcf1746fbd2c7f3d5b",
       "implementation_label": "implementation-bot",
       "mcp": [
         {
@@ -362,9 +368,10 @@
         }
       ],
       "name": "adf-empty-doc",
-      "planner_digest": "dbf94e208d331283b8457aa33484188f0670bc9d1c5563a87190ec8310f90f42",
+      "planner_digest": "d406e5ae4e35b365e25c2360dd0414872d32be079428b3b81f6ca1b757fa4d06",
       "planner_snapshot": {
         "RHCLOUD-4": {
+          "assignee": "",
           "blockers": [],
           "description": "",
           "issue_type": "",
@@ -406,6 +413,7 @@
       ],
       "snapshot": {
         "RHCLOUD-4": {
+          "assignee": "",
           "blockers": [],
           "description": "",
           "issue_type": "",
@@ -423,7 +431,7 @@
       "team_field_id": "customfield_10001"
     },
     {
-      "digest": "2381059df4d1c8c954aa341a75d939f7bd1100299d67884d20ecadd89b3bb7d2",
+      "digest": "0b51c2217132b73e4746af1c93d4f6cfb444383c1bc500dcf1746fbd2c7f3d5b",
       "implementation_label": "implementation-bot",
       "mcp": [
         {
@@ -436,9 +444,10 @@
         }
       ],
       "name": "adf-empty-text",
-      "planner_digest": "dbf94e208d331283b8457aa33484188f0670bc9d1c5563a87190ec8310f90f42",
+      "planner_digest": "d406e5ae4e35b365e25c2360dd0414872d32be079428b3b81f6ca1b757fa4d06",
       "planner_snapshot": {
         "RHCLOUD-4": {
+          "assignee": "",
           "blockers": [],
           "description": "",
           "issue_type": "",
@@ -490,6 +499,7 @@
       ],
       "snapshot": {
         "RHCLOUD-4": {
+          "assignee": "",
           "blockers": [],
           "description": "",
           "issue_type": "",
@@ -507,7 +517,7 @@
       "team_field_id": "customfield_10001"
     },
     {
-      "digest": "2381059df4d1c8c954aa341a75d939f7bd1100299d67884d20ecadd89b3bb7d2",
+      "digest": "0b51c2217132b73e4746af1c93d4f6cfb444383c1bc500dcf1746fbd2c7f3d5b",
       "implementation_label": "implementation-bot",
       "mcp": [
         {
@@ -520,9 +530,10 @@
         }
       ],
       "name": "description-null",
-      "planner_digest": "dbf94e208d331283b8457aa33484188f0670bc9d1c5563a87190ec8310f90f42",
+      "planner_digest": "d406e5ae4e35b365e25c2360dd0414872d32be079428b3b81f6ca1b757fa4d06",
       "planner_snapshot": {
         "RHCLOUD-4": {
+          "assignee": "",
           "blockers": [],
           "description": "",
           "issue_type": "",
@@ -560,6 +571,7 @@
       ],
       "snapshot": {
         "RHCLOUD-4": {
+          "assignee": "",
           "blockers": [],
           "description": "",
           "issue_type": "",
@@ -577,7 +589,7 @@
       "team_field_id": "customfield_10001"
     },
     {
-      "digest": "2381059df4d1c8c954aa341a75d939f7bd1100299d67884d20ecadd89b3bb7d2",
+      "digest": "0b51c2217132b73e4746af1c93d4f6cfb444383c1bc500dcf1746fbd2c7f3d5b",
       "implementation_label": "implementation-bot",
       "mcp": [
         {
@@ -590,9 +602,10 @@
         }
       ],
       "name": "description-empty-string",
-      "planner_digest": "dbf94e208d331283b8457aa33484188f0670bc9d1c5563a87190ec8310f90f42",
+      "planner_digest": "d406e5ae4e35b365e25c2360dd0414872d32be079428b3b81f6ca1b757fa4d06",
       "planner_snapshot": {
         "RHCLOUD-4": {
+          "assignee": "",
           "blockers": [],
           "description": "",
           "issue_type": "",
@@ -630,6 +643,7 @@
       ],
       "snapshot": {
         "RHCLOUD-4": {
+          "assignee": "",
           "blockers": [],
           "description": "",
           "issue_type": "",
@@ -647,7 +661,7 @@
       "team_field_id": "customfield_10001"
     },
     {
-      "digest": "46e1cfc77d9e7fcc69d35108e598f22489bbdf635b777aca11fea07b606b1ac2",
+      "digest": "e058d7ee6efc17432c23aa747c38059dc1456a72e826bfb30e0e7a8f84dccf21",
       "implementation_label": "implementation-bot",
       "mcp": [
         {
@@ -723,9 +737,10 @@
         }
       ],
       "name": "team-shapes",
-      "planner_digest": "eaf5fde826804bbaac4dc7c6119204f63c3e2eda3aad78b1405570956a4f02cf",
+      "planner_digest": "b8d772d8f53134bf25783209bea9e5f2927f190f7b575b8b868519ac2e8dd24f",
       "planner_snapshot": {
         "RHCLOUD-20": {
+          "assignee": "",
           "blockers": [],
           "description": "",
           "issue_type": "",
@@ -735,6 +750,7 @@
           "team_id": "42"
         },
         "RHCLOUD-21": {
+          "assignee": "",
           "blockers": [],
           "description": "",
           "issue_type": "",
@@ -744,6 +760,7 @@
           "team_id": ""
         },
         "RHCLOUD-22": {
+          "assignee": "",
           "blockers": [],
           "description": "",
           "issue_type": "",
@@ -753,6 +770,7 @@
           "team_id": ""
         },
         "RHCLOUD-23": {
+          "assignee": "",
           "blockers": [],
           "description": "",
           "issue_type": "",
@@ -762,6 +780,7 @@
           "team_id": ""
         },
         "RHCLOUD-24": {
+          "assignee": "",
           "blockers": [],
           "description": "",
           "issue_type": "",
@@ -771,6 +790,7 @@
           "team_id": "42"
         },
         "RHCLOUD-25": {
+          "assignee": "",
           "blockers": [],
           "description": "",
           "issue_type": "",
@@ -780,6 +800,7 @@
           "team_id": "team-abc_123"
         },
         "RHCLOUD-26": {
+          "assignee": "",
           "blockers": [],
           "description": "",
           "issue_type": "",
@@ -789,6 +810,7 @@
           "team_id": ""
         },
         "RHCLOUD-27": {
+          "assignee": "",
           "blockers": [],
           "description": "",
           "issue_type": "",
@@ -798,6 +820,7 @@
           "team_id": "7"
         },
         "RHCLOUD-28": {
+          "assignee": "",
           "blockers": [],
           "description": "",
           "issue_type": "",
@@ -807,6 +830,7 @@
           "team_id": ""
         },
         "RHCLOUD-29": {
+          "assignee": "",
           "blockers": [],
           "description": "",
           "issue_type": "",
@@ -1059,6 +1083,7 @@
       ],
       "snapshot": {
         "RHCLOUD-20": {
+          "assignee": "",
           "blockers": [],
           "description": "",
           "issue_type": "",
@@ -1073,6 +1098,7 @@
           "team_id": "42"
         },
         "RHCLOUD-21": {
+          "assignee": "",
           "blockers": [],
           "description": "",
           "issue_type": "",
@@ -1087,6 +1113,7 @@
           "team_id": ""
         },
         "RHCLOUD-22": {
+          "assignee": "",
           "blockers": [],
           "description": "",
           "issue_type": "",
@@ -1101,6 +1128,7 @@
           "team_id": ""
         },
         "RHCLOUD-23": {
+          "assignee": "",
           "blockers": [],
           "description": "",
           "issue_type": "",
@@ -1115,6 +1143,7 @@
           "team_id": ""
         },
         "RHCLOUD-24": {
+          "assignee": "",
           "blockers": [],
           "description": "",
           "issue_type": "",
@@ -1129,6 +1158,7 @@
           "team_id": "42"
         },
         "RHCLOUD-25": {
+          "assignee": "",
           "blockers": [],
           "description": "",
           "issue_type": "",
@@ -1143,6 +1173,7 @@
           "team_id": "team-abc_123"
         },
         "RHCLOUD-26": {
+          "assignee": "",
           "blockers": [],
           "description": "",
           "issue_type": "",
@@ -1157,6 +1188,7 @@
           "team_id": ""
         },
         "RHCLOUD-27": {
+          "assignee": "",
           "blockers": [],
           "description": "",
           "issue_type": "",
@@ -1171,6 +1203,7 @@
           "team_id": "7"
         },
         "RHCLOUD-28": {
+          "assignee": "",
           "blockers": [],
           "description": "",
           "issue_type": "",
@@ -1185,6 +1218,7 @@
           "team_id": ""
         },
         "RHCLOUD-29": {
+          "assignee": "",
           "blockers": [],
           "description": "",
           "issue_type": "",
@@ -1202,7 +1236,7 @@
       "team_field_id": "customfield_10001"
     },
     {
-      "digest": "2381059df4d1c8c954aa341a75d939f7bd1100299d67884d20ecadd89b3bb7d2",
+      "digest": "d5889343e3d521c8310690a9746c81b30f1849d581c6b71976947447a1beed36",
       "implementation_label": "implementation-bot",
       "mcp": [
         {
@@ -1236,10 +1270,13 @@
         }
       ],
       "name": "links-blocks-inward",
-      "planner_digest": "dbf94e208d331283b8457aa33484188f0670bc9d1c5563a87190ec8310f90f42",
+      "planner_digest": "c698e1be0f174345dc9ae5c4085605717f170967efde10927bedc72299db187e",
       "planner_snapshot": {
         "RHCLOUD-4": {
-          "blockers": [],
+          "assignee": "",
+          "blockers": [
+            "RHCLOUD-9"
+          ],
           "description": "",
           "issue_type": "",
           "priority": "",
@@ -1296,7 +1333,10 @@
       ],
       "snapshot": {
         "RHCLOUD-4": {
-          "blockers": [],
+          "assignee": "",
+          "blockers": [
+            "RHCLOUD-9"
+          ],
           "description": "",
           "issue_type": "",
           "phase_labels": [
@@ -1313,7 +1353,7 @@
       "team_field_id": "customfield_10001"
     },
     {
-      "digest": "2381059df4d1c8c954aa341a75d939f7bd1100299d67884d20ecadd89b3bb7d2",
+      "digest": "fe8fb04d08a6d3c8c3987628858024d5c15cd7eac3319e9beeb4db6e9f286672",
       "implementation_label": "implementation-bot",
       "mcp": [
         {
@@ -1341,14 +1381,17 @@
         }
       ],
       "name": "links-relates-outward",
-      "planner_digest": "dbf94e208d331283b8457aa33484188f0670bc9d1c5563a87190ec8310f90f42",
+      "planner_digest": "fbde4bce4bcda0c209074892ef13bbfc671f70f42bd8bf04b89061d6272ce8c7",
       "planner_snapshot": {
         "RHCLOUD-4": {
+          "assignee": "",
           "blockers": [],
           "description": "",
           "issue_type": "",
           "priority": "",
-          "related": [],
+          "related": [
+            "RHCLOUD-8"
+          ],
           "summary": "Ticket 4",
           "team_id": "team-1"
         }
@@ -1390,6 +1433,7 @@
       ],
       "snapshot": {
         "RHCLOUD-4": {
+          "assignee": "",
           "blockers": [],
           "description": "",
           "issue_type": "",
@@ -1398,7 +1442,9 @@
           ],
           "planning_labels": [],
           "priority": "",
-          "related": [],
+          "related": [
+            "RHCLOUD-8"
+          ],
           "repo_labels": [],
           "summary": "Ticket 4",
           "team_id": "team-1"
@@ -1407,7 +1453,7 @@
       "team_field_id": "customfield_10001"
     },
     {
-      "digest": "2381059df4d1c8c954aa341a75d939f7bd1100299d67884d20ecadd89b3bb7d2",
+      "digest": "0b51c2217132b73e4746af1c93d4f6cfb444383c1bc500dcf1746fbd2c7f3d5b",
       "implementation_label": "implementation-bot",
       "mcp": [
         {
@@ -1429,9 +1475,10 @@
         }
       ],
       "name": "links-no-type",
-      "planner_digest": "dbf94e208d331283b8457aa33484188f0670bc9d1c5563a87190ec8310f90f42",
+      "planner_digest": "d406e5ae4e35b365e25c2360dd0414872d32be079428b3b81f6ca1b757fa4d06",
       "planner_snapshot": {
         "RHCLOUD-4": {
+          "assignee": "",
           "blockers": [],
           "description": "",
           "issue_type": "",
@@ -1476,6 +1523,7 @@
       ],
       "snapshot": {
         "RHCLOUD-4": {
+          "assignee": "",
           "blockers": [],
           "description": "",
           "issue_type": "",
@@ -1493,7 +1541,7 @@
       "team_field_id": "customfield_10001"
     },
     {
-      "digest": "2381059df4d1c8c954aa341a75d939f7bd1100299d67884d20ecadd89b3bb7d2",
+      "digest": "2b2ddac1e7fb3840e35f0809b9b65f9961eb06eec6fa58055611c67c0dbcad04",
       "implementation_label": "implementation-bot",
       "mcp": [
         {
@@ -1569,14 +1617,20 @@
         }
       ],
       "name": "links-status-category",
-      "planner_digest": "dbf94e208d331283b8457aa33484188f0670bc9d1c5563a87190ec8310f90f42",
+      "planner_digest": "a0a18d11aa3a068256fe4bdda0d990944ae52b6b1cce52af8bcb5ecd83e4f5de",
       "planner_snapshot": {
         "RHCLOUD-4": {
-          "blockers": [],
+          "assignee": "",
+          "blockers": [
+            "RHCLOUD-9"
+          ],
           "description": "",
           "issue_type": "",
           "priority": "",
-          "related": [],
+          "related": [
+            "RHCLOUD-7",
+            "RHCLOUD-8"
+          ],
           "summary": "Ticket 4",
           "team_id": "team-1"
         }
@@ -1662,7 +1716,10 @@
       ],
       "snapshot": {
         "RHCLOUD-4": {
-          "blockers": [],
+          "assignee": "",
+          "blockers": [
+            "RHCLOUD-9"
+          ],
           "description": "",
           "issue_type": "",
           "phase_labels": [
@@ -1670,7 +1727,10 @@
           ],
           "planning_labels": [],
           "priority": "",
-          "related": [],
+          "related": [
+            "RHCLOUD-7",
+            "RHCLOUD-8"
+          ],
           "repo_labels": [],
           "summary": "Ticket 4",
           "team_id": "team-1"
@@ -1679,7 +1739,7 @@
       "team_field_id": "customfield_10001"
     },
     {
-      "digest": "2381059df4d1c8c954aa341a75d939f7bd1100299d67884d20ecadd89b3bb7d2",
+      "digest": "fe8fb04d08a6d3c8c3987628858024d5c15cd7eac3319e9beeb4db6e9f286672",
       "implementation_label": "implementation-bot",
       "mcp": [
         {
@@ -1730,14 +1790,17 @@
         }
       ],
       "name": "links-mixed",
-      "planner_digest": "dbf94e208d331283b8457aa33484188f0670bc9d1c5563a87190ec8310f90f42",
+      "planner_digest": "fbde4bce4bcda0c209074892ef13bbfc671f70f42bd8bf04b89061d6272ce8c7",
       "planner_snapshot": {
         "RHCLOUD-4": {
+          "assignee": "",
           "blockers": [],
           "description": "",
           "issue_type": "",
           "priority": "",
-          "related": [],
+          "related": [
+            "RHCLOUD-8"
+          ],
           "summary": "Ticket 4",
           "team_id": "team-1"
         }
@@ -1798,6 +1861,7 @@
       ],
       "snapshot": {
         "RHCLOUD-4": {
+          "assignee": "",
           "blockers": [],
           "description": "",
           "issue_type": "",
@@ -1806,7 +1870,9 @@
           ],
           "planning_labels": [],
           "priority": "",
-          "related": [],
+          "related": [
+            "RHCLOUD-8"
+          ],
           "repo_labels": [],
           "summary": "Ticket 4",
           "team_id": "team-1"
@@ -1815,7 +1881,7 @@
       "team_field_id": "customfield_10001"
     },
     {
-      "digest": "d38792e6dc48bcf9f21a8b54efae487090ce0f5aaffd8849b50a5e9b7d9dca49",
+      "digest": "fc769372ca8b33228eb9f4f22becef0d94a2b8587c4a81b1c928ce8a4c6b6ca4",
       "implementation_label": "implementation-bot",
       "mcp": [
         {
@@ -1828,9 +1894,10 @@
         }
       ],
       "name": "labels-empty",
-      "planner_digest": "dbf94e208d331283b8457aa33484188f0670bc9d1c5563a87190ec8310f90f42",
+      "planner_digest": "d406e5ae4e35b365e25c2360dd0414872d32be079428b3b81f6ca1b757fa4d06",
       "planner_snapshot": {
         "RHCLOUD-4": {
+          "assignee": "",
           "blockers": [],
           "description": "",
           "issue_type": "",
@@ -1866,6 +1933,7 @@
       ],
       "snapshot": {
         "RHCLOUD-4": {
+          "assignee": "",
           "blockers": [],
           "description": "",
           "issue_type": "",
@@ -1881,7 +1949,7 @@
       "team_field_id": "customfield_10001"
     },
     {
-      "digest": "c4c5d3937e7a660f66ac90a894f84fc041b91227a228f46e34887623fbb01f84",
+      "digest": "c0ad13f8e62a14e7f6d98845c1950be97e1d5e5855aa92034259a642c6005b8a",
       "implementation_label": "implementation-bot",
       "mcp": [
         {
@@ -1902,9 +1970,10 @@
         }
       ],
       "name": "summary-null-and-missing",
-      "planner_digest": "62014ed478a4f60cd05b7b22bbdc5fe55d593d8f9166bae1a5eec324889ea4b2",
+      "planner_digest": "a35223e7f2f224607949a999c0cb3dbc550b44176aaacb908c908e5189a78406",
       "planner_snapshot": {
         "RHCLOUD-4": {
+          "assignee": "",
           "blockers": [],
           "description": "",
           "issue_type": "",
@@ -1914,6 +1983,7 @@
           "team_id": "team-1"
         },
         "RHCLOUD-5": {
+          "assignee": "",
           "blockers": [],
           "description": "",
           "issue_type": "",
@@ -1974,6 +2044,7 @@
       ],
       "snapshot": {
         "RHCLOUD-4": {
+          "assignee": "",
           "blockers": [],
           "description": "",
           "issue_type": "",
@@ -1988,6 +2059,7 @@
           "team_id": "team-1"
         },
         "RHCLOUD-5": {
+          "assignee": "",
           "blockers": [],
           "description": "",
           "issue_type": "",
@@ -2005,7 +2077,7 @@
       "team_field_id": "customfield_10001"
     },
     {
-      "digest": "95cc5e941ab1a048aa2903fe8c486fbeb82cdc5759ebfb000d9ca89e09c95d1c",
+      "digest": "779b5bbee20bce35313a685adc40f52323bfad377e27a7d49595a1a6b83d432d",
       "implementation_label": "implementation-bot",
       "mcp": [
         {
@@ -2019,9 +2091,10 @@
         }
       ],
       "name": "adf-date-strings",
-      "planner_digest": "064885e1b98c43bb8a8cb61a37761bad55e99217221556f94b4d1c8ea60cdc0c",
+      "planner_digest": "36dc26cc9fc236e7435803712b36d530c2e73ab6f9f48b1c18db1128c6474341",
       "planner_snapshot": {
         "RHCLOUD-4": {
+          "assignee": "",
           "blockers": [],
           "description": "1970-01-01\n1970-01-01\nnot-a-number\n253402300800000",
           "issue_type": "",
@@ -2088,6 +2161,7 @@
       ],
       "snapshot": {
         "RHCLOUD-4": {
+          "assignee": "",
           "blockers": [],
           "description": "1970-01-01\n1970-01-01\nnot-a-number\n253402300800000",
           "issue_type": "",
@@ -2105,7 +2179,7 @@
       "team_field_id": "customfield_10001"
     },
     {
-      "digest": "887467b0c84c1e52c0e3140fe4607b0e7f15c5bc3ee4e373c9fcc2556971dbe6",
+      "digest": "bb60918a4504d547dbeff700af9b20e7e903ed0bc0adbd7ab1bef1476fff3119",
       "implementation_label": "implementation-bot",
       "mcp": [
         {
@@ -2126,9 +2200,10 @@
         }
       ],
       "name": "priority-issuetype-defaults",
-      "planner_digest": "9053b1922eadab8ba410c9e9e6f2fa8fa6ce81c8b39f5e0fea5ca6b15fbd0ee9",
+      "planner_digest": "3acc06cdd20450d45beb81d40dbcfa2bc5c5892d79674d70cc063eb276a76f34",
       "planner_snapshot": {
         "RHCLOUD-4": {
+          "assignee": "",
           "blockers": [],
           "description": "",
           "issue_type": "",
@@ -2138,6 +2213,7 @@
           "team_id": "team-1"
         },
         "RHCLOUD-5": {
+          "assignee": "",
           "blockers": [],
           "description": "",
           "issue_type": "",
@@ -2205,6 +2281,7 @@
       ],
       "snapshot": {
         "RHCLOUD-4": {
+          "assignee": "",
           "blockers": [],
           "description": "",
           "issue_type": "",
@@ -2219,6 +2296,7 @@
           "team_id": "team-1"
         },
         "RHCLOUD-5": {
+          "assignee": "",
           "blockers": [],
           "description": "",
           "issue_type": "",
@@ -2236,7 +2314,7 @@
       "team_field_id": "customfield_10001"
     },
     {
-      "digest": "029fa055304ee886594dd9357d5565203eff5e9a14dbd66834a7878f215c63e1",
+      "digest": "797f4206143d30ecc7187954c62d1fd939e74fa57f82279d5a66695cafc00ce9",
       "implementation_label": "implementation-bot",
       "mcp": [
         {
@@ -2280,9 +2358,10 @@
         }
       ],
       "name": "scenario-default",
-      "planner_digest": "e66e59666ca2f7e1167a1fef062fd67fc4f545850e2f087bb4fc84e4163ec9a3",
+      "planner_digest": "344a8fd93c6beec0dbe4f6fb6c2b66c8ae59ccaab9c517b7d9b7f21edb9da4ea",
       "planner_snapshot": {
         "RHCLOUD-3": {
+          "assignee": "",
           "blockers": [],
           "description": "",
           "issue_type": "",
@@ -2292,6 +2371,7 @@
           "team_id": "team-1"
         },
         "RHCLOUD-4": {
+          "assignee": "",
           "blockers": [],
           "description": "",
           "issue_type": "",
@@ -2301,7 +2381,10 @@
           "team_id": "team-1"
         },
         "RHCLOUD-5": {
-          "blockers": [],
+          "assignee": "",
+          "blockers": [
+            "RHCLOUD-9"
+          ],
           "description": "",
           "issue_type": "",
           "priority": "",
@@ -2397,6 +2480,7 @@
       ],
       "snapshot": {
         "RHCLOUD-3": {
+          "assignee": "",
           "blockers": [],
           "description": "",
           "issue_type": "",
@@ -2413,6 +2497,7 @@
           "team_id": "team-1"
         },
         "RHCLOUD-4": {
+          "assignee": "",
           "blockers": [],
           "description": "",
           "issue_type": "",
@@ -2427,7 +2512,10 @@
           "team_id": "team-1"
         },
         "RHCLOUD-5": {
-          "blockers": [],
+          "assignee": "",
+          "blockers": [
+            "RHCLOUD-9"
+          ],
           "description": "",
           "issue_type": "",
           "phase_labels": [
@@ -2444,7 +2532,7 @@
       "team_field_id": "customfield_10001"
     },
     {
-      "digest": "0c6491302cd9b1d5ad7a80679ade841ad4c2df66b8d6df0e0b2b6a7d8c6e8077",
+      "digest": "9046c0d105f4426534ef1ba940ab3c2c81ca2d028906c2a541abaa5b95e4fb04",
       "implementation_label": "implementation-bot",
       "mcp": [
         {
@@ -2473,14 +2561,17 @@
         }
       ],
       "name": "scenario-parity",
-      "planner_digest": "a37b321cf26418c8a28ac3eef87e0382621468a41501e802f77cc7fd8573b753",
+      "planner_digest": "f203933c8c1bbaa03025546c4fb7be7e90863f793e55f8ad70d1169a986e8dc2",
       "planner_snapshot": {
         "RHCLOUD-3": {
+          "assignee": "",
           "blockers": [],
           "description": "Clear acceptance criteria",
           "issue_type": "Story",
           "priority": "Medium",
-          "related": [],
+          "related": [
+            "RHCLOUD-2"
+          ],
           "summary": "First implementation ticket",
           "team_id": "42"
         }
@@ -2527,6 +2618,7 @@
       ],
       "snapshot": {
         "RHCLOUD-3": {
+          "assignee": "",
           "blockers": [],
           "description": "Clear acceptance criteria",
           "issue_type": "Story",
@@ -2535,7 +2627,9 @@
           ],
           "planning_labels": [],
           "priority": "Medium",
-          "related": [],
+          "related": [
+            "RHCLOUD-2"
+          ],
           "repo_labels": [],
           "summary": "First implementation ticket",
           "team_id": "42"
@@ -2544,7 +2638,7 @@
       "team_field_id": "customfield_10001"
     },
     {
-      "digest": "04be4fc5151d1e997f9e27ad89b078836e962e1e50956ec3aa4c4573aabd59cc",
+      "digest": "d84257c060b35b85ee35bd56d8626683094058a468a325a6b3c07e948eee3c1a",
       "implementation_label": "implementation-bot",
       "mcp": [
         {
@@ -2573,14 +2667,17 @@
         }
       ],
       "name": "scenario-adf",
-      "planner_digest": "42405af83e07dbb9511f66c9ffe2a1c577a5925adf691eff7f1a96ac8c47b77a",
+      "planner_digest": "c5abcfc4e864d9eade94d470516c668acff0abf72866e0069d61434c4d943d2f",
       "planner_snapshot": {
         "RHCLOUD-4": {
+          "assignee": "",
           "blockers": [],
           "description": "café's 🧶\nworks",
           "issue_type": "Task",
           "priority": "High",
-          "related": [],
+          "related": [
+            "RHCLOUD-8"
+          ],
           "summary": "Ticket 4",
           "team_id": "team-1"
         }
@@ -2643,6 +2740,7 @@
       ],
       "snapshot": {
         "RHCLOUD-4": {
+          "assignee": "",
           "blockers": [],
           "description": "café's 🧶\nworks",
           "issue_type": "Task",
@@ -2651,7 +2749,9 @@
           ],
           "planning_labels": [],
           "priority": "High",
-          "related": [],
+          "related": [
+            "RHCLOUD-8"
+          ],
           "repo_labels": [],
           "summary": "Ticket 4",
           "team_id": "team-1"
@@ -2660,7 +2760,7 @@
       "team_field_id": "customfield_10001"
     },
     {
-      "digest": "b025868d4d872b89cdf8df061bdba08cf23996a1509f514380dc4f293950b40a",
+      "digest": "13e89d0a5462d6ac5f91195863a41d0247c72cc55be2ebe9563937dc2058f947",
       "implementation_label": "implementation-bot",
       "mcp": [
         {
@@ -2689,14 +2789,17 @@
         }
       ],
       "name": "scenario-handedoff",
-      "planner_digest": "a37b321cf26418c8a28ac3eef87e0382621468a41501e802f77cc7fd8573b753",
+      "planner_digest": "f203933c8c1bbaa03025546c4fb7be7e90863f793e55f8ad70d1169a986e8dc2",
       "planner_snapshot": {
         "RHCLOUD-3": {
+          "assignee": "",
           "blockers": [],
           "description": "Clear acceptance criteria",
           "issue_type": "Story",
           "priority": "Medium",
-          "related": [],
+          "related": [
+            "RHCLOUD-2"
+          ],
           "summary": "First implementation ticket",
           "team_id": "42"
         }
@@ -2745,6 +2848,7 @@
       ],
       "snapshot": {
         "RHCLOUD-3": {
+          "assignee": "",
           "blockers": [],
           "description": "Clear acceptance criteria",
           "issue_type": "Story",
@@ -2755,7 +2859,9 @@
             "triaged"
           ],
           "priority": "Medium",
-          "related": [],
+          "related": [
+            "RHCLOUD-2"
+          ],
           "repo_labels": [],
           "summary": "First implementation ticket",
           "team_id": "42"
@@ -2766,9 +2872,9 @@
   ],
   "generator": {
     "atlassian_python_api": "4.0.7",
-    "fabric_project_coordinator": "fabric-access-ai-dev@d62cc55",
+    "fabric_project_coordinator": "fabric-access-ai-dev@1c46494",
     "mcp_atlassian": "0.23.1",
-    "note": "generated by test/fixtures/project-state-parity/generate.py; mcp-atlassian must be 0.23.1 (rehor proxy/Dockerfile pin); generate on Linux for exact year<1000 parity (see docstring)",
+    "note": "coordinator snapshot fields updated from coordinator_helpers.py at 1c46494; MCP projections remain generated by test/fixtures/project-state-parity/generate.py using mcp-atlassian 0.23.1.",
     "python": "3.12.2"
   }
 }

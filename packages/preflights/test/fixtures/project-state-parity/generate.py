@@ -11,9 +11,9 @@ actions.py uses to recompute approval hashes). The emitted golden file pins:
   - rest:      the raw REST issues (single source of fixtures for the TS test)
   - mcp:       the server-side projection the TS ports must reproduce
                (description, the wrapped team custom field, simplified links)
-  - snapshot:  the Fabric Python plan snapshot over the MCP issues
+  - snapshot:  the Fabric coordinator helper plan snapshot over the MCP issues
   - digest:    sha256 of the snapshot (the approval plan hash)
-  - planner_snapshot: the Fabric Python planner_ticket_snapshot over the MCP
+  - planner_snapshot: the Fabric coordinator helper planner_ticket_snapshot over the MCP
                issues (scope-only inputs; planner-assigned phase/repo labels
                are outputs and excluded)
   - planner_digest: sha256 of the planner snapshot (input_snapshot_hash the
@@ -34,12 +34,12 @@ Requirements to regenerate:
   - mcp-atlassian==0.23.1 (PyPI sdist sha256
     6b57391928887f5334fe854073b09e3a49bb7dae0d55a1b1276f4d910607a0f1 —
     the version pinned by rehor proxy/Dockerfile and running in devbot-proxy)
-  - the Fabric project_coordinator.py checkout, e.g.
-    fabric-access-ai-dev at d62cc55 (planner-owned coordinator plans):
-    instance/rbac-project-coordinator/agent/workflows/project-coordinator/project_coordinator.py
+  - the Fabric coordinator_helpers.py checkout, e.g.
+    fabric-access-ai-dev at 1c46494 (planner-owned coordinator plans):
+    instance/rbac-project-coordinator/agent/workflows/project-coordinator/coordinator_helpers.py
 
 Usage:
-  python3 generate.py --fabric /path/to/project_coordinator.py \
+  python3 generate.py --fabric /path/to/coordinator_helpers.py \
       --out "$(dirname "$0")/parity-goldens.json"
 """
 
@@ -424,11 +424,11 @@ def main() -> None:
     parser.add_argument(
         "--fabric",
         required=True,
-        help="path to the Fabric project_coordinator.py (fabric-access-ai-dev checkout)",
+        help="path to the Fabric coordinator_helpers.py (fabric-access-ai-dev checkout)",
     )
     parser.add_argument(
         "--fabric-ref",
-        default="fabric-access-ai-dev@d62cc55",
+        default="fabric-access-ai-dev@1c46494",
         help="provenance recorded in the golden file instead of the local path",
     )
     parser.add_argument("--out", required=True, help="output golden JSON path")
