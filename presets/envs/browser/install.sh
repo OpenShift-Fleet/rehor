@@ -38,15 +38,6 @@ npm install -g chrome-devtools-mcp@latest
 cat > /usr/local/bin/align-playwright-browsers << 'SCRIPT'
 #!/bin/bash
 set -e
-
-. "$(dirname "${BASH_SOURCE[0]}")/../../lib/hermetic.sh"
-
-# Not yet hermetic-compatible — fail loudly instead of hanging on a network
-# call that cannot succeed (see docs/hermetic-builds.md, exceptions).
-if is_hermetic; then
-    echo "ERROR: the browser preset is not yet hermetic-compatible" >&2
-    exit 1
-fi
 REPO_DIR="${1:-.}"
 PW_BROWSERS="${PLAYWRIGHT_BROWSERS_PATH:-/opt/pw-browsers}"
 USER_CACHE="${HOME}/.cache/ms-playwright"
