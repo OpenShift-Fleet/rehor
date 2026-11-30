@@ -46,9 +46,12 @@ def test_frozen_image_dependencies_have_security_fixes(lockfile):
 
 def test_runner_builds_kustomize_with_current_go_toolchain():
     recipe = (ROOT / "Dockerfile.runner").read_text()
-    assert "go install sigs.k8s.io/kustomize/kustomize/v5@v5.7.1" in recipe
+    assert "go build -o /tmp/kustomize sigs.k8s.io/kustomize/kustomize/v5" in recipe
     assert "COPY --from=executor-client-builder /tmp/kustomize /usr/local/bin/kustomize" in recipe
     assert "kustomize_v5.7.1_linux_" not in recipe
+    # the version pin that makes the hermetic gomod prefetch cover kustomize
+    executor_mod = (ROOT / "proxy/executor/go.mod").read_text()
+    assert "sigs.k8s.io/kustomize/kustomize/v5 v5.7.1" in executor_mod
 
 
 @pytest.mark.parametrize(

@@ -83,12 +83,14 @@ COPY dev-bot/proxy/executor/ .
 RUN if [ -f /cachi2/cachi2.env ]; then . /cachi2/cachi2.env; fi \
     && go mod download \
     && CGO_ENABLED=0 go build -o /tmp/executor-client ./cmd/client
-# Build the pinned kustomize source with the patched Go toolchain, rather than
-# downloading the release binary that still embeds Go 1.22.7. The version is
-# pinned in proxy/executor/tools.go so the gomod prefetch includes it in the
-# local module cache — `go install ...@v5.7.1` then resolves offline.
+# Build the pinned kustomize from source with the patched Go toolchain, rather
+# than downloading the release binary that still embeds Go 1.22.7. kustomize is
+# pinned in proxy/executor/tools.go, so this builds it as a dependency of the
+# executor module — every version it resolves to is part of the module graph
+# the gomod prefetch cached. (`go install ...@version` would instead resolve
+# kustomize's own go.mod, whose pins are not in the cache.)
 RUN if [ -f /cachi2/cachi2.env ]; then . /cachi2/cachi2.env; fi \
-    && CGO_ENABLED=0 GOBIN=/tmp GOTOOLCHAIN=local go install sigs.k8s.io/kustomize/kustomize/v5@v5.7.1
+    && CGO_ENABLED=0 GOTOOLCHAIN=local go build -o /tmp/kustomize sigs.k8s.io/kustomize/kustomize/v5
 
 FROM registry.access.redhat.com/ubi9/ubi:latest@sha256:6636b79fba9e5044360366f189333c30b5ce528efd92c40c68b074592b971fcd
 
