@@ -14,7 +14,12 @@ help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-15s\033[0m %s\n", $$1, $$2}'
 
 requirements: ## Export hashed requirements.txt from uv.lock (cachi2 / Hermeto pip prefetch)
-	uv export --frozen --no-dev --no-emit-project -o requirements.txt
+	# Linux-only: cachi2 fetches every declared package regardless of platform
+	# markers, and pywin32/colorama (sys_platform == 'win32') have no Linux
+	# distributions — the runner image only ever targets Linux.
+	uv export --frozen --no-dev --no-emit-project \
+		--no-emit-package pywin32 --no-emit-package colorama \
+		-o requirements.txt
 
 requirements-check: ## Fail if requirements.txt drifts from uv.lock
 	@$(MAKE) --no-print-directory requirements
