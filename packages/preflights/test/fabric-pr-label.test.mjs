@@ -159,7 +159,10 @@ test("starts for a labeled bot PR and still suppresses already tracked PRs", asy
   });
   assert.equal(result.status, "start");
   const candidates = payloadOf(result).prs;
-  assert.deepEqual(candidates.map(({ number }) => number), [2]);
+  assert.deepEqual(
+    candidates.map(({ number }) => number),
+    [2],
+  );
   assert.equal(candidates[0].can_push, true);
   assert.equal(candidates[0].task_key, "pr-label:org/demo#2");
 });
