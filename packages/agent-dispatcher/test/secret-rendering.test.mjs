@@ -75,7 +75,7 @@ test("tolerates whitespace and either quote style inside placeholders", async ()
     {
       A: "${{   secret(  'slack-webhook' ,  'url' )   }}",
       B: '${{ secret("slack-webhook", "b") }}',
-      C: "${{ secret('slack-webhook','url') ~ secret('slack-webhook','b') }}",
+      C: "${{ secret('slack-webhook','url') }}${{ secret('slack-webhook','b') }}",
     },
     read,
   );
@@ -116,6 +116,144 @@ test("unknown variables and syntax errors fail closed", async () => {
   for (const template of ["${{ nosuchvar }}", "${{ secret('slack-webhook' }}", "${{ secret.upper('a','b') }}"]) {
     await assertFails(renderSandboxEnvironment({ A: template }, read), "invalid-reference", "configuration", ["value-a"]);
   }
+});
+
+// --- restricted grammar: nothing is ever evaluated ---
+//
+// The renderer is a parser, not a template engine. A value containing
+// `${{` must be plain text interleaved with literal secret() references;
+// every other expression content fails closed at parse time with one of
+// two fixed, value-free messages. The review canary is the acceptance
+// case: a constructor-traversal payload must never execute, and its
+// payload string must never surface anywhere in any result.
+
+const CANARY = "${{ range.constructor(\"return 'REVIEW_CANARY'\")() }}";
+
+test("the review canary never executes and never appears in any result", async () => {
+  const { read, reads } = reader({ "slack-webhook": secret({ url: "value-a" }) });
+  await assert.rejects(
+    renderSandboxEnvironment({ A: CANARY }, read),
+    (error) => {
+      assert.ok(error instanceof SecretRenderError, `expected SecretRenderError, got ${error}`);
+      assert.equal(error.failure, "invalid-reference");
+      assert.equal(error.category, "configuration");
+      assert.equal(error.message, "Sandbox environment value is not a valid template");
+      return true;
+    },
+  );
+  // The payload never ran, so nothing was read and nothing was rendered.
+  assert.deepEqual(reads, []);
+});
+
+test("every other expression content fails closed at parse time with fixed value-free messages", async () => {
+  const value = "SUPER-SECRET-VALUE";
+  const { read } = reader({ a: secret({ b: value }) });
+  const rejections = [
+    // Nested calls: the outer argument is not a literal string. The inner
+    // literal is prefetched (d60fe0b semantics) but its value is never
+    // used and never surfaces.
+    "${{ secret(secret('a','b'), 'c') }}",
+    "${{ secret('a', secret('a','b')) }}",
+    // Member access — any dot.
+    "${{ secret.constructor('a','b') }}",
+    "${{ range.constructor(\"return 'x'\")() }}",
+    // Filters.
+    "${{ secret('a','b') | upper }}",
+    // Template-engine globals.
+    "${{ range }}",
+    "${{ cycler }}",
+    "${{ range(3) }}",
+    // Unquoted or empty arguments.
+    "${{ secret(name, key) }}",
+    "${{ secret('','b') }}",
+    // Non-secret function names, with and without a secret() call after.
+    "${{ getenv('a','b') }}",
+    "${{ nosuch('a','b') }}",
+    "${{ nosuchvar secret('a','b') }}",
+    // Arithmetic and comparisons.
+    "${{ 1 + 1 }}",
+    "${{ 1 > 0 }}",
+    // Malformed quoting.
+    '${{ secret("a\', \'b") }}',
+    "${{ secret('a\\'','b') }}",
+    // Unbalanced delimiters.
+    "${{ secret('a','b')",
+    "prefix ${{",
+    "${{}",
+  ];
+  for (const template of rejections) {
+    await assertFails(renderSandboxEnvironment({ A: template }, read), "invalid-reference", "configuration", [value]);
+  }
+});
+
+test("expressions the pre-scan cannot prefetch never read anything", async () => {
+  const { read, reads } = reader({ a: secret({ b: "value" }) });
+  for (const template of [
+    CANARY,
+    "${{ nosuchvar }}",
+    "${{ 1 + 1 }}",
+    "${{ secret(name, key) }}",
+    "${{ secret('a' ~ '-b','c') }}",
+    "${{ secret('a','b')",
+  ]) {
+    await assertFails(renderSandboxEnvironment({ A: template }, read), "invalid-reference", "configuration");
+  }
+  assert.deepEqual(reads, []);
+});
+
+test("secret()-shaped grammar failures carry the literal-arguments message", async () => {
+  const { read } = reader({ a: secret({ b: "value" }) });
+  for (const template of [
+    "${{ secret('a') }}",
+    "${{ secret() }}",
+    "${{ secret('a','b','c') }}",
+    "${{ secret('a' ~ '-b','c') }}",
+    "${{ secret(secret('a','b'),'c') }}",
+    "${{ secret('a', secret('a','b')) }}",
+    "${{ secret('a','b' }}",
+  ]) {
+    await assert.rejects(
+      renderSandboxEnvironment({ A: template }, read),
+      (error) => {
+        assert.ok(error instanceof SecretRenderError, `expected SecretRenderError, got ${error}`);
+        assert.equal(error.failure, "invalid-reference");
+        assert.equal(error.message, "secret() name and key must be literal strings");
+        return true;
+      },
+      template,
+    );
+  }
+});
+
+test("legacy block and comment tags fail closed instead of passing through as text", async () => {
+  const { read } = reader({ "slack-webhook": secret({ url: "value-a" }) });
+  for (const template of [
+    "{% if x %}${{ secret('slack-webhook', 'url') }}",
+    "${{ secret('slack-webhook', 'url') }}{% endif %}",
+    "{# comment #}${{ secret('slack-webhook', 'url') }}",
+  ]) {
+    await assertFails(renderSandboxEnvironment({ A: template }, read), "invalid-reference", "configuration");
+  }
+});
+
+test("plain $ without the full delimiter is text, never a template", async () => {
+  const fail = async () => {
+    throw new Error("no Secret may be read for plain $ values");
+  };
+  assert.deepEqual(
+    await renderSandboxEnvironment({ A: "cost is $5", B: "$5 ${VAR}", C: "$", D: "a$b $e" }, fail),
+    { A: "cost is $5", B: "$5 ${VAR}", C: "$", D: "a$b $e" },
+  );
+});
+
+test("multiple references with mixed text render in one value", async () => {
+  const { read, reads } = reader({ a: secret({ x: "one", y: "two" }) });
+  const rendered = await renderSandboxEnvironment(
+    { A: "pre-${{ secret('a','x') }}-mid-${{ secret('a','y') }}-post", B: "${{ secret('a','x') }}${{ secret('a','y') }}" },
+    read,
+  );
+  assert.deepEqual(rendered, { A: "pre-one-mid-two-post", B: "onetwo" });
+  assert.deepEqual(reads, ["a"]);
 });
 
 test("missing secret and missing key fail the whole value set with no partial rendering", async () => {
