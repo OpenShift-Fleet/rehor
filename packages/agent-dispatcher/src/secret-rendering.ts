@@ -64,6 +64,12 @@ const PLACEHOLDER = /\$\{\{([\s\S]*?)\}\}/g;
  * boundary rejects member calls and identifiers ending in "secret". */
 const SECRET_CALL = /(?:^|[^\w.])secret\s*\(\s*(["'])([^"']*)\1\s*,\s*(["'])([^"']*)\3\s*\)/g;
 
+/** Identity of one reference, shared by the render-time provenance check
+ * and the rotation ledger's per-reference keying. */
+function referenceIdentity(name: string, key: string): string {
+  return JSON.stringify([name, key]);
+}
+
 /** Every literal `secret('name','key')` reference inside a placeholder span. */
 export function scanSecretReferences(template: string): SecretReference[] {
   const references: SecretReference[] = [];
@@ -116,10 +122,21 @@ export type SecretRenderHooks = {
 };
 
 /** Render one template with a synchronous lookup over prefetched values.
+ * `declared` is the set of literal `(name, key)` pairs the pre-scan
+ * established for this render batch: the runtime `secret()` wrapper accepts
+ * only those pairs, so an argument resolved at render time (a nested
+ * expression) is rejected before any lookup runs — a resolved value must
+ * never become a reference name or key, because it could then be
+ * interpolated into a lookup failure message.
  * Nunjucks wraps errors thrown inside globals, so the original
  * `SecretRenderError` is tracked out-of-band and rethrown rather than parsed
  * out of the wrapper message. */
-function renderTemplate(template: string, lookup: (name: string, key: string) => string, subject: string): string {
+function renderTemplate(
+  template: string,
+  lookup: (name: string, key: string) => string,
+  subject: string,
+  declared: ReadonlySet<string>,
+): string {
   let failure: SecretRenderError | undefined;
   const environment = new nunjucks.Environment(null, {
     autoescape: false,
@@ -142,6 +159,13 @@ function renderTemplate(template: string, lookup: (name: string, key: string) =>
       const [name, key] = args;
       if (typeof name !== "string" || typeof key !== "string" || !name || !key) {
         throw invalid("secret() requires 2 non-empty string arguments");
+      }
+      // Provenance: only declared literal pairs pass. A name or key computed
+      // at render time (a nested expression — including a nested secret()
+      // call, whose argument is a resolved value) fails closed here with a
+      // fixed message, never by interpolating the arguments anywhere.
+      if (!declared.has(referenceIdentity(name, key))) {
+        throw invalid("secret() name and key must be literal strings");
       }
       try {
         return lookup(name, key);
@@ -177,16 +201,23 @@ async function renderTemplates(
     }
   }
   const secrets = await prefetchReferences(references, read);
+  // The provenance set: every literal (name, key) pair this batch declared.
+  // The runtime secret() wrapper accepts only these pairs, so resolved
+  // values can never flow into a name, a key, or a failure message.
+  const declared = new Set(references.map((reference) => referenceIdentity(reference.name, reference.key)));
   const lookup = (name: string, key: string): string => {
     const secret = secrets.get(name);
     if (secret === undefined) {
+      // Unreachable in practice (a declared pair's name was prefetched);
+      // kept as a fail-closed backstop. The name passed the provenance
+      // check, so it is a declared literal — public configuration.
       throw new SecretRenderError(`Secret '${name}' was not prefetched`, "configuration", "invalid-reference");
     }
     const value = secretValue(secret, name, key);
     hooks?.onResolved?.({ name, key }, value);
     return value;
   };
-  return templates.map((template) => renderTemplate(template, lookup, subject));
+  return templates.map((template) => renderTemplate(template, lookup, subject, declared));
 }
 
 /** Whether a literal value tree carries at least one `${{ … }}` placeholder:
@@ -283,7 +314,7 @@ export function createSecretValueLedger(): SecretValueLedger {
   // Reference key → entry index → observed value; then the start-bound view.
   const observations = new Map<string, Map<number, string>>();
   const bound = new Map<string, string>();
-  const key = (reference: SecretReference): string => JSON.stringify([reference.name, reference.key]);
+  const key = (reference: SecretReference): string => referenceIdentity(reference.name, reference.key);
   return {
     observe: (entry, reference, value) => {
       let perEntry = observations.get(key(reference));
@@ -333,9 +364,11 @@ export function createSecretValueLedger(): SecretValueLedger {
  * through unrendered; values containing `${{ secret('name','key') }}`
  * placeholders render from prefetched tier-2 Kubernetes Secrets. Rendering is
  * synchronous, so literal references are scanned and batch-read first; a
- * render-time reference that was not prefetched fails closed. All-or-nothing:
- * one bad value rejects the whole set, and no resolved value ever appears in
- * an error, log, or diagnostic. */
+ * render-time `secret()` call whose name or key is not a declared literal
+ * pair — anything computed at render time, including a nested expression —
+ * fails closed with a fixed, value-free message. All-or-nothing: one bad
+ * value rejects the whole set, and no resolved value ever appears in an
+ * error, log, or diagnostic. */
 export async function renderSandboxEnvironment(
   values: Readonly<Record<string, string>>,
   read: SecretReader,

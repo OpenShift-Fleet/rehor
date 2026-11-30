@@ -1,5 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { z } from "zod";
 import { createPreflightRegistry, definePreflight } from "@rehor/preflights";
 import { runTsPreflight } from "../dist/preflight-engine-ts.js";
@@ -545,4 +548,278 @@ test("a literal containing ${{ no longer passes through verbatim: it renders or 
   });
   assert.equal(rendered.action, "skip");
   assert.equal(plain.calls[0].params.note, "v1");
+});
+
+// --- regression: runtime-resolved secret() arguments and the obsint webhook parameters ---
+//
+// A nested secret() call resolves its inner literal reference to a VALUE,
+// then hands that value to the outer call as a name or key argument. The
+// renderer must reject that outer call on provenance — only declared literal
+// (name, key) pairs pass — with a fixed message that never interpolates the
+// arguments, so the resolved value cannot surface in a transcript, a failing
+// script's content, or any serialized decision output.
+
+const SENTINEL_HOST = "hooks.example";
+const WEEKLY_RAW = `  https://${SENTINEL_HOST}/T000/B000/weekly-sentinel  `;
+const WEEKLY = WEEKLY_RAW.trim();
+const DEFAULT_SENTINEL = `https://${SENTINEL_HOST}/T000/B000/default-sentinel`;
+const noSentinel = (value) => assert.ok(!JSON.stringify(value).includes(SENTINEL_HOST), "result leaked the webhook sentinel");
+
+test("a nested secret() name expression fails closed with a fixed, value-free configuration error", async () => {
+  const { registry, calls } = fakeRegistry({ hooked: z.strictObject({ webhook: z.string() }) });
+  const { read, reads } = sequencingReader([secret({ SLACK_WEBHOOK_URL: WEEKLY_RAW })]);
+  const result = await runTsPreflight({
+    profile: profile({ preflights: [{ id: "hooked", with: {
+      webhook: "${{ secret(secret('obsint-reports', 'SLACK_WEBHOOK_URL'), 'unused') }}",
+    } }] }),
+    wiring: wiring(),
+    registry,
+    readSecret: read,
+  });
+  assert.equal(result.action, "error");
+  assert.equal(result.reason, "configuration");
+  assert.equal(result.transcript, "agent: secret() name and key must be literal strings");
+  assert.deepEqual(result.scripts, [{ name: "hooked", status: "error", content: "secret() name and key must be literal strings" }]);
+  // The inner literal was prefetched (its value resolved in memory) but the
+  // entry never executed, and the resolved value appears nowhere.
+  assert.deepEqual(reads, ["obsint-reports"]);
+  assert.deepEqual(calls, []);
+  noSentinel(result);
+});
+
+test("a nested secret() key expression fails closed the same way", async () => {
+  const { registry, calls } = fakeRegistry({ hooked: z.strictObject({ webhook: z.string() }) });
+  const { read, reads } = sequencingReader([secret({ SLACK_WEBHOOK_URL: WEEKLY_RAW })]);
+  const result = await runTsPreflight({
+    profile: profile({ preflights: [{ id: "hooked", with: {
+      webhook: "${{ secret('obsint-reports', secret('obsint-reports', 'SLACK_WEBHOOK_URL')) }}",
+    } }] }),
+    wiring: wiring(),
+    registry,
+    readSecret: read,
+  });
+  assert.equal(result.action, "error");
+  assert.equal(result.reason, "configuration");
+  assert.equal(result.transcript, "agent: secret() name and key must be literal strings");
+  assert.deepEqual(result.scripts[0], { name: "hooked", status: "error", content: "secret() name and key must be literal strings" });
+  assert.deepEqual(reads, ["obsint-reports"]);
+  assert.deepEqual(calls, []);
+  noSentinel(result);
+});
+
+test("literal references keep rendering, keep recording in the ledger, and missing keys keep naming the declared literals", async () => {
+  const { registry, calls } = fakeRegistry({ hooked: z.strictObject({ webhook: z.string() }) });
+  const ledger = createSecretValueLedger();
+  const good = sequencingReader([secret({ SLACK_WEBHOOK_URL: WEEKLY_RAW })]);
+  const result = await runTsPreflight({
+    profile: profile({ preflights: [{ id: "hooked", with: { webhook: "${{ secret('obsint-reports', 'SLACK_WEBHOOK_URL') }}" } }] }),
+    wiring: wiring(),
+    registry,
+    readSecret: good.read,
+    secretLedger: ledger,
+  });
+  assert.equal(result.action, "skip");
+  // The rendered value reached the preflight verbatim, and the ledger bound
+  // the same observation the launch path would verify.
+  assert.equal(calls[0].params.webhook, WEEKLY_RAW);
+  ledger.verify({ name: "obsint-reports", key: "SLACK_WEBHOOK_URL" }, WEEKLY_RAW);
+  noSentinel(result);
+
+  const missingKey = sequencingReader([secret({ OTHER_KEY: "unrelated" })]);
+  const failed = await runTsPreflight({
+    profile: profile({ preflights: [{ id: "hooked", with: { webhook: "${{ secret('obsint-reports', 'SLACK_WEBHOOK_URL') }}" } }] }),
+    wiring: wiring(),
+    registry,
+    readSecret: missingKey.read,
+  });
+  assert.equal(failed.action, "error");
+  assert.equal(failed.reason, "configuration");
+  // The declared literals — public configuration — name the failure; the
+  // unrelated resolved value never appears.
+  assert.equal(failed.transcript, "agent: Secret 'obsint-reports' is missing key 'SLACK_WEBHOOK_URL'");
+  noSentinel(failed);
+});
+
+/**
+ * with-params placing the real obsint-weekly-status-update watcher inside
+ * its Friday poll window ("poll") or its Monday AI-fallback window
+ * ("monday") at the moment the test runs. The engine offers no clock
+ * injection, so the window tracks the wall clock; a zone whose local hour
+ * is 23 cannot express an end-hour above it and is skipped.
+ */
+function weeklyWindowParams(kind) {
+  for (const timezone of ["UTC", "America/New_York", "Europe/Prague", "Asia/Tokyo"]) {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: timezone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      hourCycle: "h23",
+    }).formatToParts(new Date());
+    const record = {};
+    for (const part of parts) {
+      if (part.type !== "literal") record[part.type] = Number(part.value);
+    }
+    const weekday = (new Date(Date.UTC(record.year, record.month - 1, record.day)).getUTCDay() + 6) % 7;
+    const hour = record.hour;
+    if (hour === 23) continue;
+    if (kind === "poll") {
+      return {
+        timezone,
+        poll_weekday: weekday,
+        poll_start_hour: hour,
+        poll_end_hour: 23,
+        ai_check_weekday: (weekday + 3) % 7,
+        ai_check_start_hour: 0,
+        ai_check_end_hour: 23,
+      };
+    }
+    return {
+      timezone,
+      poll_weekday: (weekday + 3) % 7,
+      poll_start_hour: 0,
+      poll_end_hour: 23,
+      ai_check_weekday: weekday,
+      ai_check_start_hour: hour,
+      ai_check_end_hour: 23,
+    };
+  }
+  throw new Error("no timezone with a local hour below 23");
+}
+
+/** Stub the global fetch (the one the Slack client built from a webhook
+ * parameter falls back to, and the one the engine transport and GitHub
+ * client ride on) and record every call. */
+function stubFetch(respond) {
+  const original = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), init });
+    return respond(String(url), init);
+  };
+  return { calls, restore: () => { globalThis.fetch = original; } };
+}
+
+const PROXY_BASE = "https://proxy.example/gateway";
+
+/** Engine wiring for the real weekly-status preflight: proxy route for the
+ * report GitHub fetches and a fresh persistent-state directory. */
+async function weeklyWiring() {
+  return { ...wiring(), proxyBaseUrl: PROXY_BASE, stateDir: await mkdtemp(join(tmpdir(), "weekly-status-")) };
+}
+
+test("obsint weekly-status: a secret-rendered webhook reaches the fetch stub trimmed and never appears in results", async () => {
+  const wiringForRun = await weeklyWiring();
+  const { calls, restore } = stubFetch((url) => {
+    if (url.startsWith(`https://${SENTINEL_HOST}/`)) return new Response("ok", { status: 200 });
+    if (url.includes("/contents/")) return new Response("# Advisor status\n\nall good", { status: 200 });
+    throw new Error(`unexpected fetch: ${url}`);
+  });
+  try {
+    const { read, reads } = sequencingReader([secret({ SLACK_WEBHOOK_URL: DEFAULT_SENTINEL, WEEKLY_STATUS_SLACK_WEBHOOK_URL: WEEKLY_RAW })]);
+    const result = await runTsPreflight({
+      profile: profile({ preflights: [{ id: "obsint-weekly-status-update", with: {
+        webhook: "${{ secret('obsint-reports', 'SLACK_WEBHOOK_URL') }}",
+        weeklyStatusWebhook: "${{ secret('obsint-reports', 'WEEKLY_STATUS_SLACK_WEBHOOK_URL') }}",
+        ...weeklyWindowParams("poll"),
+      } }] }),
+      wiring: wiringForRun,
+      readSecret: read,
+    });
+    assert.equal(result.action, "skip");
+    assert.match(result.transcript, /Announced combined weekly status for/);
+    // Exactly one direct send: the weeklyStatus override, carrying the
+    // Zod-trimmed sentinel (never the raw whitespace-padded value), while
+    // the rendered default webhook is never posted to.
+    const posts = calls.filter((call) => call.url.startsWith(`https://${SENTINEL_HOST}/`));
+    assert.deepEqual(posts.map((call) => [call.url, call.init.method]), [[WEEKLY, "POST"]]);
+    assert.ok(posts[0].init.body.includes("Advisor"));
+    // One read: the per-entry prefetch deduplicated the two same-name refs.
+    assert.deepEqual(reads, ["obsint-reports"]);
+    noSentinel(result);
+  } finally {
+    restore();
+  }
+});
+
+test("obsint weekly-status: a failed Slack send degrades the report without leaking the webhook", async () => {
+  const wiringForRun = await weeklyWiring();
+  const { calls, restore } = stubFetch((url) => {
+    if (url.startsWith(`https://${SENTINEL_HOST}/`)) return new Response("unavailable", { status: 503 });
+    if (url.includes("/contents/")) return new Response("# MPEX rollup\n\nfine", { status: 200 });
+    throw new Error(`unexpected fetch: ${url}`);
+  });
+  try {
+    const { read } = sequencingReader([secret({ SLACK_WEBHOOK_URL: WEEKLY_RAW })]);
+    const result = await runTsPreflight({
+      profile: profile({ preflights: [{ id: "obsint-weekly-status-update", with: {
+        webhook: "${{ secret('obsint-reports', 'SLACK_WEBHOOK_URL') }}",
+        ...weeklyWindowParams("poll"),
+      } }] }),
+      wiring: wiringForRun,
+      readSecret: read,
+    });
+    assert.equal(result.action, "skip");
+    assert.match(result.transcript, /Slack announcement failed/);
+    // The trimmed sentinel was handed to the transport exactly once...
+    assert.deepEqual(
+      calls.filter((call) => call.url.startsWith(`https://${SENTINEL_HOST}/`)).map((call) => call.url),
+      [WEEKLY],
+    );
+    // ...and the degrade path never echoes it.
+    noSentinel(result);
+  } finally {
+    restore();
+  }
+});
+
+test("obsint weekly-status: the Monday fallback start content never contains the rendered webhook", async () => {
+  const wiringForRun = await weeklyWiring();
+  const { calls, restore } = stubFetch((url) => {
+    if (url.includes("/contents/")) return new Response("missing", { status: 404 });
+    throw new Error(`unexpected fetch: ${url}`);
+  });
+  try {
+    const { read } = sequencingReader([secret({ SLACK_WEBHOOK_URL: WEEKLY_RAW })]);
+    const result = await runTsPreflight({
+      profile: profile({ preflights: [{ id: "obsint-weekly-status-update", with: {
+        webhook: "${{ secret('obsint-reports', 'SLACK_WEBHOOK_URL') }}",
+        ...weeklyWindowParams("monday"),
+      } }] }),
+      wiring: wiringForRun,
+      readSecret: read,
+    });
+    assert.equal(result.action, "start");
+    assert.match(result.prompt, /Weekly status combined-message path check/);
+    // The fallback session is model-visible content: the webhook must be
+    // absent, and no direct send was attempted.
+    noSentinel(result);
+    assert.deepEqual(calls.filter((call) => call.url.startsWith(`https://${SENTINEL_HOST}/`)), []);
+  } finally {
+    restore();
+  }
+});
+
+test("obsint jenkins-status: a rendered webhook parameter never appears in the skip path", async () => {
+  const { read, reads } = sequencingReader([secret({ SLACK_WEBHOOK_URL: WEEKLY_RAW })]);
+  const result = await runTsPreflight({
+    profile: profile({ preflights: [{ id: "obsint-jenkins-status", with: {
+      webhook: "${{ secret('obsint-reports', 'SLACK_WEBHOOK_URL') }}",
+    } }] }),
+    wiring: {
+      ...wiring(),
+      // Connection-refused endpoints: the compact-report preflight treats
+      // both Jenkins instances as unreachable and skips before any report.
+      jenkins: { instances: {
+        qe: { url: "https://127.0.0.1:1", prefix: "/job/ccx" },
+        idp: { url: "https://127.0.0.1:1", prefix: "" },
+      } },
+    },
+    readSecret: read,
+  });
+  assert.equal(result.action, "skip");
+  assert.match(result.transcript, /both Jenkins instances unreachable/);
+  assert.deepEqual(reads, ["obsint-reports"]);
+  noSentinel(result);
 });
