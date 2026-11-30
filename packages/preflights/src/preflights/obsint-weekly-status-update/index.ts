@@ -466,7 +466,7 @@ function missingReportPrompt(
     "",
     "If you find the missing reports in moved/renamed/misdated locations, hand the report links and path changes to the native `message-composer` subagent so it sends ONE combined Slack message for Advisor and MPEX with all available links and a clear note for any expected path that changed. Update the state key with the actual path/url and outcome.",
     "",
-    "The message-composer subagent sends to the CVE/status Slack destination and applies the `WEEKLY_STATUS_SLACK_WEBHOOK_URL` override when that env var is set.",
+    "The message-composer subagent sends to the CVE/status Slack destination, using the weeklyStatus webhook channel when that override is wired and falling back to the default webhook otherwise.",
     "",
     "If you do not find any likely missing report, do not send a Slack message just for absence unless a human explicitly asked for absence notifications. It is acceptable for this weekly check to end without success.",
   );
