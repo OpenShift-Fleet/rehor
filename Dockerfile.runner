@@ -151,8 +151,9 @@ RUN if [ -f /cachi2/cachi2.env ]; then . /cachi2/cachi2.env; fi \
     && meson setup _builddir \
     && meson compile -C _builddir \
     && meson install -C _builddir \
-    && cd / && rm -rf /tmp/bwrap /tmp/requirements-build.txt \
-    && pip3.12 uninstall -y meson ninja
+    && cd / && rm -rf /tmp/bwrap \
+    && pip3.12 uninstall -y -r /tmp/requirements-build.txt \
+    && rm /tmp/requirements-build.txt
 
 # tini v0.19.0 — proper init process that reaps zombie children.
 # Hermetic: checksummed binary from artifacts.lock.yaml; otherwise downloaded.

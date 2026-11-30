@@ -54,6 +54,29 @@ def test_runner_builds_kustomize_with_current_go_toolchain():
     assert "sigs.k8s.io/kustomize/kustomize/v5 v5.7.1" in executor_mod
 
 
+# Version pins consumed by the hermetic presets and Dockerfile must also be
+# pinned in artifacts.lock.yaml (both directions), or the hermetic build fails
+# in an instance repo far from the change that drifted them.
+@pytest.mark.parametrize(
+    ("consumer", "pin"),
+    [
+        ("Dockerfile.runner", "v0.19.0"),  # tini
+        ("Dockerfile.runner", "v0.11.1"),  # bubblewrap
+        ("presets/envs/node/install.sh", "24.21.0"),  # Node.js
+        ("presets/envs/node/install.sh", "v0.40.3"),  # nvm
+        ("presets/envs/go/install.sh", "951fa39"),  # goenv commit
+        ("presets/envs/go/install.sh", "1.26.10"),  # GOVERSIONS
+        ("presets/envs/go/install.sh", "1.27.3"),  # GOVERSIONS
+        ("presets/envs/go/install.sh", "2.13.2"),  # golangci-lint
+        ("presets/envs/container-scan/install.sh", "0.122.1"),  # grype
+    ],
+)
+def test_hermetic_artifact_pins_match_artifacts_lock(consumer, pin):
+    lock = (ROOT / "artifacts.lock.yaml").read_text()
+    assert pin in lock, f"'{pin}' is pinned in {consumer} but missing from artifacts.lock.yaml"
+    assert pin in (ROOT / consumer).read_text(), f"'{pin}' is pinned in artifacts.lock.yaml but missing from {consumer}"
+
+
 @pytest.mark.parametrize(
     ("recipe", "update"),
     [
