@@ -56,22 +56,24 @@ export function splitLabels(
 }
 
 /**
- * The description block both groomers render: clipped to 500 characters,
- * first 10 lines, indented — or the `(empty)` placeholder. The Python also
+ * The description block both groomers render: clipped to `limit` characters,
+ * first `maxLines` lines, indented — or the `(empty)` placeholder. Defaults
+ * are the Python `CVE_DESC_LIMIT` / `desc_lines=10`; the security-candidate
+ * scan passes its own 1500/30 (`SECURITY_DESC_LIMIT`). The Python also
  * treated the literal strings `"null"`/`"None"` as empty (real payloads the
  * MCP wrapper produced).
  */
-export function descriptionLines(description: unknown): string[] {
+export function descriptionLines(description: unknown, limit = 500, maxLines = 10): string[] {
   const text = typeof description === "string" ? description.trim() : "";
   if (text === "" || text === "null" || text === "None") {
     return ["  description: (empty)"];
   }
-  const clipped = text.length > 500 ? `${text.slice(0, 500)}...` : text;
+  const clipped = text.length > limit ? `${text.slice(0, limit)}...` : text;
   return [
     "  description:",
     ...clipped
       .split("\n")
-      .slice(0, 10)
+      .slice(0, maxLines)
       .map((line) => `    ${line}`),
   ];
 }
