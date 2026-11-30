@@ -93,15 +93,13 @@ migrated:
 ## Maintenance
 
 - **RPMs**: regenerate `rpms.lock.yaml` after changing any `dnf install` list
-  or the UBI9 base image digest:
-  ```bash
-  podman run --rm -v $PWD:/work:Z localhost/rpm-lockfile-prototype \
-      --image <ubi9-image-from-Dockerfile.runner> --outfile=/work/rpms.lock.yaml /work/rpms.in.yaml
-  ```
-  (Build the tool image from
-  [konflux-ci/rpm-lockfile-prototype](https://github.com/konflux-ci/rpm-lockfile-prototype).
-  Mintmaker's RPM-lockfile support can automate refreshes once enabled for the
-  instance repositories.)
+  or the UBI9 base image digest: `make rpm-lockfile` (requires podman; builds
+  the [konflux-ci/rpm-lockfile-prototype](https://github.com/konflux-ci/rpm-lockfile-prototype)
+  tool image on first use). The dependency-audit workflow runs
+  `make rpm-lockfile-check` on relevant changes and weekly — the UBI CDN keeps
+  no old package versions, so the lockfile URLs rot even with no repo change,
+  and the drift job surfaces that here instead of as a prefetch 404 in an
+  instance repo.
 - **Generic artifacts**: after bumping tini/bubblewrap/Node/Go/golangci-lint/
   grype/goenv, update the matching pin in `artifacts.lock.yaml` **and** the
   version in the consuming script/Dockerfile ARG, then refresh the `sha256`

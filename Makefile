@@ -1,4 +1,4 @@
-.PHONY: install run run-coordinator init dashboard costs costs-today costs-week seed-costs stop logs help memory-server memory-server-stop memory-dump memory-import memory-reset verify ts-verify ts-format coordinator-install coordinator-build coordinator-verify memory-verify precommit-install precommit-run prepush-install prepush-check verify-required-checks check-branch-protection container-verify container-e2e container-e2e-browser test-unit test-integration requirements requirements-check
+.PHONY: install run run-coordinator init dashboard costs costs-today costs-week seed-costs stop logs help memory-server memory-server-stop memory-dump memory-import memory-reset verify ts-verify ts-format coordinator-install coordinator-build coordinator-verify memory-verify precommit-install precommit-run prepush-install prepush-check verify-required-checks check-branch-protection container-verify container-e2e container-e2e-browser test-unit test-integration requirements requirements-check rpm-lockfile rpm-lockfile-check
 
 LABEL ?= hcc-ai-framework
 BIOME_VERSION ?= 2.5.12
@@ -25,6 +25,21 @@ requirements-check: ## Fail if requirements.txt drifts from uv.lock
 	@$(MAKE) --no-print-directory requirements
 	@git diff --exit-code HEAD -- requirements.txt \
 		|| { echo "requirements.txt is out of date; run: make requirements"; exit 1; }
+
+rpm-lockfile: ## Regenerate rpms.lock.yaml from rpms.in.yaml (requires podman; image from konflux-ci/rpm-lockfile-prototype)
+	@command -v podman >/dev/null 2>&1 || { echo "podman is required"; exit 1; }
+	@podman image inspect localhost/rpm-lockfile-prototype >/dev/null 2>&1 \
+		|| curl -fsSL https://raw.githubusercontent.com/konflux-ci/rpm-lockfile-prototype/refs/heads/main/Containerfile \
+			| podman build -t localhost/rpm-lockfile-prototype -
+	@UBI9=$$(grep -m1 '^FROM registry.access.redhat.com/ubi9/ubi' Dockerfile.runner | awk '{print $$2}') \
+		&& echo "Resolving against $${UBI9}" \
+		&& podman run --rm -v "$$PWD":/work:Z localhost/rpm-lockfile-prototype \
+			--image "$$UBI9" --outfile=/work/rpms.lock.yaml /work/rpms.in.yaml
+
+rpm-lockfile-check: ## Fail if rpms.lock.yaml drifted (repos moved or base image bumped)
+	@$(MAKE) --no-print-directory rpm-lockfile
+	@git diff --exit-code HEAD -- rpms.lock.yaml \
+		|| { echo "rpms.lock.yaml is out of date; run: make rpm-lockfile"; exit 1; }
 
 verify: ## Run all checks (same as CI)
 	uv sync --frozen --extra dev
