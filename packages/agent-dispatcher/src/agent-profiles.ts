@@ -1,6 +1,6 @@
 import { lstat, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import { parse } from "yaml";
+import { parse, YAMLParseError } from "yaml";
 import { objectEntrySchema, type PreflightEntry } from "@rehor/preflights";
 import { isInstancePreflightVariable, isSandboxEnvironmentVariable } from "./preflight-env.js";
 import {
@@ -13,6 +13,16 @@ import { parseSandboxEgress, type SandboxEgressRequest } from "./profile-egress.
 import { scheduleDiagnostics, type ScheduleConfig, type ScheduleTrigger } from "./schedule.js";
 
 export type AgentImage = { repository: string; tag: string; reference: string };
+
+export class ProfileYamlError extends Error {
+  constructor(
+    readonly profile: string,
+    readonly yamlCategory: "duplicate-yaml-key" | "invalid-yaml",
+    readonly line?: number,
+  ) {
+    super("Invalid agent profile YAML");
+  }
+}
 
 /** Paths are absolute and resolved within the checkout. Pass botRoot and
  * instanceDir for instance data (project-repos.json); the preflight engine
@@ -222,11 +232,17 @@ export async function discoverAgentProfiles(checkout: string): Promise<AgentProf
     const instanceDir = await optionalDirectory(join(instanceRoot, "agent"), instanceRoot);
     if (!instanceDir) continue;
     const configPath = await checkedPath(join(instanceDir, "instance.yaml"), instanceDir, "file");
+    const configText = await readFile(configPath, "utf8");
     let config: unknown;
     try {
-      config = parse(await readFile(configPath, "utf8"), { uniqueKeys: true, maxAliasCount: 100 });
+      config = parse(configText, { uniqueKeys: true, maxAliasCount: 100 });
     } catch (error) {
-      throw new Error(`Invalid YAML in ${configPath}`, { cause: error });
+      if (!(error instanceof YAMLParseError)) throw error;
+      // The parser message can contain raw YAML. Only retain known metadata.
+      throw new ProfileYamlError(
+        name, error.code === "DUPLICATE_KEY" ? "duplicate-yaml-key" : "invalid-yaml",
+        error.linePos?.[0]?.line,
+      );
     }
     if (!object(config)) throw new Error(`Invalid profile in ${configPath}`);
     const workflow = workflowFrom(config.workflow);

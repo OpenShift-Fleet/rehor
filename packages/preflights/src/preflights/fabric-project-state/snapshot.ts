@@ -260,15 +260,32 @@ function pySplitlines(body: string): string[] {
 }
 
 /** A control-ticket comment normalized the way the Fabric Python reads it. */
-export type CommentRecord = { id: string; body: string; created: unknown };
+export type CommentRecord = {
+  id: string;
+  body: string;
+  created: unknown;
+  authorId?: string;
+  botAuthor?: boolean;
+};
 
-export function issueComments(comments: readonly RecordData[]): CommentRecord[] {
+const ACCOUNT_ID = /^[A-Za-z0-9:_-]{1,128}$/;
+
+export function jiraAccountId(value: unknown): string | undefined {
+  const author = record(value);
+  const id = text(author?.accountId) || text(author?.account_id);
+  return ACCOUNT_ID.test(id) ? id : undefined;
+}
+
+export function issueComments(comments: readonly RecordData[], botId?: string): CommentRecord[] {
   return comments.map((comment) => {
     assertNumber(comment, "id", comment.id);
+    const authorId = jiraAccountId(comment.author);
     return {
       id: String(comment.id || ""),
       body: commentBody(comment.body),
       created: comment.created ?? null,
+      ...(authorId === undefined ? {} : { authorId }),
+      ...(botId === undefined ? {} : { botAuthor: authorId === botId }),
     };
   });
 }
@@ -278,6 +295,7 @@ const COORDINATOR_ROLE_PREFIX = "coordinator:";
 
 /** project_coordinator.is_own_comment, including the COORDINATOR: persona prefix. */
 export function isOwnComment(comment: CommentRecord): boolean {
+  if (comment.botAuthor !== undefined) return comment.botAuthor;
   const lines = pySplitlines(comment.body)
     .map((line) => line.trim())
     .filter(Boolean);
@@ -298,6 +316,7 @@ const PLANNER_RECEIPT_LINE = /^Planner request comment: ([1-9][0-9]*)$/;
 
 /** project_coordinator.planner_focus: only a first-line PLANNER route requests a plan. */
 export function plannerFocus(comment: CommentRecord): string | null {
+  if (comment.botAuthor === true || (comment.botAuthor === false && !comment.authorId)) return null;
   const lines = pySplitlines(comment.body.trim());
   if (!lines.length) return null;
   const match = PLANNER_COMMAND.exec(lines[0].trim());
@@ -306,6 +325,7 @@ export function plannerFocus(comment: CommentRecord): string | null {
 
 /** project_coordinator.planner_receipt: the answered-request marker id, if any. */
 export function plannerReceipt(comment: CommentRecord): string | null {
+  if (comment.botAuthor === false) return null;
   const lines = pySplitlines(comment.body.trim());
   if (
     !lines.length ||
@@ -342,6 +362,7 @@ export function isCoordinationFeedback(comment: CommentRecord): boolean {
   const lines = pySplitlines(comment.body.trim());
   const routed =
     lines.length > 0 && lines[0].trim().toLowerCase().startsWith(COORDINATOR_ROLE_PREFIX);
+  if (comment.botAuthor !== undefined) return routed && !comment.botAuthor && !!comment.authorId;
   return (
     routed &&
     !isOwnComment(comment) &&

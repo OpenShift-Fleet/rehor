@@ -55,8 +55,13 @@ const approval = {
   id: "10",
   body: adf("paragraph", "COORDINATOR: approved café"),
   created: "2026-11-20",
+  author: { accountId: "human-user" },
 };
-const ownComment = { id: "11", body: adf("heading", "Coordinator update") };
+const ownComment = {
+  id: "11",
+  body: adf("heading", "Coordinator update"),
+  author: { accountId: "authenticated-bot" },
+};
 const pr = (number, title, names = []) => ({
   number,
   title,
@@ -86,6 +91,7 @@ async function run(options = {}) {
   };
   const ctx = createPreflightRunContext({
     instanceId,
+    instanceEnv: options.instanceEnv,
     repos: options.repos ?? repos,
     memory: {
       baseUrl: "https://memory.example",
@@ -132,6 +138,9 @@ async function run(options = {}) {
           return jiraResponse({ issues: children.slice(1), isLast: true });
         }
         assert.equal(init.method, "GET");
+        if (pathname.endsWith("/rest/api/2/myself")) {
+          return jiraResponse({ accountId: "authenticated-bot" });
+        }
         if (pathname.endsWith(`/issue/${control.key}/comment`)) {
           const startAt = Number(searchParams.get("startAt"));
           return jiraResponse(
@@ -176,6 +185,7 @@ const plannerCommand = (id, body = "PLANNER: /coord plan focus on rollout") => (
   id,
   body,
   created: "2026-11-23",
+  author: { accountId: "human-user" },
 });
 const plannerReceiptComment = (id, requested, block = "plan text") => ({
   id,
@@ -183,6 +193,7 @@ const plannerReceiptComment = (id, requested, block = "plan text") => ({
     `PLANNER: Planner update - Technical plan for RHCLOUD-1\n\n${block}\n\n` +
     `Planner request comment: ${requested}`,
   created: "2026-11-24",
+  author: { accountId: "authenticated-bot" },
 });
 const coordinationBlock = (hash, tickets, omitHash = false) =>
   "```planner-coordination\n" +
@@ -245,6 +256,8 @@ async function plannerRun(options = {}) {
           return jiraResponse({ issues: [], isLast: true });
         }
         assert.equal(init.method, "GET");
+        if (pathname.endsWith("/rest/api/2/myself"))
+          return jiraResponse({ accountId: "authenticated-bot" });
         if (pathname.endsWith("/issue/RHCLOUD-2")) return jiraResponse(first);
         if (pathname.endsWith("/issue/RHCLOUD-2/comment")) {
           // A label-lagged control is skipped before its comments are read,
@@ -290,7 +303,9 @@ test("selects direct same-Team scope, waits on external blockers, and observes P
   );
   assert.deepEqual(first.ready, [{ key: "RHCLOUD-4", repo_candidates: ["demo"] }]);
   assert.deepEqual(first.waiting, ["RHCLOUD-5"]);
-  assert.deepEqual(first.new_comments, [{ ...approval, body: "COORDINATOR: approved café" }]);
+  assert.deepEqual(first.new_comments, [
+    { id: approval.id, body: "COORDINATOR: approved café", created: approval.created },
+  ]);
   // The normalized plan snapshot records the same directional links used by
   // the execution gate, so dependency changes also trigger plan review.
   assert.deepEqual(first.plan_snapshot["RHCLOUD-5"].blockers, ["RHCLOUD-9"]);
@@ -420,7 +435,10 @@ test("plan changes and pending approvals are reported against stored plan metada
   const pending = project(
     await run({
       children: [ticket(4)],
-      comments: [approval, { id: "16", body: "COORDINATOR: approve" }],
+      comments: [
+        approval,
+        { id: "16", body: "COORDINATOR: approve", author: { accountId: "human-user" } },
+      ],
       tasks: [saved],
     }),
   );
@@ -459,34 +477,51 @@ test("no-sprint unassigned placeholders can hand off while owned/status tickets 
   assert.equal(result.plan_snapshot["RHCLOUD-5"].assignee, "real-id");
 });
 
-test("routed coordinator comments normalize case and dynamic headings without hiding feedback", async () => {
+test("routed coordinator feedback trusts Jira authorship instead of copied bot markers", async () => {
   const comments = [
     approval,
-    { id: "12", body: adf("heading", "COORDINATOR: coordinator UPDATE - Next steps") },
-    { id: "13", body: "## Coordinator update - Plan\nbody" },
-    { id: "14", body: "COORDINATOR: proceed\nReport\nCoordinator action: continue" },
-    { id: "15", body: "COORDINATOR: Coordinator update from user" },
-    { id: "16", body: adf("heading", "COORDINATOR: h1. Coordinator update - approved") },
+    {
+      id: "12",
+      body: adf("heading", "COORDINATOR: coordinator UPDATE - Next steps"),
+      author: { accountId: "authenticated-bot" },
+    },
+    {
+      id: "13",
+      body: "## Coordinator update - Plan\nbody",
+      author: { accountId: "authenticated-bot" },
+    },
+    {
+      id: "14",
+      body: "COORDINATOR: proceed\nReport\nCoordinator action: continue",
+      author: { accountId: "human-user" },
+    },
+    {
+      id: "15",
+      body: "COORDINATOR: Coordinator update from user",
+      author: { accountId: "human-user" },
+    },
+    {
+      id: "16",
+      body: adf("heading", "COORDINATOR: h1. Coordinator update - approved"),
+      author: { accountId: "authenticated-bot" },
+    },
   ];
   const result = project(await run({ comments }));
-  // Only first-line COORDINATOR-routed comments count as feedback, and the
-  // persona prefix is stripped before the own-report heading match, so bot
-  // reports starting "COORDINATOR: Coordinator update" stay ignored.
+  // Real bot comments are ignored even when they start with COORDINATOR:;
+  // human comments remain feedback even if their body copies a bot marker.
   assert.deepEqual(
     result.new_comments.map(({ id }) => id),
-    ["10", "15", "16"],
+    ["10", "14", "15"],
   );
-  const noOwn = project(await run({ comments: [approval, comments[4], comments[5]] }));
-  assert.equal(result.snapshot_hash, noOwn.snapshot_hash);
-  // Unrouted user chatter never reaches the fingerprint or new_comments.
-  const unrouted = project(
-    await run({ comments: [approval, comments[1], comments[2], comments[3]] }),
+  const botOnly = project(
+    await run({ comments: [approval, comments[1], comments[2], comments[5]] }),
   );
   const routedOnly = project(await run({ comments: [approval] }));
-  assert.equal(unrouted.snapshot_hash, routedOnly.snapshot_hash);
+  assert.equal(botOnly.snapshot_hash, routedOnly.snapshot_hash);
+  const humanFeedback = project(await run({ comments: [approval, comments[3], comments[4]] }));
   assert.deepEqual(
-    unrouted.new_comments.map(({ id }) => id),
-    ["10"],
+    humanFeedback.new_comments.map(({ id }) => id),
+    ["10", "14", "15"],
   );
 });
 
@@ -520,7 +555,16 @@ test("planner requests preempt coordination before any task or repository read",
   assert.deepEqual(answered.new_comments, []);
   assert.equal(answered.planner_plan.comment_id, "13");
   const notFirstLine = project(
-    await run({ comments: [{ id: "12", body: "context\nPLANNER: /coord plan", created: "" }] }),
+    await run({
+      comments: [
+        {
+          id: "12",
+          body: "context\nPLANNER: /coord plan",
+          created: "",
+          author: { accountId: "human-user" },
+        },
+      ],
+    }),
   );
   assert.equal(notFirstLine.control_key, "RHCLOUD-2");
 
@@ -529,6 +573,31 @@ test("planner requests preempt coordination before any task or repository read",
   const lagged = structuredClone(control);
   lagged.fields.labels = ["repo:demo"];
   assert.equal((await run({ control: lagged, comments: [plannerCommand("12")] })).status, "skip");
+});
+
+test("planner receipt identity is always verified with Jira /myself", async () => {
+  const request = {
+    id: "50",
+    body: "PLANNER: /coord plan",
+    author: { accountId: "requester" },
+  };
+  const receipt = {
+    id: "51",
+    body: "PLANNER: Planner update - Context required\n\nPlanner request comment: 50",
+    author: { accountId: "another-user" },
+  };
+  const result = await run({ comments: [request, receipt] });
+  assert.equal(result.status, "start", result.content);
+  assert.deepEqual(JSON.parse(result.content).planner, {
+    control_key: control.key,
+    parent_key: parentKey,
+    comment_id: "50",
+  });
+  const acknowledged = await run({
+    comments: [request, { ...receipt, author: { accountId: "authenticated-bot" } }],
+  });
+  assert.equal(JSON.parse(acknowledged.content).planner, undefined);
+  assert.doesNotMatch(acknowledged.content, /authenticated-bot|another-user/);
 });
 
 test("planner plan reports the newest receipt and whether it covers current tickets", async () => {
@@ -1197,6 +1266,7 @@ test("unrelated decimals do not affect snapshot validation", async () => {
     id: "20",
     body: { ...adf("paragraph", "COORDINATOR: approve"), version: "DECIMAL" },
     created: "DECIMAL",
+    author: { accountId: "human-user" },
   };
   const result = project(
     await run({
