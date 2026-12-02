@@ -115,7 +115,8 @@ RUN bash /tmp/install-buildah.sh && rm -f /tmp/install-buildah.sh
 
 # tini — proper init process that reaps zombie children
 RUN ARCH=$(uname -m | sed 's/x86_64/amd64/' | sed 's/aarch64/arm64/') \
-    && curl -fsSL -o /usr/local/bin/tini "https://github.com/krallin/tini/releases/download/v0.19.0/tini-${ARCH}" \
+    && curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
+        -o /usr/local/bin/tini "https://github.com/krallin/tini/releases/download/v0.19.0/tini-${ARCH}" \
     && chmod +x /usr/local/bin/tini
 
 # grype (container image vulnerability scanner)
