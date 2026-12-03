@@ -87,6 +87,37 @@ test("each agent waits five minutes between checks, including skip and error", a
   assert.deepEqual(calls, [urls[0], urls[1], urls[0], urls[1]]);
 });
 
+test("same-named profiles in different repositories keep separate preflight state across cycles", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-11-02T09:00:00Z") });
+  let requests = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    requests++;
+    return new Response(JSON.stringify({ issues: [{ key: "TEST-1", fields: { summary: "Backlog" } }], isLast: true }), {
+      headers: { "Content-Type": "application/json" },
+    });
+  });
+  let now = 0;
+  const opts = options({
+    now: () => now,
+    serviceGatewayUrl: new URL("https://proxy.example"),
+    logger: createLifecycleLogger({ write: () => {} }),
+    dependencies: {
+      syncRepositories: async (_root, [repo]) => [{ name: repo.name, path: repo.name, revision: "abc" }],
+      discoverProfiles: async (root) => [{
+        ...profile("same", root),
+        preflightEnv: {},
+        preflights: [{ id: "obsint-backlog-scan", with: { label: "team", grooming_day: 0 } }],
+      }],
+    },
+  });
+  const statuses = async () => (await runDispatcherCycle(opts)).repositories.map((r) => r.profiles[0].status);
+  assert.deepEqual(await statuses(), ["started", "started"]);
+  await opts.dispatcher.drain();
+  now += 300_000;
+  assert.deepEqual(await statuses(), ["skip", "skip"]);
+  assert.equal(requests, 2);
+});
+
 test("per-agent preflight environment overrides shared instance identity", async () => {
   const seen = [];
   const opts = options({

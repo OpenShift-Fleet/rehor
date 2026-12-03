@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { definePreflight } from "../../core/registry.js";
 import type { PreflightExecutionResult } from "../../core/results.js";
+import { createAgentStateCache } from "../../shared/agent-state-cache.js";
 import type { GitHubClient } from "../../shared/github.js";
 import { createGitHubClient } from "../../shared/github.js";
 import type { PreflightRunContext } from "../../shared/run-context.js";
@@ -498,6 +499,8 @@ function missingReportPrompt(
   return lines.join("\n");
 }
 
+const agentState = createAgentStateCache();
+
 export const obsintWeeklyStatusUpdate = definePreflight({
   id: "obsint-weekly-status-update",
   input: OBSINT_WEEKLY_STATUS_INPUT,
@@ -512,22 +515,16 @@ export const obsintWeeklyStatusUpdate = definePreflight({
           "obsint-weekly-status-update: auth proxy route is not wired for this run (missing proxy base URL)",
       };
     }
-    if (ctx.persistentState === undefined) {
-      return {
-        status: "error",
-        content:
-          "obsint-weekly-status-update requires a wired persistent state store (posted/closed markers would never persist and the watcher would re-announce every cycle)",
-      };
-    }
-    return runObsintWeeklyStatusUpdate(
-      {
-        github: createGitHubClient(
-          typeof ctx.proxy === "string" ? { baseUrl: ctx.proxy } : ctx.proxy,
-        ),
-        persistentState: ctx.persistentState,
-        slack: ctx.slack,
-      },
-      params,
+    const proxy = ctx.proxy;
+    return agentState(ctx, (persistentState) =>
+      runObsintWeeklyStatusUpdate(
+        {
+          github: createGitHubClient(typeof proxy === "string" ? { baseUrl: proxy } : proxy),
+          persistentState,
+          slack: ctx.slack,
+        },
+        params,
+      ),
     ).catch(executionErrorResult);
   },
 });

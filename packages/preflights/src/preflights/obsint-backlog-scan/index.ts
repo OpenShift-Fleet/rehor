@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { definePreflight } from "../../core/registry.js";
 import type { PreflightExecutionResult } from "../../core/results.js";
+import { createAgentStateCache } from "../../shared/agent-state-cache.js";
 import type { JiraClient, JiraIssue } from "../../shared/jira.js";
 import type { PreflightRunContext } from "../../shared/run-context.js";
 import type { PersistentStateStore } from "../../shared/state.js";
@@ -211,6 +212,8 @@ function formatTicket(issue: JiraIssue, botLabel: string): string {
   return lines.join("\n");
 }
 
+const agentState = createAgentStateCache();
+
 export const obsintBacklogScan = definePreflight({
   id: "obsint-backlog-scan",
   input: OBSINT_BACKLOG_SCAN_INPUT,
@@ -221,16 +224,9 @@ export const obsintBacklogScan = definePreflight({
     if (ctx.jira === undefined) {
       return { status: "error", content: JIRA_CLIENT_NOT_WIRED };
     }
-    if (ctx.persistentState === undefined) {
-      return {
-        status: "error",
-        content:
-          "obsint-backlog-scan requires a wired persistent state store (an unpersisted groomed-week marker would re-groom every cycle)",
-      };
-    }
-    return runObsintBacklogScan(
-      { jira: ctx.jira, persistentState: ctx.persistentState },
-      params,
+    const jira = ctx.jira;
+    return agentState(ctx, (persistentState) =>
+      runObsintBacklogScan({ jira, persistentState }, params),
     ).catch(executionErrorResult);
   },
 });
