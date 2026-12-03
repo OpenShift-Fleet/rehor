@@ -522,17 +522,22 @@ test("unchanged blocked PR skips while new CI, revision, feedback and merge stil
   assert.match((await run(rebased)).content, /### CONFLICTS/);
   assert.equal((await run(rebased)).status, "skip");
   assert.match(
-    (await run(rebased, [{ a: "reviewer", t: "2026-12-02T10:10:00Z", b: "New guidance" }]))
-      .content,
+    (await run(rebased, [{ a: "reviewer", t: "2026-12-02T10:10:00Z", b: "New guidance" }])).content,
     /### FEEDBACK/,
   );
   assert.match(
-    (await run({
-      ...rebased,
-      reviews: [
-        { author: { login: "reviewer" }, state: "CHANGES_REQUESTED", submittedAt: "2026-12-02T10:11:00Z" },
-      ],
-    })).content,
+    (
+      await run({
+        ...rebased,
+        reviews: [
+          {
+            author: { login: "reviewer" },
+            state: "CHANGES_REQUESTED",
+            submittedAt: "2026-12-02T10:11:00Z",
+          },
+        ],
+      })
+    ).content,
     /### FEEDBACK/,
   );
   assert.match((await run({ ...rebased, state: "MERGED" })).content, /### MERGED/);

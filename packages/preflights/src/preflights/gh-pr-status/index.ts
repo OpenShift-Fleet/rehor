@@ -287,7 +287,11 @@ export async function enrichGh(
     const conflict =
       state === "OPEN" && (data.mergeable === "UNKNOWN" || data.mergeable == null)
         ? undefined
-        : blockedRetry?.check(task, `${item}:conflict`, issues.includes("conflict") ? revision : null);
+        : blockedRetry?.check(
+            task,
+            `${item}:conflict`,
+            issues.includes("conflict") ? revision : null,
+          );
     const ci = blockedRetry?.check(
       task,
       `${item}:ci`,
@@ -306,7 +310,10 @@ export async function enrichGh(
       ...issues.filter(
         (issue) =>
           !(conflict === "waiting" && issue === "conflict") &&
-          !(ci === "waiting" && (issue.startsWith("ci_fail:") || issue.startsWith("konflux_urls:"))),
+          !(
+            ci === "waiting" &&
+            (issue.startsWith("ci_fail:") || issue.startsWith("konflux_urls:"))
+          ),
       ),
     );
   }
@@ -526,7 +533,8 @@ export async function runGhPrStatus(
   const enrichedTasks: EnrichedGhTask[] = [];
   const enrichTask =
     options.enrichTask ??
-    ((task, github, repos, trackers) => enrichGh(task, github, repos, trackers, options.blockedRetry));
+    ((task, github, repos, trackers) =>
+      enrichGh(task, github, repos, trackers, options.blockedRetry));
   for (const task of active) {
     const enriched = await enrichTask(task, deps.github, repos, trackers);
     if (enriched !== null) {
