@@ -32,6 +32,7 @@ import {
  * patterns), and cleans up recovered jobs:
  *
  * - both instances unreachable / no jobs -> skip
+ * - incomplete snapshots -> analyze observed jobs but defer recovery cleanup
  * - all eligible jobs healthy -> skip (tracked tasks archived, memories deleted)
  * - failing jobs, all tracked with unchanged error signatures -> skip plus a
  *   compact Slack report sent directly from the preflight (zero tokens)
@@ -113,35 +114,53 @@ export async function runObsintJenkinsStatus(
   if (data === null) {
     return {
       status: "skip",
-      content: "Pre-flight: both Jenkins instances unreachable. Skipping cycle.",
+      content: "Pre-flight: Jenkins instances unavailable or invalid. Skipping cycle.",
     };
   }
-  // Snapshot the transport errors the all-jobs fetch accumulated; later
-  // build-detail fetches append to the live array, like the Python's
-  // already-serialized report did not.
-  const errors = [...jenkins.errors];
+  // Only the initial snapshot controls cleanup. Later detail-fetch errors
+  // and failures from prior runs must not change this decision.
+  const incomplete = (data.errors?.length ?? 0) > 0;
+  const affected = (["qe", "idp"] as const).filter((instance) =>
+    data.errors?.some((error) =>
+      [
+        `${instance} request_failed`,
+        `${instance} json_error`,
+        `${instance} invalid_jobs`,
+        `${instance} empty_jobs`,
+      ].includes(error),
+    ),
+  );
+  const degraded = incomplete
+    ? `WARN: Jenkins snapshot incomplete${affected.length > 0 ? ` (${affected.join(", ")})` : ""}; recovery cleanup deferred. Do not archive tasks or delete memories as recovered based on this snapshot.\n`
+    : "";
+  // Do not copy arbitrary client errors into model-visible content.
+  const errors = incomplete ? ["Jenkins snapshot incomplete"] : [];
 
   const classified = classifyJobs(data.jobs);
   if (classified === null) {
     return {
       status: "skip",
-      content: "Pre-flight: no jobs returned from Jenkins. Skipping cycle.",
+      content: `${degraded}Pre-flight: no jobs returned from Jenkins. Skipping cycle.`,
     };
   }
 
   const warnings: string[] = [];
+  // Disabled, building, unbuilt, or otherwise inconclusive jobs have not
+  // been observed to recover, even in an otherwise complete snapshot.
+  const unconfirmedNames = new Set(classified.skipped.map((entry) => entry.name));
 
   if (!classified.hasFailures) {
-    const tracked = await fetchTrackedScheduledTasks(memory);
-    if (tracked.size > 0) {
-      // All jobs healthy — every tracked task is stale.
-      await cleanupRecoveredJobs(memory, tracked, new Set(), warnings);
+    if (!incomplete) {
+      const tracked = await fetchTrackedScheduledTasks(memory);
+      if (tracked.size > 0) {
+        await cleanupRecoveredJobs(memory, tracked, unconfirmedNames, warnings);
+      }
     }
     const totalOk = classified.recovering.length + classified.healthy.length;
     return {
       status: "skip",
       content: appendWarnings(
-        `Pre-flight: all ${totalOk} eligible Jenkins jobs are healthy. Skipping cycle.`,
+        `${degraded}Pre-flight: ${totalOk} observed eligible Jenkins jobs are healthy. Skipping cycle.`,
         warnings,
       ),
     };
@@ -149,7 +168,10 @@ export async function runObsintJenkinsStatus(
 
   const tracked = await fetchTrackedScheduledTasks(memory);
   const failingNames = new Set(classified.headFailing.map((job) => job.name));
-  const recovered = await cleanupRecoveredJobs(memory, tracked, failingNames, warnings);
+  const protectedNames = new Set([...failingNames, ...unconfirmedNames]);
+  const recovered = incomplete
+    ? []
+    : await cleanupRecoveredJobs(memory, tracked, protectedNames, warnings);
 
   const trackedJobs = new Set([...tracked.keys()].filter((repo) => !recovered.includes(repo)));
   const newFailures = new Set([...failingNames].filter((name) => !trackedJobs.has(name)));
@@ -177,12 +199,12 @@ export async function runObsintJenkinsStatus(
     }
 
     if (changedJobs.length === 0) {
-      const sent = await sendCompactSlack(deps, slack, classified, false);
+      const sent = await sendCompactSlack(deps, slack, classified, incomplete);
       const statusMsg = sent ? "compact Slack sent" : "Slack skipped (no webhook)";
       return {
         status: "skip",
         content: appendWarnings(
-          `Pre-flight: ${classified.headFailing.length} failing (all tracked, same errors), ` +
+          `${degraded}Pre-flight: ${classified.headFailing.length} failing (all tracked, same errors), ` +
             `${classified.recovering.length} recovering, ${classified.healthy.length} healthy. ${statusMsg}.`,
           warnings,
         ),
@@ -195,7 +217,7 @@ export async function runObsintJenkinsStatus(
       .map((job) => job.name);
 
     const header =
-      `Pre-flight: ${jobsToAnalyze.length} failing with CHANGED errors, ${stillTracked.length} ` +
+      `${degraded}Pre-flight: ${jobsToAnalyze.length} failing with CHANGED errors, ${stillTracked.length} ` +
       `tracked (same error), ${classified.recovering.length} recovering, ${classified.healthy.length} healthy.\n` +
       "Error signature changed for these jobs — re-analyze and update memory.\n" +
       "Patterns pre-classified. Only fetch individual build details when analyzing a failure.\n\n";
@@ -223,7 +245,7 @@ export async function runObsintJenkinsStatus(
     .map((job) => job.name);
 
   const header =
-    `Pre-flight: ${newFailing.length} NEW failing, ${trackedFailing.length} already tracked, ` +
+    `${degraded}Pre-flight: ${newFailing.length} NEW failing, ${trackedFailing.length} already tracked, ` +
     `${classified.recovering.length} recovering, ${classified.healthy.length} healthy.\n` +
     "Patterns pre-classified. Only fetch individual build details when analyzing a failure.\n\n";
 
@@ -347,21 +369,15 @@ async function sendCompactSlack(
   deps: ObsintJenkinsStatusDeps,
   slack: SlackClient | undefined,
   classified: ClassifiedJobs,
-  changedJobs: boolean,
+  incomplete: boolean,
 ): Promise<boolean> {
-  const lines: string[] = [
-    changedJobs
-      ? "🚨 *CCX Jenkins Watchduty Report*"
-      : "🚨 *CCX Jenkins Watchduty Report (no change)*",
-    "",
-  ];
+  const lines: string[] = ["🚨 *CCX Jenkins Watchduty Report (no change)*", ""];
+  if (incomplete) {
+    lines.push("⚠️ Jenkins snapshot incomplete; recovery cleanup deferred.", "");
+  }
 
   if (classified.headFailing.length > 0) {
-    if (changedJobs) {
-      lines.push(`🔴 *Failing (${classified.headFailing.length}):*`);
-    } else {
-      lines.push(`🔴 *Failing (${classified.headFailing.length}) — no change since last report:*`);
-    }
+    lines.push(`🔴 *Failing (${classified.headFailing.length}) — no change since last report:*`);
     for (const job of classified.headFailing) {
       const buildNumber = job.lastFailedBuild?.number;
       const url = jenkinsBuildUrl(deps.jenkins.instances, job);

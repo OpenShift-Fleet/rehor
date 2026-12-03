@@ -6,7 +6,7 @@
  * Python layer fetched with plain urllib and `CERT_NONE` for the self-signed
  * corporate CA), so the default transport is `node:https` with certificate
  * verification disabled. Transport failures never throw: they accumulate in
- * `errors` (URL + reason) and the affected fetch resolves `null`, exactly
+ * `errors` (instance label + reason) and the affected fetch resolves `null`,
  * like the Python layer — the preflight decides what an unreachable
  * instance means (skip, partial data, or error).
  */
@@ -25,7 +25,7 @@ export interface JenkinsInstances {
 
 /**
  * Injectable transport for fixture-based tests: returns the response body,
- * or `null` on any failure (the client records the URL itself).
+ * or `null` on any failure (the client records a non-secret diagnostic).
  */
 export type JenkinsRequest = (url: string, timeoutMs: number) => Promise<string | null>;
 
@@ -91,8 +91,8 @@ export interface JenkinsClient {
   readonly instances: JenkinsInstances;
   /**
    * Every job on every configured instance with its last `nBuilds` builds.
-   * `null` when no instance answered — the Python "both instances
-   * unreachable" case.
+   * `null` when neither instance returned a usable response. The report's
+   * errors describe only this fetch, not later detail requests.
    */
   getAllJobs(nBuilds?: number): Promise<JenkinsJobsReport | null>;
   /** One job's build history, or `null` when the fetch failed. */
@@ -101,7 +101,7 @@ export interface JenkinsClient {
   getBuildDetail(job: string, buildNum: number): Promise<JenkinsBuildDetail>;
   /** Which instance serves a job name (`idp` for the configured set). */
   instanceForJob(job: string): "qe" | "idp";
-  /** Accumulated transport failures: `url request_failed` / `url json_error`. */
+  /** Accumulated failures, identified by instance label rather than URL. */
   readonly errors: readonly string[];
 }
 
@@ -158,11 +158,28 @@ function insecureGet(url: string, timeoutMs: number): Promise<string | null> {
 /** Untyped wire records: Jenkins answers are normalized defensively. */
 type Wire = Record<string, unknown>;
 
-function wireJobs(value: Wire | null): Wire[] {
-  if (value === null) return [];
-  return Array.isArray(value.jobs)
-    ? value.jobs.filter((job): job is Wire => typeof job === "object" && job !== null)
-    : [];
+function isWire(value: unknown): value is Wire {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isValidJob(value: unknown): value is Wire {
+  if (
+    !isWire(value) ||
+    typeof value.name !== "string" ||
+    value.name.trim() === "" ||
+    (value.color !== undefined && typeof value.color !== "string") ||
+    !Array.isArray(value.builds)
+  ) {
+    return false;
+  }
+  return value.builds.every(
+    (build: unknown) =>
+      isWire(build) &&
+      typeof build.number === "number" &&
+      Number.isInteger(build.number) &&
+      build.number >= 0 &&
+      (build.result === null || (typeof build.result === "string" && build.result !== "")),
+  );
 }
 
 function wireBuilds(job: Wire): Wire[] {
@@ -221,21 +238,25 @@ export function createJenkinsClient(config: JenkinsClientConfig): JenkinsClient 
     return idpJobs.has(job) ? "idp" : "qe";
   }
 
-  async function fetchJson<T extends Wire>(url: string, timeout: number): Promise<T | null> {
-    const body = await request(url, timeout);
+  async function fetchJson<T extends Wire>(
+    instance: "qe" | "idp",
+    url: string,
+    timeout: number,
+  ): Promise<T | null> {
+    const body = await request(url, timeout).catch(() => null);
     if (body === null) {
-      errors.push(`${url} request_failed`);
+      errors.push(`${instance} request_failed`);
       return null;
     }
     try {
       const parsed: unknown = JSON.parse(body);
-      if (typeof parsed !== "object" || parsed === null) {
-        errors.push(`${url} json_error`);
+      if (!isWire(parsed)) {
+        errors.push(`${instance} json_error`);
         return null;
       }
       return parsed as T;
     } catch {
-      errors.push(`${url} json_error`);
+      errors.push(`${instance} json_error`);
       return null;
     }
   }
@@ -256,20 +277,38 @@ export function createJenkinsClient(config: JenkinsClientConfig): JenkinsClient 
     instanceForJob: instanceOf,
     async getAllJobs(nBuilds = 7) {
       const allJobs: JenkinsJob[] = [];
+      const errorStart = errors.length;
+      let answered = false;
       for (const instance of ["qe", "idp"] as const) {
         const data = await fetchJson<Wire>(
+          instance,
           `${base(instance)}/api/json?tree=${encodeURIComponent(buildsTree(nBuilds))}`,
           timeoutMs,
         );
-        for (const job of wireJobs(data)) {
-          allJobs.push(normalizeJob(job, instance));
+        if (data === null) continue;
+        if (!Array.isArray(data.jobs)) {
+          errors.push(`${instance} invalid_jobs`);
+          continue;
+        }
+        answered = true;
+        // An empty list does not prove tracked jobs recovered.
+        if (data.jobs.length === 0) {
+          errors.push(`${instance} empty_jobs`);
+        }
+        for (const job of data.jobs) {
+          if (isValidJob(job)) {
+            allJobs.push(normalizeJob(job, instance));
+          } else {
+            errors.push(`${instance} invalid_jobs`);
+          }
         }
       }
-      return allJobs.length > 0 ? { jobs: allJobs } : null;
+      return answered ? { jobs: allJobs, errors: errors.slice(errorStart) } : null;
     },
     async getJobBuilds(job, nBuilds = 7) {
       const instance = instanceOf(job);
       const data = await fetchJson<Wire>(
+        instance,
         `${jobUrl(instance, job)}/api/json?tree=${encodeURIComponent(jobTree(nBuilds))}`,
         timeoutMs,
       );
@@ -281,7 +320,11 @@ export function createJenkinsClient(config: JenkinsClientConfig): JenkinsClient 
       const url = jobUrl(instance, job);
       const stages: JenkinsStage[] = [];
 
-      const stagesData = await fetchJson<Wire>(`${url}/${buildNum}/wfapi/describe`, timeoutMs);
+      const stagesData = await fetchJson<Wire>(
+        instance,
+        `${url}/${buildNum}/wfapi/describe`,
+        timeoutMs,
+      );
       if (stagesData !== null && Array.isArray(stagesData.stages)) {
         for (const stage of stagesData.stages) {
           if (typeof stage !== "object" || stage === null) continue;
@@ -299,9 +342,9 @@ export function createJenkinsClient(config: JenkinsClientConfig): JenkinsClient 
 
       let failureSummary: JenkinsFailureSummary | undefined;
       let logTail: string | undefined;
-      const log = await request(`${url}/${buildNum}/consoleText`, textTimeoutMs);
+      const log = await request(`${url}/${buildNum}/consoleText`, textTimeoutMs).catch(() => null);
       if (log === null) {
-        errors.push(`${url}/${buildNum}/consoleText request_failed`);
+        errors.push(`${instance} request_failed`);
       } else if (log !== "") {
         const failedTests: string[] = [];
         let counts: string | null = null;

@@ -63,8 +63,16 @@ export function classifyJobs(jobs: readonly JenkinsJob[]): ClassifiedJobs | null
       continue;
     }
     const builds = job.builds;
-    if (builds.length > 0 && builds[0].result === null) {
+    if (builds.length === 0) {
+      skipped.push({ name, reason: "no builds" });
+      continue;
+    }
+    if (builds[0].result === null) {
       skipped.push({ name, reason: "building" });
+      continue;
+    }
+    if (builds[0].result !== "SUCCESS" && builds[0].result !== "FAILURE") {
+      skipped.push({ name, reason: "inconclusive result" });
       continue;
     }
     const recentResults = builds.slice(0, 7).map((build) => build.result);
