@@ -1,5 +1,5 @@
-import { createHash } from "node:crypto";
 import type { JenkinsInstances, SlackWebhookConfig } from "@rehor/preflights";
+import { agentId } from "./agent-identity.js";
 import { discoverAgentProfiles, ProfileYamlError } from "./agent-profiles.js";
 import type { AgentProfile } from "./agent-profiles.js";
 import { parseConfigRepositories, syncConfigRepositories } from "./config-repositories.js";
@@ -91,11 +91,6 @@ const intervalMs = 5 * 60_000;
 
 /** Best-effort per-profile preflight error log; isolated from logger failures. */
 const defaultLogger = isolateLifecycleLogger(createLifecycleLogger());
-
-/** Stable, opaque ID; length-safe encoding avoids repository/profile collisions. */
-function agentId(repositoryUrl: string, profileName: string): string {
-  return createHash("sha256").update(JSON.stringify([repositoryUrl, profileName])).digest("hex");
-}
 
 /** Sanitized instance identity shared by preflight records: fixed
  * identifiers only, with the opaque agentId for correlation. */

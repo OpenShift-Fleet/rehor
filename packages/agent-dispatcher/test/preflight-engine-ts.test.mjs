@@ -6,11 +6,53 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { createPreflightRegistry, definePreflight } from "@rehor/preflights";
+import { createAgentStateCache } from "../../preflights/dist/shared/agent-state-cache.js";
 import { loadInstanceRepos, runTsPreflight } from "../dist/preflight-engine-ts.js";
 
 // The engine consumes only the preflights/workflow fields of a profile.
 const profile = (extra = {}) => ({ name: "agent", workflow: "custom", ...extra });
 const wiring = (extra = {}) => ({ instanceId: "fixture-instance", memory: { baseUrl: "https://memory.example/mcp", token: "fixture-token" }, ...extra });
+
+test("real stateful preflight shares state across engine runs, isolated by repository", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-11-02T09:00:00Z") });
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    calls++;
+    return new Response(JSON.stringify({ issues: [{ key: "TEST-1", fields: { summary: "Backlog" } }], isLast: true }), {
+      headers: { "Content-Type": "application/json" },
+    });
+  });
+  const input = {
+    profile: profile({ preflights: [{ id: "obsint-backlog-scan", with: { label: "team", grooming_day: 0 } }] }),
+    wiring: wiring({ instanceId: "engine-state-fixture", proxyBaseUrl: "https://proxy.example" }),
+  };
+  const run = (repositoryUrl) => runTsPreflight({ ...input, repositoryUrl });
+  assert.equal((await run("https://example.test/a.git")).action, "start");
+  assert.equal((await run("https://example.test/a.git")).action, "skip");
+  assert.equal((await run("https://example.test/b.git")).action, "start");
+  assert.equal(calls, 2);
+  const runWithoutRepo = (name) => runTsPreflight({ ...input, profile: { ...input.profile, name } });
+  assert.equal((await runWithoutRepo("first-profile")).action, "start");
+  assert.equal((await runWithoutRepo("second-profile")).action, "start");
+  assert.equal((await runWithoutRepo("first-profile")).action, "skip");
+  assert.equal(calls, 4);
+});
+
+test("configured state directory preserves instance-scoped file behavior", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-11-02T09:00:00Z") });
+  const dir = await mkdtemp(join(tmpdir(), "preflight-file-state-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.mock.method(globalThis, "fetch", async () => new Response(
+    JSON.stringify({ issues: [{ key: "TEST-1", fields: { summary: "Backlog" } }], isLast: true }),
+    { headers: { "Content-Type": "application/json" } },
+  ));
+  const input = {
+    profile: profile({ preflights: [{ id: "obsint-backlog-scan", with: { label: "team", grooming_day: 0 } }] }),
+    wiring: wiring({ instanceId: "file-state-fixture", proxyBaseUrl: "https://proxy.example", stateDir: dir }),
+  };
+  assert.equal((await runTsPreflight({ ...input, repositoryUrl: "https://example.test/a.git" })).action, "start");
+  assert.equal((await runTsPreflight({ ...input, repositoryUrl: "https://example.test/b.git" })).action, "skip");
+});
 
 /** Build a registry of fake preflights; `spec` maps id → outcome (or a
  * function of the run context). Records every call for ordering asserts. */
@@ -28,6 +70,45 @@ function fakeRegistry(spec) {
   );
   return { registry: createPreflightRegistry(preflights), calls };
 }
+
+test("overlapping timed-out runs cannot execute a rejected callback later", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const cache = createAgentStateCache();
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const finished = Promise.withResolvers();
+  let callbacks = 0;
+  let sideEffects = 0;
+  const { registry } = fakeRegistry({
+    guarded: (ctx) => cache(ctx, async () => {
+      callbacks++;
+      entered.resolve();
+      await release.promise;
+      sideEffects++;
+      finished.resolve();
+      return { status: "skip", content: "finished" };
+    }).catch((error) => ({ status: "error", content: error.message })),
+  });
+  const options = {
+    profile: profile({ preflights: ["guarded"] }),
+    wiring: wiring({ instanceId: "timeout-fixture" }),
+    registry,
+    entryTimeoutMs: 10,
+  };
+  const first = runTsPreflight(options);
+  await entered.promise;
+  const concurrent = await runTsPreflight(options);
+  assert.equal(concurrent.action, "error");
+  assert.match(concurrent.transcript, /busy; retry later/);
+  t.mock.timers.tick(10);
+  assert.match((await first).transcript, /timed out/);
+  assert.match((await runTsPreflight(options)).transcript, /busy; retry later/);
+  release.resolve();
+  await finished.promise;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(callbacks, 1);
+  assert.equal(sideEffects, 1);
+});
 
 test("invalid configuration fails closed with stable messages before any execution", async () => {
   const { registry, calls } = fakeRegistry({ "needs-params": { status: "skip", content: "" } });

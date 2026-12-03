@@ -72,6 +72,8 @@ export type ProxyWiring = string | ProxyRouteConfig;
 export interface PreflightRunContext extends RunContextContract {
   /** Unique id of this preflight run; used for logging, not semantics. */
   readonly runId: string;
+  /** Opaque dispatcher repository/profile identity for process-local caches. */
+  readonly agentId?: string;
   /** Memory-server client with task/capacity fetches cached per run. */
   readonly memory: MemoryServerClient;
   /** Jira REST client when wired; jira preflights error without one. */
@@ -107,10 +109,9 @@ export interface PreflightRunContext extends RunContextContract {
    */
   readonly jenkins?: JenkinsClient;
   /**
-   * Persistent cross-run state (throttle timestamps, weekly markers) when
-   * wired; one store per agent instance. Preflights that self-throttle
-   * treat an unwired store as an execution error — an unpersisted
-   * throttle marker would re-run throttled work every cycle.
+   * Explicit persistent cross-run state (throttle timestamps, weekly
+   * markers) when wired; one store per agent instance. Individual
+   * preflights may provide a process-local fallback when absent.
    */
   readonly persistentState?: PersistentStateStore;
   /**
@@ -150,6 +151,8 @@ export type PersistentStateWiring = PersistentStateStore | PersistentStateConfig
 
 export interface PreflightRunContextOptions {
   readonly instanceId: string;
+  /** Opaque repository/profile identity; standalone callers may omit it. */
+  readonly agentId?: string;
   /** Per-run identity; defaults to a generated UUID. */
   readonly runId?: string;
   readonly memory: MemoryServerWiring;
@@ -232,6 +235,7 @@ export function createPreflightRunContext(
     options.jiraEmail !== undefined && nonBlank(options.jiraEmail) ? options.jiraEmail : undefined;
   return {
     instanceId: options.instanceId,
+    ...(options.agentId !== undefined ? { agentId: options.agentId } : {}),
     runId: options.runId ?? randomUUID(),
     memory,
     jira,
