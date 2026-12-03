@@ -171,7 +171,8 @@ function isValidJob(value: unknown): value is Wire {
     !isWire(value) ||
     typeof value.name !== "string" ||
     value.name.trim() === "" ||
-    (value.color !== undefined && typeof value.color !== "string") ||
+    typeof value.color !== "string" ||
+    !/^(?:blue|red|yellow|grey|disabled|aborted|notbuilt)(?:_anime)?$/.test(value.color) ||
     !Array.isArray(value.builds)
   ) {
     return false;
@@ -214,13 +215,19 @@ function isValidJob(value: unknown): value is Wire {
       value.lastFailedBuild.number > latest
     )
       return false;
+    const lastFailedNumber = value.lastFailedBuild.number;
     for (const build of value.builds) {
       if (
-        (build.number === value.lastFailedBuild.number && build.result !== "FAILURE") ||
-        (build.number > value.lastFailedBuild.number && build.result === "FAILURE")
+        (build.number === lastFailedNumber && build.result !== "FAILURE") ||
+        (build.number > lastFailedNumber && build.result === "FAILURE")
       )
         return false;
     }
+    if (
+      lastFailedNumber >= previous &&
+      !value.builds.some((build: Wire) => build.number === lastFailedNumber)
+    )
+      return false;
   }
   return true;
 }

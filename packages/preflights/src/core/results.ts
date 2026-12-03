@@ -12,6 +12,7 @@ const PREFLIGHT_LOG_DIAGNOSTICS = [
   "jenkins_not_configured",
   "jenkins_partial_unavailable",
   "jenkins_unavailable",
+  "jenkins_snapshot_ambiguous",
 ] as const;
 
 export type PreflightLogDiagnostic = (typeof PREFLIGHT_LOG_DIAGNOSTICS)[number];

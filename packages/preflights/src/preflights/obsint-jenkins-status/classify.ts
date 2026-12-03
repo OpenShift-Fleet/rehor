@@ -62,6 +62,10 @@ export function classifyJobs(jobs: readonly JenkinsJob[]): ClassifiedJobs | null
       skipped.push({ name, reason: "disabled" });
       continue;
     }
+    if (color.endsWith("_anime")) {
+      skipped.push({ name, reason: "building" });
+      continue;
+    }
     const builds = job.builds;
     if (builds.length === 0) {
       skipped.push({ name, reason: "no builds" });

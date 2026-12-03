@@ -120,7 +120,14 @@ export async function runObsintJenkinsStatus(
   }
   // Only the initial snapshot controls cleanup. Later detail-fetch errors
   // and failures from prior runs must not change this decision.
-  const incomplete = (data.errors?.length ?? 0) > 0;
+  const fetchFailed = (data.errors?.length ?? 0) > 0;
+  const names = new Set<string>();
+  const ambiguous = data.jobs.some((job) => {
+    if (names.has(job.name)) return true;
+    names.add(job.name);
+    return false;
+  });
+  const incomplete = fetchFailed || ambiguous;
   const affected = (["qe", "idp"] as const).filter((instance) =>
     data.errors?.some((error) =>
       [
@@ -132,21 +139,49 @@ export async function runObsintJenkinsStatus(
     ),
   );
   const degraded = incomplete
-    ? `WARN: Jenkins snapshot incomplete${affected.length > 0 ? ` (${affected.join(", ")})` : ""}; recovery cleanup deferred. Do not archive tasks or delete memories as recovered based on this snapshot.\n`
+    ? `WARN: Jenkins snapshot ${fetchFailed ? "incomplete" : "ambiguous"}${affected.length > 0 ? ` (${affected.join(", ")})` : ""}; recovery cleanup deferred. Do not archive tasks or delete memories as recovered based on this snapshot.\n`
     : "";
   const logDiagnostic: PreflightLogDiagnostic | undefined = incomplete
     ? data.jobs.length === 0 && affected.length === 2
       ? "jenkins_unavailable"
-      : "jenkins_partial_unavailable"
+      : fetchFailed
+        ? "jenkins_partial_unavailable"
+        : "jenkins_snapshot_ambiguous"
     : undefined;
   // Do not copy arbitrary client errors into model-visible content.
-  const errors = incomplete ? ["Jenkins snapshot incomplete"] : [];
+  const errors = incomplete ? [`Jenkins snapshot ${fetchFailed ? "incomplete" : "ambiguous"}`] : [];
 
   const classified = classifyJobs(data.jobs);
   if (classified === null) {
     return {
       status: "skip",
       content: `${degraded}Pre-flight: no jobs returned from Jenkins. Skipping cycle.`,
+      ...(logDiagnostic ? { logDiagnostic } : {}),
+    };
+  }
+
+  if (incomplete && classified.hasFailures) {
+    // An incomplete snapshot cannot safely reconcile historical records.
+    // Repeat observed failures instead of blocking on tasks or signatures.
+    const output = {
+      failing: classified.headFailing.map((job) => slimJob(job)),
+      tracked_failing_jobs: [],
+      tracked_failing_count: 0,
+      recovering_jobs: [],
+      recovering_count: 0,
+      healthy_jobs: [],
+      healthy_count: 0,
+      observed_recovering_count: classified.recovering.length,
+      observed_healthy_count: classified.healthy.length,
+      skipped: classified.skipped,
+      errors,
+    };
+    return {
+      status: "start",
+      content:
+        `${degraded}Pre-flight: ${classified.headFailing.length} observed failing jobs need analysis; checks may repeat.\n` +
+        "Patterns pre-classified. Only fetch individual build details when analyzing a failure.\n\n" +
+        JSON.stringify(output, null, 2),
       ...(logDiagnostic ? { logDiagnostic } : {}),
     };
   }
@@ -178,9 +213,7 @@ export async function runObsintJenkinsStatus(
 
   const tracked = await fetchTrackedScheduledTasks(memory);
   const failingNames = new Set(classified.headFailing.map((job) => job.name));
-  const recovered = incomplete
-    ? []
-    : await cleanupRecoveredJobs(memory, tracked, recoveredNames, warnings);
+  const recovered = await cleanupRecoveredJobs(memory, tracked, recoveredNames, warnings);
 
   const trackedJobs = new Set([...tracked.keys()].filter((repo) => !recovered.includes(repo)));
   const newFailures = new Set([...failingNames].filter((name) => !trackedJobs.has(name)));
@@ -208,7 +241,7 @@ export async function runObsintJenkinsStatus(
     }
 
     if (changedJobs.length === 0) {
-      const sent = await sendCompactSlack(deps, slack, classified, incomplete);
+      const sent = await sendCompactSlack(deps, slack, classified);
       const statusMsg = sent ? "compact Slack sent" : "Slack skipped (no webhook)";
       return {
         status: "skip",
@@ -382,12 +415,8 @@ async function sendCompactSlack(
   deps: ObsintJenkinsStatusDeps,
   slack: SlackClient | undefined,
   classified: ClassifiedJobs,
-  incomplete: boolean,
 ): Promise<boolean> {
   const lines: string[] = ["🚨 *CCX Jenkins Watchduty Report (no change)*", ""];
-  if (incomplete) {
-    lines.push("⚠️ Jenkins snapshot incomplete; recovery cleanup deferred.", "");
-  }
 
   if (classified.headFailing.length > 0) {
     lines.push(`🔴 *Failing (${classified.headFailing.length}) — no change since last report:*`);

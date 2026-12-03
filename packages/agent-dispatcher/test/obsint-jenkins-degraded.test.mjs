@@ -42,6 +42,8 @@ test("fixed diagnostics reach lifecycle logs for start and skip without content 
     ["start", "jenkins_partial_unavailable", false],
     ["skip", "jenkins_unavailable", false],
     ["skip", "jenkins_not_configured", true],
+    ["start", "jenkins_snapshot_ambiguous", false],
+    ["skip", "jenkins_snapshot_ambiguous", false],
   ]) {
     const entry = realJenkins ? createPopulatedRegistry().get("obsint-jenkins-status") : definePreflight({
         id: "obsint-jenkins-status",
