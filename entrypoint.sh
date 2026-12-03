@@ -326,8 +326,16 @@ case "${BOT_EXECUTION_ENGINE:-python}" in
     python)
         if [ "${REHOR_PRIVATE_RUNTIME:-}" = "1" ]; then
             exec .venv/bin/python -c 'from bot.run import main; main()' --label "$BOT_LABEL"
-        else
+        elif [ -x .venv/bin/dev-bot ]; then
+            # Image builds install the bot package directly into .venv with
+            # pip (never uv sync).
+            exec .venv/bin/dev-bot --label "$BOT_LABEL"
+        elif command -v uv >/dev/null 2>&1; then
+            # Local development workflow only.
             exec uv run dev-bot --label "$BOT_LABEL"
+        else
+            echo "FATAL: .venv/bin/dev-bot is missing (broken image build?) and uv is not installed" >&2
+            exit 1
         fi
         ;;
     coordinator)

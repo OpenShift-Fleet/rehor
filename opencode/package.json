@@ -1,0 +1,10 @@
+{
+  "name": "opencode-runtime",
+  "version": "2.1.2",
+  "private": true,
+  "description": "Hermeto npm root for the pinned OpenCode CLI native binaries (no postinstall scripts needed).",
+  "optionalDependencies": {
+    "@opencode/cli-linux-x64": "2.1.2",
+    "@opencode/cli-linux-arm64": "2.1.2"
+  }
+}
