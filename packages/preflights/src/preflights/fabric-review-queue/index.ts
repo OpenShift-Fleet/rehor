@@ -16,12 +16,14 @@ import {
 } from "./github.js";
 import {
   decodeBody,
+  LedgerError,
   type LedgerPayload,
   LedgerPayloadMissing,
   type RiskAssessment,
   riskAssessmentFromBody,
   statusSummary,
 } from "./ledger.js";
+import { pendingLedger } from "./pending-publication.js";
 
 /**
  * Port of the Fabric review-only preflight `01-review-queue.py` (parity
@@ -618,15 +620,14 @@ async function decision(
   return "approved";
 }
 
-type RestoreResult = "ready" | "missing" | "older-draft";
+type RestoreResult = "ready" | "missing" | "older-draft" | { pendingBlocker: string };
 
 /**
  * Restore the prior review state for a start, Python `restore_prior_ledger`.
  * Decodes the same payloads with the same validation so `update_count`,
- * `pr_summary`, and `risk_assessment` carry Python's values — including
- * Python's pending-publication semantics: the saved body is used only when
- * it decodes and its embedded revision matches the chosen head/base, and an
- * unusable pending publication is skipped, never an error. The Python
+ * `pr_summary`, and `risk_assessment` carry Python's values. A same-revision
+ * pending publication must pass the runner hand-off's integrity checks;
+ * a blocked retry parks this candidate without resetting its ledger. The Python
  * `work.ledger_path` file hand-off is replaced by the runner-restoration
  * contract (Fabric `restore_review_ledger.py` + its SKILL.md): restored
  * starts carry `ledger_restore: "runner"`, `status_review_id` (the tracked
@@ -634,8 +635,7 @@ type RestoreResult = "ready" | "missing" | "older-draft";
  * emits that field only on command_reply work), and `ledger_restore_pending`
  * for a matching pending publication (the CLI's `--pending` retry path). A
  * legacy `metadata.ledger_path` from the pre-migration runtime is not
- * readable and falls through to ledger recovery, as does a pending-only
- * payload without a tracked review id (the CLI requires one).
+ * readable and falls through to ledger recovery.
  */
 async function restoration(
   candidate: Candidate,
@@ -644,6 +644,19 @@ async function restoration(
 ): Promise<RestoreResult> {
   const { work, meta, status } = candidate;
   if (!["review", "resume", "feedback_check", "verify"].includes(work.kind)) return "ready";
+  const pending = meta.pending_publication;
+  let prepared: LedgerPayload | undefined;
+  if (object(pending) && pending.head_sha === work.head_sha && pending.base_sha === work.base_sha) {
+    try {
+      prepared = pendingLedger(pending, work);
+    } catch (error) {
+      if (!(error instanceof LedgerError)) throw error;
+      return { pendingBlocker: error.message };
+    }
+    if (meta.review_id === undefined || meta.review_id === null) {
+      return { pendingBlocker: "Pending publication has no tracked review ID" };
+    }
+  }
   const historical = Boolean(
     meta.review_id ||
       meta.last_reviewed_sha ||
@@ -655,16 +668,6 @@ async function restoration(
     if (work.kind === "verify") return "missing";
     work.update_count = 0;
     return "ready";
-  }
-  let pending: RecordData | undefined;
-  let pendingMatches = false;
-  if (object(meta.pending_publication)) {
-    // Python reads only the saved body and its embedded revision: an
-    // unusable or stale pending publication is skipped, never an error, and
-    // the runner CLI re-validates the full publication on its `--pending`
-    // path.
-    pending = meta.pending_publication;
-    pendingMatches = pending.head_sha === work.head_sha && pending.base_sha === work.base_sha;
   }
   if (meta.review_id !== undefined && meta.review_id !== null && !id(meta.review_id))
     throw new Error("Tracked review ID is invalid");
@@ -707,37 +710,17 @@ async function restoration(
       }
     }
   }
-  if (!payload && pending && typeof pending.publication_body === "string") {
-    try {
-      const pendingLedger = decodeBody(pending.publication_body, work.repo, work.number);
-      const pendingRisk = riskAssessmentFromBody(pending.publication_body);
-      if (pendingLedger.head_sha === work.head_sha && pendingLedger.base_sha === work.base_sha) {
-        payload = pendingLedger;
-        const summary = statusSummary(pending.publication_body);
-        if (summary !== null) payload.status_summary = summary;
-        if (pendingRisk !== null) payload.risk_assessment = pendingRisk;
-      }
-    } catch (error) {
-      if (!(error instanceof LedgerPayloadMissing)) throw error;
-    }
+  if (prepared && emptyPending && !emptyPending.reusable) {
+    return { pendingBlocker: "Tracked pending review targets another head" };
   }
-  if (payload && trackedReviewId === undefined) {
-    // A payload restored only from a pending publication has no tracked
-    // review for the restoration CLI to re-read. Python could start with the
-    // decoded body; this port cannot hand that ledger to the runner, so the
-    // work falls through to ledger-recovery consent instead (see README).
-    payload = undefined;
-  }
+  payload ??= prepared;
   if (payload) {
     work.ledger_restore = "runner";
     work.status_review_id = trackedReviewId;
-    if (pendingMatches) {
-      work.ledger_restore_pending = true;
-    }
+    if (prepared) work.ledger_restore_pending = true;
     work.update_count = payload.update_count;
     if (typeof payload.status_summary === "string") work.pr_summary = payload.status_summary;
     if (payload.risk_assessment) work.risk_assessment = payload.risk_assessment;
-    if (emptyPending && !emptyPending.reusable) work.ignore_review_id = true;
     return "ready";
   }
   if (work.kind === "verify") return "missing";
@@ -938,6 +921,7 @@ async function select(
   const approvalWaits: string[] = [];
   const recoveryWaits: string[] = [];
   const verificationWaits: string[] = [];
+  const pendingWaits: string[] = [];
   const issueCache = new Map<string, Promise<Comment[]>>();
   const issue = (work: Work) => {
     const pending =
@@ -1084,9 +1068,8 @@ async function select(
    * candidate per pass and excluded consent waits; iterating the sorted list
    * with the same exclusion bookkeeping is equivalent. Hard failures of the
    * current candidate error the whole run, exactly like Python's
-   * `output_result("error", …); return` paths. Consent waits (approval,
-   * recovery, verification) only exclude that PR and keep scanning — Python
-   * `main()`'s `excluded_task_keys` re-scan.
+   * `output_result("error", …); return` paths. Consent waits and blocked
+   * pending publications only exclude that PR and keep scanning.
    */
   async function choose(items: Candidate[]): Promise<PreflightExecutionResult | undefined> {
     for (const candidate of items.sort(order)) {
@@ -1107,6 +1090,11 @@ async function select(
           }
         }
         const restore = await restoration(candidate, github, bot);
+        if (typeof restore === "object") {
+          if (work.task_active) activeCount -= 1;
+          pendingWaits.push(`${work.repo}#${work.number} (${restore.pendingBlocker})`);
+          continue;
+        }
         if (restore !== "ready") {
           // Recovery consent resets history and converts the work into a
           // fresh review — Python's restore_prior_ledger approval branch.
@@ -1177,6 +1165,9 @@ async function select(
   }
   if (verificationWaits.length) {
     detail = `Verification commands need a recoverable prior ledger on ${verificationWaits.join(", ")}; ${detail}`;
+  }
+  if (pendingWaits.length) {
+    detail = `Waiting for pending publication recovery on ${pendingWaits.join(", ")}; ${detail}`;
   }
   return { status: errors.length ? "error" : "skip", content: detail };
 }
