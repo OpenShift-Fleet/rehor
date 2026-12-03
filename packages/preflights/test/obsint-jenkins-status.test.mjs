@@ -428,6 +428,40 @@ test("duplicate names make a snapshot ambiguous without suppressing observed fai
   assert.deepEqual(memory.calls.deletedMemories, []);
 });
 
+test("red with a successful latest build never triggers cleanup or blocks other failures", async () => {
+  const conflict = job("conflict", { color: "red", builds: [build(10, "SUCCESS")] });
+  const validFailure = { ...failing, color: "red" };
+  const memory = fakeMemory({
+    tasks: [task("conflict"), task("job-b")],
+    memories: [note("conflict", "x"), note("job-b", "x")],
+  });
+  const makeJenkins = (jobs) =>
+    createJenkinsClient({
+      instances: STUB_JENKINS_INSTANCES,
+      request: async (url) =>
+        JSON.stringify({ jobs: url.includes("jenkins-qe") ? jobs : [healthy] }),
+    });
+  for (const [jobs, expected] of [
+    [[conflict], "skip"],
+    [[conflict, validFailure], "start"],
+  ]) {
+    const result = await run({ jenkins: makeJenkins(jobs), memory });
+    assert.equal(result.status, expected);
+    assert.equal(result.logDiagnostic, "jenkins_snapshot_ambiguous");
+    assert.match(result.content, /ambiguous.*cleanup deferred/i);
+    assert.ok(!result.content.includes("https://jenkins-"));
+    if (expected === "start") {
+      assert.deepEqual(
+        report(result).failing.map(({ name }) => name),
+        ["job-a"],
+      );
+      assert.ok(report(result).skipped.some(({ name }) => name === "conflict"));
+    }
+    assert.deepEqual(memory.calls.archivedTasks, []);
+    assert.deepEqual(memory.calls.deletedMemories, []);
+  }
+});
+
 test("jobs with no builds or a non-success result are not treated as recovered", async () => {
   const noBuilds = job("unbuilt");
   const aborted = job("aborted", { builds: [build(1, "ABORTED")] });

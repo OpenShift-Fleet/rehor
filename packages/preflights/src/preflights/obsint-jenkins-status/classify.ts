@@ -75,6 +75,10 @@ export function classifyJobs(jobs: readonly JenkinsJob[]): ClassifiedJobs | null
       skipped.push({ name, reason: "building" });
       continue;
     }
+    if (builds[0].result === "SUCCESS" && color !== "blue") {
+      skipped.push({ name, reason: "color conflict" });
+      continue;
+    }
     if (builds[0].result !== "SUCCESS" && builds[0].result !== "FAILURE") {
       skipped.push({ name, reason: "inconclusive result" });
       continue;

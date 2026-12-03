@@ -121,12 +121,15 @@ export async function runObsintJenkinsStatus(
   // Only the initial snapshot controls cleanup. Later detail-fetch errors
   // and failures from prior runs must not change this decision.
   const fetchFailed = (data.errors?.length ?? 0) > 0;
+  const classified = classifyJobs(data.jobs);
   const names = new Set<string>();
-  const ambiguous = data.jobs.some((job) => {
-    if (names.has(job.name)) return true;
-    names.add(job.name);
-    return false;
-  });
+  const ambiguous =
+    data.jobs.some((job) => {
+      if (names.has(job.name)) return true;
+      names.add(job.name);
+      return false;
+    }) ||
+    (classified?.skipped.some((job) => job.reason === "color conflict") ?? false);
   const incomplete = fetchFailed || ambiguous;
   const affected = (["qe", "idp"] as const).filter((instance) =>
     data.errors?.some((error) =>
@@ -151,7 +154,6 @@ export async function runObsintJenkinsStatus(
   // Do not copy arbitrary client errors into model-visible content.
   const errors = incomplete ? [`Jenkins snapshot ${fetchFailed ? "incomplete" : "ambiguous"}`] : [];
 
-  const classified = classifyJobs(data.jobs);
   if (classified === null) {
     return {
       status: "skip",
