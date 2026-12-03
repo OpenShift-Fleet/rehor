@@ -1,0 +1,64 @@
+name: Dependency refresh
+
+# Self-maintenance for the hermetic build lockfiles. Runs weekly (and on
+# demand), regenerates everything that can rot, and opens or updates a single
+# PR with the result. Schedule entries only fire on the default branch, so
+# this activates once the hermetic-builds work lands on master.
+on:
+  schedule:
+    - cron: '15 8 * * 1' # every monday 8:15 UTC, after the 7:30 audit pass
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Regenerate the RPM lockfile
+        run: make rpm-lockfile
+
+      - name: Update generic artifact pins
+        run: python3 scripts/update-artifacts.py
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+      - name: Regenerate build and tool requirements
+        run: |
+          pip install uv
+          make requirements-build requirements-tools
+
+      # PRs opened with the default token do not trigger workflow runs, so
+      # verify the generated state here: the pin-sync test asserts that
+      # artifacts.lock.yaml and every consumer pin agree after the update.
+      - name: Verify pin sync
+        run: |
+          pip install pytest
+          python -m pytest tests/test_image_security.py -q
+
+      - name: Open or update the refresh PR
+        uses: peter-evans/create-pull-request@b457f7bfef24885a3205c897fbf83a4fbcb00605 # v7
+        with:
+          branch: deps/hermetic-refresh
+          delete-branch: true
+          title: 'chore: refresh hermetic lockfiles'
+          commit-message: |
+            chore: refresh hermetic lockfiles
+
+            - rpms.lock.yaml regenerated against the pinned UBI9 base image
+            - artifacts.lock.yaml pins + checksums moved to upstream releases
+            - requirements-build.txt / requirements-tools.txt re-resolved
+          body: |
+            Weekly automated refresh of the hermetic-build lockfiles — see
+            `docs/hermetic-builds.md` (Maintenance).
+
+            The pin-sync test ran in the job that created this PR (PRs from
+            the default token do not trigger workflow runs, so the checks
+            column will stay empty). Regenerate commands:
+            `make rpm-lockfile`, `make artifacts-update`,
+            `make requirements-build requirements-tools`.
+          labels: chore

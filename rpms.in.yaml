@@ -1,0 +1,47 @@
+allowerasing: true
+arches: [x86_64, aarch64]
+packages:
+  - python3.12
+  - python3.12-pip
+  - python3.12-devel
+  - git
+  - curl
+  - jq
+  - socat
+  - zstd
+  - gcc
+  - make
+  - sqlite-devel
+  - libcap-devel
+  - buildah
+  - fuse-overlayfs
+  # browser preset (presets/envs/browser/install.sh): Chromium runtime
+  # libraries + unzip for the prefetched browser zips
+  - alsa-lib
+  - atk
+  - at-spi2-atk
+  - at-spi2-core
+  - cairo
+  - cups-libs
+  - dbus-libs
+  - libdrm
+  - mesa-libgbm
+  - glib2
+  - nspr
+  - nss
+  - pango
+  - libX11
+  - libxcb
+  - libXcomposite
+  - libXdamage
+  - libXext
+  - libXfixes
+  - libxkbcommon
+  - libXrandr
+  - unzip
+contentOrigin:
+  repos:
+    - repoid: ubi-9-appstream-rpms
+      baseurl: https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi9/9/$basearch/appstream/os
+    - repoid: ubi-9-baseos-rpms
+      baseurl: https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi9/9/$basearch/baseos/os
