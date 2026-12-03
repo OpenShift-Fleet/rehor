@@ -160,7 +160,7 @@ export interface PreflightRunContextOptions {
   readonly proxy?: ProxyWiring;
   /** Jira REST client or its config; the jira preflights require one. */
   readonly jira?: JiraWiring;
-  /** Jenkins client or its config; the watchduty preflights require one. */
+  /** Jenkins client or its config; watchduty skips its Jenkins check when absent. */
   readonly jenkins?: JenkinsWiring;
   /** Slack webhook client or its config; reporting preflights degrade without one. */
   readonly slack?: SlackWiring;

@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createServer } from "node:https";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { validateConfig, validateResolvedParams } from "../dist/index.js";
 import { createPopulatedRegistry } from "../dist/preflights/index.js";
+import { createJenkinsClient, STUB_JENKINS_INSTANCES } from "../dist/shared/jenkins.js";
 import {
   build,
   fakeJenkins,
@@ -37,6 +43,16 @@ const trackedFailure = () =>
   fakeMemory({ tasks: [task("job-a")], memories: [note("job-a", "result:FAILURE")] });
 const report = (result) => JSON.parse(result.content.slice(result.content.indexOf("\n\n") + 2));
 
+test("missing Jenkins wiring skips only this check with a fixed safe diagnostic", async () => {
+  const memory = fakeMemory({ tasks: [task("old-job")], memories: [note("old-job", "x")] });
+  const result = await run({ memory });
+  assert.equal(result.status, "skip");
+  assert.equal(result.logDiagnostic, "jenkins_not_configured");
+  assert.match(result.content, /Jenkins is not configured/i);
+  assert.deepEqual(memory.calls.archivedTasks, []);
+  assert.deepEqual(memory.calls.deletedMemories, []);
+});
+
 test("unreachable Jenkins and empty job lists never trigger analysis or cleanup", async () => {
   for (const jobs of [null, []]) {
     const memory = fakeMemory({ tasks: [task("old-job")] });
@@ -47,7 +63,6 @@ test("unreachable Jenkins and empty job lists never trigger analysis or cleanup"
 });
 
 test("a new failure starts with classified history, excluding disabled and building jobs", async () => {
-  const error = "https://jenkins-qe.example.invalid/api/json request_failed";
   const jenkins = fakeJenkins({
     jobs: [
       failing,
@@ -55,7 +70,6 @@ test("a new failure starts with classified history, excluding disabled and build
       job("building", { builds: [build(3, null)] }),
       job("disabled", { color: "disabled" }),
     ],
-    errors: [error],
   });
   const result = await run({ jenkins });
   assert.equal(result.status, "start");
@@ -71,7 +85,414 @@ test("a new failure starts with classified history, excluding disabled and build
     new Set(["building", "disabled"]),
   );
   assert.deepEqual(output.healthy_jobs, ["job-b"]);
-  assert.deepEqual(output.errors, [error]);
+  assert.deepEqual(output.errors, []);
+});
+
+test("partial snapshots analyze observed failures without cleaning up unavailable jobs", async () => {
+  for (const unavailable of ["qe", "idp"]) {
+    const available = unavailable === "qe" ? "idp" : "qe";
+    const responses = {
+      [available]: JSON.stringify({ jobs: [failing] }),
+      [unavailable]: null,
+    };
+    const jenkins = createJenkinsClient({
+      instances: STUB_JENKINS_INSTANCES,
+      request: async (url) => responses[url.includes("jenkins-qe") ? "qe" : "idp"],
+    });
+    const memory = fakeMemory({
+      tasks: [task("job-a"), task("missing-job")],
+      memories: [note("job-a", "result:FAILURE"), note("missing-job", "old failure")],
+    });
+    memory.getTasks = async () => {
+      throw new Error("historical tasks unavailable");
+    };
+    const slack = fakeSlack();
+    for (let i = 0; i < 2; i++) {
+      const result = await run({ jenkins, memory, slack });
+      assert.equal(result.status, "start", unavailable);
+      assert.equal(result.logDiagnostic, "jenkins_partial_unavailable");
+      assert.match(result.content, /incomplete.*cleanup deferred/i);
+      assert.match(result.content, /do not archive tasks or delete memories as recovered/i);
+      assert.deepEqual(
+        report(result).failing.map(({ name }) => name),
+        ["job-a"],
+      );
+      assert.ok(!result.content.includes("https://jenkins-"));
+    }
+    assert.deepEqual(memory.calls.archivedTasks, []);
+    assert.deepEqual(memory.calls.deletedMemories, []);
+    assert.deepEqual(slack.calls.sent, []);
+    assert.ok(jenkins.errors.every((error) => !error.includes("https://")));
+  }
+});
+
+test("real HTTPS 503 and timeout responses defer cleanup but retain observed failures", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "rehor-jenkins-test-"));
+  let server;
+  try {
+    execFileSync(
+      "openssl",
+      [
+        "req",
+        "-x509",
+        "-newkey",
+        "rsa:2048",
+        "-nodes",
+        "-keyout",
+        join(directory, "key.pem"),
+        "-out",
+        join(directory, "cert.pem"),
+        "-days",
+        "1",
+        "-subj",
+        "/CN=localhost",
+      ],
+      { stdio: "ignore" },
+    );
+    server = createServer(
+      {
+        key: readFileSync(join(directory, "key.pem")),
+        cert: readFileSync(join(directory, "cert.pem")),
+      },
+      (req, res) => {
+        if (req.url.startsWith("/idp-timeout")) return;
+        if (req.url.startsWith("/idp-503")) {
+          res.writeHead(503).end();
+          return;
+        }
+        res
+          .writeHead(200, { "content-type": "application/json" })
+          .end(JSON.stringify({ jobs: [failing] }));
+      },
+    );
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const base = `https://127.0.0.1:${server.address().port}`;
+    for (const failure of ["503", "timeout"]) {
+      const jenkins = createJenkinsClient({
+        instances: {
+          qe: { url: base, prefix: "/qe" },
+          idp: { url: base, prefix: `/idp-${failure}` },
+        },
+        timeoutMs: 100,
+      });
+      const memory = fakeMemory({
+        tasks: [task("missing-job")],
+        memories: [note("missing-job", "x")],
+      });
+      const result = await run({ jenkins, memory });
+      assert.equal(result.status, "start", failure);
+      assert.equal(result.logDiagnostic, "jenkins_partial_unavailable");
+      assert.match(result.content, /incomplete \(idp\).*cleanup deferred/i);
+      assert.deepEqual(
+        report(result).failing.map(({ name }) => name),
+        ["job-a"],
+      );
+      assert.deepEqual(memory.calls.archivedTasks, []);
+      assert.deepEqual(memory.calls.deletedMemories, []);
+      assert.ok(!result.content.includes(base));
+    }
+  } finally {
+    if (server) {
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    }
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("partial healthy snapshot defers cleanup, then a complete snapshot recovers normally", async () => {
+  const responses = {
+    qe: JSON.stringify({ jobs: [healthy] }),
+    idp: null,
+  };
+  const jenkins = createJenkinsClient({
+    instances: STUB_JENKINS_INSTANCES,
+    request: async (url) => responses[url.includes("jenkins-qe") ? "qe" : "idp"],
+  });
+  const memory = fakeMemory({
+    tasks: [task("job-b"), task("missing-job")],
+    memories: [note("job-b", "old failure"), note("missing-job", "old failure")],
+  });
+  const degraded = await run({ jenkins, memory });
+  assert.equal(degraded.status, "skip");
+  assert.equal(degraded.logDiagnostic, "jenkins_partial_unavailable");
+  assert.match(degraded.content, /incomplete.*cleanup deferred/i);
+  assert.deepEqual(memory.calls.archivedTasks, []);
+  assert.deepEqual(memory.calls.deletedMemories, []);
+
+  responses.idp = JSON.stringify({ jobs: [job("idp-healthy", { builds: [build(1, "SUCCESS")] })] });
+  const recovered = await run({ jenkins, memory });
+  assert.equal(recovered.status, "skip");
+  assert.equal(recovered.logDiagnostic, undefined);
+  assert.doesNotMatch(recovered.content, /incomplete/i);
+  assert.deepEqual(memory.calls.archivedTasks, ["watchduty:jenkins:job-b"]);
+  assert.deepEqual(memory.calls.deletedMemories, ["job-b"]);
+});
+
+test("both unavailable and malformed snapshots never clean up or claim health", async () => {
+  for (const response of [
+    null,
+    "{",
+    "{}",
+    "[]",
+    '{"jobs":[]}',
+    '{"jobs":[null]}',
+    '{"jobs":[{"name":"bad"}]}',
+  ]) {
+    const jenkins = createJenkinsClient({
+      instances: STUB_JENKINS_INSTANCES,
+      request: async () => response,
+    });
+    const memory = fakeMemory({
+      tasks: [task("missing-job")],
+      memories: [note("missing-job", "x")],
+    });
+    const result = await run({ jenkins, memory });
+    assert.equal(result.status, "skip", String(response));
+    assert.equal(result.logDiagnostic, "jenkins_unavailable");
+    assert.doesNotMatch(result.content, /all .* healthy/i);
+    assert.deepEqual(memory.calls.archivedTasks, []);
+    assert.deepEqual(memory.calls.deletedMemories, []);
+    assert.ok(!result.content.includes("https://jenkins-"));
+  }
+});
+
+test("malformed jobs in one response do not hide valid failures or trigger cleanup", async () => {
+  for (const invalid of [
+    { name: "invalid", builds: [{ number: 1 }] },
+    { ...healthy, color: undefined },
+    { ...healthy, color: "unknown" },
+  ]) {
+    const jenkins = createJenkinsClient({
+      instances: STUB_JENKINS_INSTANCES,
+      request: async (url) =>
+        url.includes("jenkins-qe")
+          ? JSON.stringify({ jobs: [failing, invalid] })
+          : JSON.stringify({ jobs: [healthy] }),
+    });
+    const memory = fakeMemory({
+      tasks: [task("missing-job")],
+      memories: [note("missing-job", "x")],
+    });
+    const result = await run({ jenkins, memory });
+    assert.equal(result.status, "start");
+    assert.equal(result.logDiagnostic, "jenkins_partial_unavailable");
+    assert.match(result.content, /incomplete.*cleanup deferred/i);
+    assert.deepEqual(
+      report(result).failing.map(({ name }) => name),
+      ["job-a"],
+    );
+    assert.deepEqual(memory.calls.archivedTasks, []);
+    assert.deepEqual(memory.calls.deletedMemories, []);
+  }
+});
+
+test("inconsistent latest builds degrade safely while valid jobs still start", async () => {
+  const cases = [
+    { ...healthy, lastBuild: { number: 6 } },
+    { ...healthy, lastBuild: { number: 6 }, builds: [build(5, "SUCCESS"), build(6, "FAILURE")] },
+    {
+      ...healthy,
+      lastBuild: { number: 6 },
+      builds: [build(6, "SUCCESS"), build(4, "SUCCESS"), build(5, "FAILURE")],
+    },
+    { ...healthy, lastBuild: {} },
+    { ...healthy, lastBuild: null },
+    { ...healthy, lastBuild: undefined },
+    { ...healthy, lastFailedBuild: { number: 5 } },
+    {
+      ...healthy,
+      lastBuild: { number: 10 },
+      lastFailedBuild: { number: 9 },
+      builds: [build(10, "SUCCESS"), build(8, "SUCCESS")],
+    },
+    { ...healthy, builds: [], lastBuild: { number: 5 } },
+    { ...healthy, builds: [build(5, "SUCCESS"), build(4, "FAILURE")], lastFailedBuild: null },
+  ];
+  for (const bad of cases) {
+    const jenkins = createJenkinsClient({
+      instances: STUB_JENKINS_INSTANCES,
+      request: async (url) =>
+        JSON.stringify({ jobs: url.includes("jenkins-qe") ? [bad] : [failing] }),
+    });
+    const memory = fakeMemory({ tasks: [task("job-b")], memories: [note("job-b", "x")] });
+    const result = await run({ jenkins, memory });
+    assert.equal(result.status, "start");
+    assert.equal(result.logDiagnostic, "jenkins_partial_unavailable");
+    assert.deepEqual(
+      report(result).failing.map(({ name }) => name),
+      ["job-a"],
+    );
+    assert.deepEqual(memory.calls.archivedTasks, []);
+    assert.deepEqual(memory.calls.deletedMemories, []);
+  }
+});
+
+test("a genuine no-build job remains unconfirmed without degrading valid jobs", async () => {
+  const unbuilt = { name: "unbuilt", color: "blue", lastBuild: null, builds: [] };
+  const oldFailure = {
+    ...healthy,
+    lastBuild: { number: 10 },
+    lastFailedBuild: { number: 7 },
+    builds: [build(10, "SUCCESS"), build(8, "SUCCESS")],
+  };
+  const jenkins = createJenkinsClient({
+    instances: STUB_JENKINS_INSTANCES,
+    request: async (url) =>
+      JSON.stringify({ jobs: url.includes("jenkins-qe") ? [unbuilt] : [oldFailure] }),
+  });
+  const memory = fakeMemory({ tasks: [task("unbuilt")], memories: [note("unbuilt", "x")] });
+  const result = await run({ jenkins, memory });
+  assert.equal(result.status, "skip");
+  assert.equal(result.logDiagnostic, undefined);
+  assert.deepEqual(memory.calls.archivedTasks, []);
+  assert.deepEqual(memory.calls.deletedMemories, []);
+});
+
+test("a newly observed IDP job fetches details from its observed instance", async () => {
+  const name = "new-idp-job";
+  const idpJob = job(name, { builds: [build(10, "FAILURE")] });
+  const requests = [];
+  const jenkins = createJenkinsClient({
+    instances: STUB_JENKINS_INSTANCES,
+    request: async (url) => {
+      requests.push(url);
+      if (url.includes("wfapi/describe")) {
+        return JSON.stringify({ stages: [{ name: "test", status: "FAILED" }] });
+      }
+      if (url.includes("consoleText")) return "";
+      return JSON.stringify({ jobs: url.includes("jenkins-qe") ? [healthy] : [idpJob] });
+    },
+  });
+  assert.equal(jenkins.instanceForJob(name), "qe");
+  const memory = fakeMemory({ tasks: [task(name)], memories: [note(name, "result:FAILURE")] });
+  const result = await run({ jenkins, memory });
+  assert.equal(result.status, "start");
+  assert.ok(
+    requests.some((url) =>
+      url.includes(`jenkins-idp.example.invalid/job/${name}/10/wfapi/describe`),
+    ),
+  );
+  assert.ok(
+    !requests.some((url) => url.includes(`jenkins-qe.example.invalid/job/ccx/job/${name}/10/`)),
+  );
+  await jenkins.getBuildDetail("internal-pipeline-tests-prod", 1);
+  assert.ok(
+    requests.some((url) =>
+      url.includes("jenkins-idp.example.invalid/job/internal-pipeline-tests-prod/1/wfapi/describe"),
+    ),
+  );
+});
+
+test("an empty instance list is incomplete even when the other instance is healthy", async () => {
+  const jenkins = createJenkinsClient({
+    instances: STUB_JENKINS_INSTANCES,
+    request: async (url) => JSON.stringify({ jobs: url.includes("jenkins-qe") ? [healthy] : [] }),
+  });
+  const memory = fakeMemory({ tasks: [task("missing-job")], memories: [note("missing-job", "x")] });
+  const result = await run({ jenkins, memory });
+  assert.equal(result.status, "skip");
+  assert.equal(result.logDiagnostic, "jenkins_partial_unavailable");
+  assert.match(result.content, /incomplete \(idp\).*cleanup deferred/i);
+  assert.deepEqual(memory.calls.archivedTasks, []);
+  assert.deepEqual(memory.calls.deletedMemories, []);
+});
+
+test("duplicate names make a snapshot ambiguous without suppressing observed failures", async () => {
+  const shared = job("shared", { builds: [build(10, "FAILURE")] });
+  const memory = fakeMemory({ tasks: [task("shared")], memories: [note("shared", "x")] });
+  const result = await run({
+    jenkins: fakeJenkins({ jobs: [shared, { ...shared, instance: "idp" }] }),
+    memory,
+  });
+  assert.equal(result.status, "start");
+  assert.equal(result.logDiagnostic, "jenkins_snapshot_ambiguous");
+  assert.match(result.content, /ambiguous.*cleanup deferred/i);
+  assert.deepEqual(
+    report(result)
+      .failing.map(({ instance }) => instance)
+      .sort(),
+    ["idp", "qe"],
+  );
+  assert.deepEqual(memory.calls.archivedTasks, []);
+  assert.deepEqual(memory.calls.deletedMemories, []);
+
+  const green = job("shared", { builds: [build(11, "SUCCESS")] });
+  const skipped = await run({
+    jenkins: fakeJenkins({ jobs: [green, { ...green, instance: "idp" }] }),
+    memory,
+  });
+  assert.equal(skipped.status, "skip");
+  assert.equal(skipped.logDiagnostic, "jenkins_snapshot_ambiguous");
+  assert.deepEqual(memory.calls.archivedTasks, []);
+  assert.deepEqual(memory.calls.deletedMemories, []);
+});
+
+test("red with a successful latest build never triggers cleanup or blocks other failures", async () => {
+  const conflict = job("conflict", { color: "red", builds: [build(10, "SUCCESS")] });
+  const validFailure = { ...failing, color: "red" };
+  const memory = fakeMemory({
+    tasks: [task("conflict"), task("job-b")],
+    memories: [note("conflict", "x"), note("job-b", "x")],
+  });
+  const makeJenkins = (jobs) =>
+    createJenkinsClient({
+      instances: STUB_JENKINS_INSTANCES,
+      request: async (url) =>
+        JSON.stringify({ jobs: url.includes("jenkins-qe") ? jobs : [healthy] }),
+    });
+  for (const [jobs, expected] of [
+    [[conflict], "skip"],
+    [[conflict, validFailure], "start"],
+  ]) {
+    const result = await run({ jenkins: makeJenkins(jobs), memory });
+    assert.equal(result.status, expected);
+    assert.equal(result.logDiagnostic, "jenkins_snapshot_ambiguous");
+    assert.match(result.content, /ambiguous.*cleanup deferred/i);
+    assert.ok(!result.content.includes("https://jenkins-"));
+    if (expected === "start") {
+      assert.deepEqual(
+        report(result).failing.map(({ name }) => name),
+        ["job-a"],
+      );
+      assert.ok(report(result).skipped.some(({ name }) => name === "conflict"));
+    }
+    assert.deepEqual(memory.calls.archivedTasks, []);
+    assert.deepEqual(memory.calls.deletedMemories, []);
+  }
+});
+
+test("jobs with no builds or a non-success result are not treated as recovered", async () => {
+  const noBuilds = job("unbuilt");
+  const aborted = job("aborted", { builds: [build(1, "ABORTED")] });
+  const building = job("building", { builds: [build(1, null)] });
+  const animated = job("animated", { color: "blue_anime", builds: [build(1, "SUCCESS")] });
+  const disabled = job("disabled", { color: "disabled" });
+  const memory = fakeMemory({
+    tasks: [
+      task("unbuilt"),
+      task("aborted"),
+      task("building"),
+      task("animated"),
+      task("disabled"),
+      task("job-b"),
+    ],
+    memories: [
+      note("unbuilt", "x"),
+      note("aborted", "x"),
+      note("building", "x"),
+      note("animated", "x"),
+      note("disabled", "x"),
+      note("job-b", "x"),
+    ],
+  });
+  const result = await run({
+    jenkins: fakeJenkins({ jobs: [noBuilds, aborted, building, animated, disabled, healthy] }),
+    memory,
+  });
+  assert.equal(result.status, "skip");
+  assert.deepEqual(memory.calls.archivedTasks, ["watchduty:jenkins:job-b"]);
+  assert.deepEqual(memory.calls.deletedMemories, ["job-b"]);
 });
 
 test("tracked signatures deduplicate later cycles and changed details restart analysis", async () => {
@@ -136,14 +557,35 @@ test("recovered job cleanup leaves still-failing and unrelated tasks alone", asy
   assert.deepEqual(memory.calls.deletedMemories, ["job-b"]);
 });
 
+test("complete snapshots clean up only observed healthy or recovering jobs", async () => {
+  const recovering = job("recovering", { builds: [build(4, "SUCCESS"), build(3, "FAILURE")] });
+  const building = job("building", { builds: [build(3, null)] });
+  const names = ["job-a", "job-b", "recovering", "building", "missing", "shared"];
+  const memory = fakeMemory({
+    tasks: names.map(task),
+    memories: names.map((name) => note(name, "x")),
+  });
+  const result = await run({
+    jenkins: fakeJenkins({ jobs: [failing, healthy, recovering, building] }),
+    memory,
+  });
+  assert.equal(result.status, "start");
+  assert.deepEqual(memory.calls.archivedTasks, [
+    "watchduty:jenkins:job-b",
+    "watchduty:jenkins:recovering",
+  ]);
+  assert.deepEqual(memory.calls.deletedMemories, ["job-b", "recovering"]);
+});
+
 test("healthy-cycle cleanup warns when archiving fails", async () => {
-  const memory = fakeMemory({ tasks: [task("old-job")] });
+  const memory = fakeMemory({ tasks: [task("job-b")], memories: [note("job-b", "old failure")] });
   memory.archiveTask = async () => {
     throw new Error("memory down");
   };
   const result = await run({ jenkins: fakeJenkins({ jobs: [healthy] }), memory });
   assert.equal(result.status, "skip");
-  assert.match(result.content, /WARN:.*old-job.*memory down/);
+  assert.match(result.content, /WARN:.*job-b.*memory down/);
+  assert.deepEqual(memory.calls.deletedMemories, []);
 });
 
 test("tracking lookup failures surface as errors rather than new failures", async () => {

@@ -32,9 +32,11 @@ export type {
   InvalidPreflightEntry,
   PreflightErrorResult,
   PreflightExecutionResult,
+  PreflightLogDiagnostic,
   PreflightSkipResult,
   PreflightStartResult,
 } from "./core/results.js";
+export { isPreflightLogDiagnostic } from "./core/results.js";
 
 export type {
   ConfigValidationResult,
