@@ -76,8 +76,13 @@ def test_hermetic_artifact_pins_match_artifacts_lock():
         if version is None:
             # goenv-style pinned commit: the pin is the hash in the filename
             pin = re.match(r"goenv-(\w+)\.tar\.gz", filename)
+            if pin:
+                assert pin.group(1) in (ROOT / "presets/envs/go/install.sh").read_text()
+                continue
+            # playwright ffmpeg zip: revision pin (no semver in the URL)
+            pin = re.match(r"ffmpeg-linux-(\d+)\.zip", filename)
             assert pin, f"versioned-looking artifact without a pin: {filename}"
-            assert pin.group(1) in (ROOT / "presets/envs/go/install.sh").read_text()
+            assert pin.group(1) in (ROOT / "presets/envs/browser/install.sh").read_text()
             continue
         consumers = update_artifacts.consumers_for(filename)
         assert consumers, f"no consumer pin mapped for {filename} — update CONSUMERS in scripts/update-artifacts.py"

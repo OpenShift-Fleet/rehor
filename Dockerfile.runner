@@ -31,6 +31,9 @@
 #    {"type":"npm","path":"dev-bot/opencode"},
 #    {"type":"generic","path":"dev-bot"},
 #    {"type":"rpm","path":"dev-bot"}]
+# Preset-specific additions (only for instances that declare the preset):
+#    {"type":"gomod","path":"dev-bot/dev-proxy"}   (dev-proxy)
+#    {"type":"npm","path":"dev-bot/browser-mcp"}   (browser)
 # See docs/hermetic-builds.md for the full guide and current exceptions.
 
 # Build the coordinator bundle and the pinned OpenCode executable. The runtime
@@ -71,6 +74,13 @@ RUN if [ ! -f /cachi2/cachi2.env ]; then \
 # for its own architecture. Replaces the former network `npm install --global`.
 WORKDIR /build/opencode
 COPY dev-bot/opencode/package.json dev-bot/opencode/package-lock.json ./
+RUN if [ -f /cachi2/cachi2.env ]; then . /cachi2/cachi2.env; fi \
+    && npm ci --ignore-scripts --no-audit --no-fund
+
+# chrome-devtools-mcp npm root (browser preset): same prefetch pattern as the
+# opencode root — installed into /opt/browser-mcp for both build paths.
+WORKDIR /build/browser-mcp
+COPY dev-bot/browser-mcp/package.json dev-bot/browser-mcp/package-lock.json ./
 RUN if [ -f /cachi2/cachi2.env ]; then . /cachi2/cachi2.env; fi \
     && npm ci --ignore-scripts --no-audit --no-fund
 
@@ -216,6 +226,7 @@ COPY --from=coordinator-builder /build/coordinator/opencode-deployment.default.j
 # select the one matching this image's architecture. The version check pins the
 # exact release that the coordinator bundle was integration-tested against.
 COPY --from=coordinator-builder /build/opencode/node_modules /opt/opencode/node_modules
+COPY --from=coordinator-builder /build/browser-mcp/node_modules /opt/browser-mcp/node_modules
 RUN ARCH=$(uname -m | sed 's/x86_64/x64/' | sed 's/aarch64/arm64/') \
     && ln -sf "/opt/opencode/node_modules/@opencode/cli-linux-${ARCH}/bin/opencode" /usr/local/bin/opencode \
     && /usr/local/bin/opencode --version | tr -d '\r' | grep -Eq '^(opencode v|v)?2\.1\.2$'

@@ -48,6 +48,7 @@ would have to compile from source inside the build.)
 | `pip dev-bot` (`allow_binary`) | bot runtime deps (`requirements.txt`), the uv runtime tool (`requirements-tools.txt`), and image-build-time tools (`requirements-build.txt`) |
 | `npm dev-bot/coordinator` | coordinator bundle dependencies |
 | `npm dev-bot/opencode` | OpenCode CLI native binaries, both architectures |
+| `npm dev-bot/browser-mcp` | chrome-devtools-mcp server (browser preset only) |
 | `generic dev-bot` | tini, bubblewrap source, nvm, Node.js, goenv, Go toolchains, golangci-lint, grype (`artifacts.lock.yaml`) |
 | `rpm dev-bot` | every `dnf install` of the runtime stage and the container-scan preset (`rpms.lock.yaml`) |
 
@@ -82,6 +83,7 @@ path in the Dockerfile and presets has a network fallback.
 | `pip install uv` + `uv sync` | uv stays (image contract: e2e tool checks, entrypoint fallback) but is now pinned+hashed in `requirements-tools.txt`. The venv itself is built with `python3.12 -m venv` and installed from the hashed `requirements.txt` plus `pip install --no-deps .` — cachi2 has no uv support, and `uv sync` would resolve over the network. |
 | `presets/envs/{node,go,container-scan}` downloads | Prefetched via `artifacts.lock.yaml` (see `presets/lib/hermetic.sh`). |
 | `presets/envs/dev-proxy` Caddy build | Modules prefetched via the opt-in `gomod dev-bot/dev-proxy` entry; `GOTOOLCHAIN=local` keeps the goenv toolchain from downloading. |
+| `presets/envs/browser` Chromium + headless shell + ffmpeg | Zips prefetched via `artifacts.lock.yaml` and unzipped straight into playwright's registry layout (empty `INSTALLATION_COMPLETE` markers); `chrome-devtools-mcp` comes from the `dev-bot/browser-mcp` npm root. The playwright version, browser revisions and Chrome-for-Testing build id move together as a paired pin (`scripts/update-artifacts.py`). |
 | `presets/install-buildah.sh` | Unchanged — `dnf` resolves from `rpms.lock.yaml`. |
 
 ## Exceptions (documented, with timelines)
@@ -91,8 +93,6 @@ hermetic build selects them (see `presets/lib/hermetic.sh`). Instance
 repositories using these envs must keep `hermetic: "false"` until they are
 migrated:
 
-- **`browser`** — Playwright downloads the Chromium build from the Playwright
-  CDN and installs `chrome-devtools-mcp@latest` (unpinned).
 - **`python`** — pyenv clones from GitHub and compiles Python from source;
   `get-pip.py` bootstrap is also a live download.
 - **`patternfly-mcp`** — `npm install -g` of an unpinned package.

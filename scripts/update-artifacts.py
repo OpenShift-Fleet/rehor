@@ -42,6 +42,9 @@ CONSUMERS = {
     "go1.": ["Dockerfile.runner", "presets/envs/go/install.sh"],
     "golangci-lint-": ["presets/envs/go/install.sh"],
     "grype_": ["presets/envs/container-scan/install.sh"],
+    "chromium-": ["presets/envs/browser/install.sh"],
+    "headless-shell-": ["presets/envs/browser/install.sh"],
+    "ffmpeg-": ["presets/envs/browser/install.sh"],
 }
 
 VERSION_IN_URL = re.compile(r"[/-]v?(\d+\.\d+\.\d+)(?:[/.]|$)")
@@ -107,6 +110,92 @@ def sha256_of(url):
     return h.hexdigest()
 
 
+# --- playwright paired pin -------------------------------------------------
+# The browser preset's artifacts are not independently versioned: the pinned
+# playwright release selects a browsers.json that fixes the chromium and
+# ffmpeg revisions and the Chrome-for-Testing build id in the CDN URLs. The
+# whole family moves together or the browsers silently mismatch the pin.
+
+BROWSER_PRESET = ROOT / "presets/envs/browser/install.sh"
+PW_ENTRY_PREFIXES = ("chromium-", "headless-shell-", "ffmpeg-")
+
+
+def browser_pins_from_preset():
+    """Current (playwright, chromium_rev, ffmpeg_rev, cft) pins in install.sh."""
+    text = BROWSER_PRESET.read_text()
+
+    def pin(name):
+        m = re.search(rf"{name}=(\S+)", text)
+        assert m, f"{name} pin missing from {BROWSER_PRESET}"
+        return m.group(1)
+
+    return pin("PLAYWRIGHT_VERSION"), pin("CHROMIUM_REVISION"), pin("FFMPEG_REVISION"), pin("CFT_VERSION")
+
+
+def latest_browser_pins():
+    """Latest (playwright, chromium_rev, ffmpeg_rev, cft) from npm + browsers.json."""
+    import io
+    import tarfile
+
+    playwright = fetch_json("https://registry.npmjs.org/playwright/latest")["version"]
+    core = fetch_json(f"https://registry.npmjs.org/playwright-core/{playwright}")
+    with (
+        urllib.request.urlopen(core["dist"]["tarball"], timeout=120) as resp,
+        tarfile.open(fileobj=io.BytesIO(resp.read()), mode="r:gz") as tf,
+    ):
+        browsers = json.load(tf.extractfile("package/browsers.json"))
+    revisions = {b["name"]: b for b in browsers["browsers"]}
+    chromium = revisions["chromium"]
+    return playwright, chromium["revision"], revisions["ffmpeg"]["revision"], chromium["browserVersion"]
+
+
+def update_playwright_family(check):
+    """Move the browser preset's paired pins; True if an update exists."""
+    old = browser_pins_from_preset()
+    new = latest_browser_pins()
+    if old == new:
+        return False
+
+    pw_old, rev_old, ff_old, cft_old = old
+    pw_new, rev_new, ff_new, cft_new = new
+    print(f"update available: playwright {pw_old} -> {pw_new}")
+    if check:
+        print(f"    pin: {BROWSER_PRESET.relative_to(ROOT)}")
+        return True
+
+    print(f"updating playwright {pw_old} -> {pw_new}")
+    updated = 0
+    for entry in lock_entries():
+        if not entry["filename"].startswith(PW_ENTRY_PREFIXES):
+            continue
+        updated += 1
+        arch = "linux-arm64" if "arm64" in entry["filename"] else "linux64"
+        shell = "headless-shell-" if entry["filename"].startswith("headless-shell") else "chromium-"
+        if entry["filename"].startswith("ffmpeg-"):
+            new_url = f"https://cdn.playwright.dev/dbazure/download/playwright/builds/ffmpeg/{ff_new}/ffmpeg-linux.zip"
+            new_name = f"ffmpeg-linux-{ff_new}.zip"
+        else:
+            binary = "chrome-headless-shell" if shell == "headless-shell-" else "chrome"
+            new_url = f"https://cdn.playwright.dev/builds/cft/{cft_new}/{arch}/{binary}-{arch}.zip"
+            new_name = f"{shell}{arch}-{rev_new}.zip"
+        checksum = sha256_of(new_url)
+        text = LOCK.read_text()
+        text = text.replace(entry["download_url"], new_url)
+        text = text.replace(f"checksum: sha256:{entry['checksum']}", f"checksum: sha256:{checksum}")
+        text = text.replace(f"filename: {entry['filename']}", f"filename: {new_name}")
+        LOCK.write_text(text)
+
+    text = BROWSER_PRESET.read_text()
+    text = text.replace(f"PLAYWRIGHT_VERSION={pw_old}", f"PLAYWRIGHT_VERSION={pw_new}")
+    text = text.replace(f"CHROMIUM_REVISION={rev_old}", f"CHROMIUM_REVISION={rev_new}")
+    text = text.replace(f"FFMPEG_REVISION={ff_old}", f"FFMPEG_REVISION={ff_new}")
+    text = text.replace(f"CFT_VERSION={cft_old}", f"CFT_VERSION={cft_new}")
+    BROWSER_PRESET.write_text(text)
+    assert updated == 5, f"expected 5 playwright artifacts in the lock, found {updated} — filenames drifted?"
+    print("    5 artifact(s), 1 pinned file(s) updated")
+    return True
+
+
 def lock_entries():
     """Yield (url, checksum, filename) triples from artifacts.lock.yaml."""
     entries, current = [], {}
@@ -134,8 +223,11 @@ def main():
     # one upstream query per source, then group lock entries by version move
     latest_by_url = {}
     updates = {}
+    playwright_update = update_playwright_family(args.check)
     for entry in lock_entries():
         url = entry["download_url"]
+        if "cdn.playwright.dev" in url:
+            continue  # paired pin handled by update_playwright_family()
         if url not in latest_by_url:
             old = url_version(url)
             latest_by_url[url] = latest_version(url, old, token) if old else None
@@ -146,7 +238,7 @@ def main():
         acc["urls"].append(entry)
         acc["files"].update(consumers_for(entry["filename"]))
 
-    if not updates:
+    if not updates and not playwright_update:
         print("artifacts.lock.yaml: up to date")
         return 0
 
@@ -170,7 +262,7 @@ def main():
             path.write_text(path.read_text().replace(old, new))
         print(f"    {len(acc['urls'])} artifact(s), {len(acc['files'])} pinned file(s) updated")
 
-    return 1 if args.check else 0
+    return 1 if args.check and (updates or playwright_update) else 0
 
 
 if __name__ == "__main__":

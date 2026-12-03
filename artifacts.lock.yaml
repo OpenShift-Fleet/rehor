@@ -71,3 +71,24 @@ artifacts:
   - download_url: https://github.com/anchore/grype/releases/download/v0.122.1/grype_0.122.1_linux_arm64.tar.gz
     checksum: sha256:819e5be3d9516432fedb7b6b56df7306c3a16607606dfc05826eefbb00e471da
     filename: grype_0.122.1_linux_arm64.tar.gz
+
+  # Chromium + headless shell + ffmpeg (presets/envs/browser). Paired pin:
+  # the playwright version (presets/envs/browser/install.sh) selects a
+  # browsers.json that fixes the revisions, the Chrome-for-Testing build id
+  # in the URL and the ffmpeg revision. update-artifacts.py moves the whole
+  # family together; the ffmpeg zip is arch-independent.
+  - download_url: https://cdn.playwright.dev/builds/cft/159.0.8154.6/linux64/chrome-linux64.zip
+    checksum: sha256:370601106c1b5619aae5f06f7a3fdc60836486135934779461e2a208d777f596
+    filename: chromium-linux64-1255.zip
+  - download_url: https://cdn.playwright.dev/builds/cft/159.0.8154.6/linux-arm64/chrome-linux-arm64.zip
+    checksum: sha256:4a9ea5f9422e268fff9df19908365b6d1e92da154607d0f90c7138cf6c42ce38
+    filename: chromium-linux-arm64-1255.zip
+  - download_url: https://cdn.playwright.dev/builds/cft/159.0.8154.6/linux64/chrome-headless-shell-linux64.zip
+    checksum: sha256:77a6442fd3c8acd3bef9e1067fc26f5ef464277d22f0e8cb58dc3e4077a3e458
+    filename: headless-shell-linux64-1255.zip
+  - download_url: https://cdn.playwright.dev/builds/cft/159.0.8154.6/linux-arm64/chrome-headless-shell-linux-arm64.zip
+    checksum: sha256:e1262e9f4f244c441dcb54aa0e9abe4cf7b266ab02dc666fd975bd55aba9b3dc
+    filename: headless-shell-linux-arm64-1255.zip
+  - download_url: https://cdn.playwright.dev/dbazure/download/playwright/builds/ffmpeg/1013/ffmpeg-linux.zip
+    checksum: sha256:ee986434d158f74fb5d9c5ff1092026ceedb63f324fe90b5be89460926b7b679
+    filename: ffmpeg-linux-1013.zip
