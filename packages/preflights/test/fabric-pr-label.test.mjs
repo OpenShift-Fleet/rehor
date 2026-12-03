@@ -141,6 +141,31 @@ test("the configured label alone selects PRs regardless of branch or author", as
   );
 });
 
+test("starts for a labeled bot PR and still suppresses already tracked PRs", async () => {
+  const result = await run({
+    tasks: [{ external_key: "pr-label:org/demo#1", status: "pr_open" }],
+    listings: {
+      "org/demo": [
+        pr(1, { headRefName: "bot/RHCLOUD-1", author: { login: "platex-rehor-bot" } }),
+        pr(2, {
+          headRefName: "chore/consolidate-go",
+          author: { login: "red-hat-konflux[bot]" },
+          isCrossRepository: true,
+          maintainerCanModify: true,
+        }),
+      ],
+    },
+  });
+  assert.equal(result.status, "start");
+  const candidates = payloadOf(result).prs;
+  assert.deepEqual(
+    candidates.map(({ number }) => number),
+    [2],
+  );
+  assert.equal(candidates[0].can_push, true);
+  assert.equal(candidates[0].task_key, "pr-label:org/demo#2");
+});
+
 test("a partial listing outage preserves healthy candidates and records failure evidence", async () => {
   const result = await run({
     repos: { gone: { upstream: "https://github.com/org/gone" }, ...REPOS },
