@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { createPreflightRegistry, definePreflight } from "@rehor/preflights";
+import { createAgentStateCache } from "../../preflights/dist/shared/agent-state-cache.js";
 import { loadInstanceRepos, runTsPreflight } from "../dist/preflight-engine-ts.js";
 
 // The engine consumes only the preflights/workflow fields of a profile.
@@ -69,6 +70,45 @@ function fakeRegistry(spec) {
   );
   return { registry: createPreflightRegistry(preflights), calls };
 }
+
+test("overlapping timed-out runs cannot execute a rejected callback later", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const cache = createAgentStateCache();
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const finished = Promise.withResolvers();
+  let callbacks = 0;
+  let sideEffects = 0;
+  const { registry } = fakeRegistry({
+    guarded: (ctx) => cache(ctx, async () => {
+      callbacks++;
+      entered.resolve();
+      await release.promise;
+      sideEffects++;
+      finished.resolve();
+      return { status: "skip", content: "finished" };
+    }).catch((error) => ({ status: "error", content: error.message })),
+  });
+  const options = {
+    profile: profile({ preflights: ["guarded"] }),
+    wiring: wiring({ instanceId: "timeout-fixture" }),
+    registry,
+    entryTimeoutMs: 10,
+  };
+  const first = runTsPreflight(options);
+  await entered.promise;
+  const concurrent = await runTsPreflight(options);
+  assert.equal(concurrent.action, "error");
+  assert.match(concurrent.transcript, /busy; retry later/);
+  t.mock.timers.tick(10);
+  assert.match((await first).transcript, /timed out/);
+  assert.match((await runTsPreflight(options)).transcript, /busy; retry later/);
+  release.resolve();
+  await finished.promise;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(callbacks, 1);
+  assert.equal(sideEffects, 1);
+});
 
 test("invalid configuration fails closed with stable messages before any execution", async () => {
   const { registry, calls } = fakeRegistry({ "needs-params": { status: "skip", content: "" } });

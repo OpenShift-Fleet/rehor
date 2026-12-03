@@ -3,11 +3,10 @@ import type { PersistentStateStore } from "./state.js";
 
 type Entry = {
   store: PersistentStateStore;
-  pending: number;
-  tail: Promise<void>;
+  active: boolean;
 };
 
-/** Create one independent LRU cache and execution queue for a preflight module. */
+/** Create one independent LRU cache for a preflight module. */
 export function createAgentStateCache(): <T>(
   ctx: PreflightRunContext,
   run: (store: PersistentStateStore) => Promise<T>,
@@ -20,7 +19,7 @@ export function createAgentStateCache(): <T>(
     let entry = agents.get(key);
     if (!entry) {
       if (agents.size === 100) {
-        const oldestIdle = [...agents].find(([, candidate]) => candidate.pending === 0);
+        const oldestIdle = [...agents].find(([, candidate]) => !candidate.active);
         if (oldestIdle === undefined) throw new Error("Preflight state cache busy; retry later");
         agents.delete(oldestIdle[0]);
       }
@@ -40,25 +39,19 @@ export function createAgentStateCache(): <T>(
             return values.has(name);
           },
         },
-        pending: 0,
-        tail: Promise.resolve(),
+        active: false,
       };
     }
     // Map insertion order is deterministic, including when hits occur at the same time.
     agents.delete(key);
     agents.set(key, entry);
-    // One active run plus one waiter per agent; no unbounded hidden queue.
-    if (entry.pending >= 2) throw new Error("Preflight state cache busy; retry later");
-    entry.pending++;
-    const operation = entry.tail.then(() => run(entry.store));
-    entry.tail = operation.then(
-      () => undefined,
-      () => undefined,
-    );
+    // Never queue a callback that could run after its caller times out.
+    if (entry.active) throw new Error("Preflight state cache busy; retry later");
+    entry.active = true;
     try {
-      return await operation;
+      return await run(entry.store);
     } finally {
-      entry.pending--;
+      entry.active = false;
     }
   };
 }

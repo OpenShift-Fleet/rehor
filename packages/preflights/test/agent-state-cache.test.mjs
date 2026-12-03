@@ -31,7 +31,7 @@ test("each preflight cache holds 100 agents; hits refresh LRU and other caches s
   assert.equal(await get(first, context("agent-0", { instanceId: "other-instance" })), undefined);
 });
 
-test("active entries are pinned under LRU pressure and same-agent operations serialize", async () => {
+test("active entries are pinned under LRU pressure and same-agent operations are rejected", async () => {
   const cache = createAgentStateCache();
   const gate = Promise.withResolvers();
   const entered = Promise.withResolvers();
@@ -46,15 +46,18 @@ test("active entries are pinned under LRU pressure and same-agent operations ser
     await cache(context(`idle-${i}`), (store) => store.set("marker", i));
   }
   await cache(context("new"), (store) => store.set("marker", "new"));
-  const second = cache(context("active"), (store) => store.get("marker"));
+  let invoked = false;
   await assert.rejects(
-    cache(context("active"), async () => "unexpected"),
+    cache(context("active"), async () => {
+      invoked = true;
+    }),
     /busy/,
   );
   assert.equal(await cache(context("idle-0"), (store) => store.get("marker")), undefined);
   gate.resolve();
   assert.equal(await first, "started");
-  assert.equal(await second, 1);
+  assert.equal(invoked, false);
+  assert.equal(await cache(context("active"), (store) => store.get("marker")), 1);
 });
 
 test("100 active agents block admission without an unbounded overflow queue", async () => {
@@ -83,10 +86,13 @@ test("a failed cache-backed operation releases the agent for retry", async () =>
     await gate.promise;
     throw new Error("failure");
   });
-  const second = cache(context("agent"), async () => "retried");
+  await assert.rejects(
+    cache(context("agent"), async () => "unexpected"),
+    /busy/,
+  );
   gate.resolve();
   await assert.rejects(first, /failure/);
-  assert.equal(await second, "retried");
+  assert.equal(await cache(context("agent"), async () => "retried"), "retried");
 });
 
 test("explicit state stores bypass cache serialization", async () => {
@@ -128,7 +134,9 @@ test("concurrent weekly runs send once per agent without blocking another agent 
   const run = (agent) => weekly.run(context(agent, { proxy, slack }), weekly.input.parse({}));
   const first = run("active-weekly");
   await entered.promise;
-  const second = run("active-weekly");
+  const second = await run("active-weekly");
+  assert.equal(second.status, "error");
+  assert.match(second.content, /busy; retry later/);
   const other = await run("other-weekly");
   assert.equal(other.status, "skip");
   assert.equal(sent, 2);
@@ -145,7 +153,7 @@ test("concurrent weekly runs send once per agent without blocking another agent 
   );
   gate.resolve();
   assert.equal((await first).status, "skip");
-  assert.match((await second).content, /already announced/);
+  assert.match((await run("active-weekly")).content, /already announced/);
   assert.equal(sent, 2);
 });
 
