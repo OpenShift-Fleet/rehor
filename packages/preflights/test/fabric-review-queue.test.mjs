@@ -642,18 +642,67 @@ test("a same-SHA resume restores the tracked ledger and starts", async () => {
   assert.deepEqual(result.writes, []);
 });
 
-test("a matching pending review publication reaches the start hand-off", async () => {
-  const pendingBody = ledgerBody({ pr: 1, updateCount: 2 });
-  const pending = {
-    repo,
-    pr: 1,
-    head_sha: head,
-    base_sha: base,
-    operation: "review",
-    publication_body: pendingBody,
-    publication_json: { body: pendingBody },
-    update_count: 2,
+test("a corrupt same-revision pending publication stays parked across queue scans", async () => {
+  // Cycles 89561 and 89554 repeatedly dispatched this work kind and retry
+  // mode; the runner rejected the prepared publication's digest.
+  const pending = pendingPublication("review");
+  const task = {
+    ...tracked,
+    metadata: {
+      ...tracked.metadata,
+      pending_publication: {
+        ...pending,
+        publication_sha256: "0".repeat(64),
+      },
+    },
   };
+  for (let scan = 0; scan < 2; scan++) {
+    const result = await run({ task, labelEvent: false });
+    assert.equal(result.status, "skip");
+    assert.match(result.content, /org\/repo#1.*Pending prepared publication digest does not match/);
+    assert.deepEqual(result.writes, []);
+  }
+  const unrelated = await run({ tasks: [task], numbers: [1, 2] });
+  assert.equal(unrelated.status, "start");
+  assert.equal(JSON.parse(unrelated.content).work.number, 2);
+
+  task.metadata.pending_publication = pending;
+  const recovered = await run({ task, labelEvent: false });
+  assert.equal(recovered.status, "start");
+  const { work } = JSON.parse(recovered.content);
+  assert.equal(work.kind, "resume");
+  assertRestoreReference(work, { reviewId: 42, pending: true });
+});
+
+test("an unrecoverable pending bundle cannot fall back to the submitted ledger", async () => {
+  const pending = pendingPublication("review");
+  const corrupt = [
+    [{ ...pending, publication_artifacts: null }, /no supported artifact bundle/],
+    [
+      {
+        ...pending,
+        publication_artifacts: {
+          ...pending.publication_artifacts,
+          artifacts: { ...pending.publication_artifacts.artifacts, inline_comments: [] },
+        },
+      },
+      /artifact digest does not match/,
+    ],
+    [{ ...pending, update_count: 3 }, /ledger does not match its revision or count/],
+  ];
+  for (const [publication, reason] of corrupt) {
+    const result = await run({
+      task: { ...tracked, metadata: { ...tracked.metadata, pending_publication: publication } },
+      labelEvent: false,
+    });
+    assert.equal(result.status, "skip");
+    assert.match(result.content, reason);
+    assert.deepEqual(result.writes, []);
+  }
+});
+
+test("a matching pending review publication reaches the start hand-off", async () => {
+  const pending = pendingPublication("review");
   const submitted = await run({
     task: { ...labelTracked, metadata: { ...labelTracked.metadata, pending_publication: pending } },
   });
@@ -687,6 +736,15 @@ test("a matching pending review publication reaches the start hand-off", async (
   assert.equal(resumed.status_review_id, 42);
   assert.equal(resumed.update_count, 2);
   assert.equal(resumed.ignore_review_id, undefined);
+
+  const olderDraft = await run({
+    task: { ...tracked, metadata: { ...tracked.metadata, pending_publication: pending } },
+    review: { id: 42, user: { login: bot }, state: "PENDING", body: "", commit_id: "c".repeat(40) },
+    labelEvent: false,
+  });
+  assert.equal(olderDraft.status, "skip");
+  assert.match(olderDraft.content, /Tracked pending review targets another head/);
+  assert.deepEqual(olderDraft.writes, []);
 });
 
 test("a stale pending publication is skipped, never an error", async () => {
@@ -1336,10 +1394,10 @@ test("a verify command without a durable ledger waits with an actionable reason"
 });
 
 test("a matching pending publication marks the restored start for the CLI retry path", async () => {
-  const pendingBody = ledgerBody({ pr: 1, updateCount: 2 });
+  const task = pendingVerifyTask();
   const result = await run({
-    task: pendingVerifyTask(pendingBody),
-    reviewBody: pendingBody,
+    task,
+    reviewBody: task.metadata.pending_publication.publication_body,
     labelEvent: false,
     issueComments: [comment(30, "member", "/review-bot verify", "2026-11-23T10:30:00Z")],
     members: ["member"],
@@ -1351,8 +1409,55 @@ test("a matching pending publication marks the restored start for the CLI retry 
   assert.equal(work.update_count, 2);
 });
 
+const risk = {
+  base_sha: base,
+  evidence_files: ["api.py"],
+  explanation: "Příkaz changes one permission 🛠.",
+  head_sha: head,
+  risk: "low",
+};
+
+const digest = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
+function pendingPublication(operation) {
+  const body = ledgerBody({ pr: 1, updateCount: 2, risk });
+  // Keys are inserted in Python canonical sort order before hashing. Include
+  // non-ASCII text, nesting, and an integer in the prepared artifact data.
+  const publication = { body, finding_statuses: [], rejected_findings: [] };
+  const artifacts = {
+    ledger: [],
+    inline_comments: [{ body: "Změna 🛠", line: 3, path: "api.py" }],
+    context_question_comments: null,
+    context_response_comments: null,
+    risk_assessment: risk,
+    comment_links: null,
+  };
+  return {
+    repo,
+    pr: 1,
+    head_sha: head,
+    base_sha: base,
+    operation,
+    publication_body: body,
+    publication_json: {
+      rejected_findings: publication.rejected_findings,
+      finding_statuses: publication.finding_statuses,
+      body,
+    },
+    publication_sha256: digest(publication),
+    publication_artifacts: {
+      version: 1,
+      artifacts,
+      sha256: Object.fromEntries(
+        Object.entries(artifacts).map(([name, value]) => [name, digest(value)]),
+      ),
+    },
+    update_count: 2,
+  };
+}
+
 /** A pr_open verify task with a full matching pending publication retry. */
-const pendingVerifyTask = (pendingBody) => ({
+const pendingVerifyTask = () => ({
   external_key: taskKey,
   source_type: "github",
   instance_id: instanceId,
@@ -1362,16 +1467,7 @@ const pendingVerifyTask = (pendingBody) => ({
     last_reviewed_sha: head,
     last_reviewed_base_sha: base,
     last_seen_updated_at: "2026-11-23T10:00:00Z",
-    pending_publication: {
-      repo,
-      pr: 1,
-      head_sha: head,
-      base_sha: base,
-      operation: "verify",
-      publication_body: pendingBody,
-      publication_json: { body: pendingBody },
-      update_count: 2,
-    },
+    pending_publication: pendingPublication("verify"),
   },
 });
 
@@ -1384,22 +1480,15 @@ test("an invalid tracked review ID fails safely instead of emitting a restore re
   assert.deepEqual(result.writes, []);
 });
 
-test("a pending publication without a tracked review ID waits for recovery", async () => {
-  // A matching pending publication must never produce a restore reference
-  // the runner CLI cannot invoke: without metadata.review_id the pending
-  // without a tracked id the runner cannot restore it, so recovery requires
-  // consent instead of emitting an unusable reference.
-  const body = ledgerBody({ pr: 1, updateCount: 2 });
-  const task = pendingVerifyTask(body);
+test("a pending publication without a tracked review ID stays parked", async () => {
+  const task = pendingVerifyTask();
   delete task.metadata.review_id;
   task.metadata.last_reviewed_sha = "c".repeat(40);
   task.metadata.review_label_event_id = 1;
-  const result = await run({ task, reviewBody: body });
+  const result = await run({ task });
   assert.equal(result.status, "skip");
-  assert.match(
-    result.content,
-    /Waiting for organization-member ledger-recovery decisions on org\/repo#1/,
-  );
+  assert.match(result.content, /org\/repo#1.*Pending publication has no tracked review ID/);
+  assert.deepEqual(result.writes, []);
 });
 
 // Python parity goldens: static expected outcomes generated once from the
@@ -1486,7 +1575,14 @@ for (const [name, entry] of Object.entries(goldenFile)) {
   if (name === "provenance") continue;
   test(`Python golden parity: ${name}`, async () => {
     const tsResult = await goldenRun(entry.scenario);
-    assertPythonParity(entry.python, tsResult);
+    if (name === "a pending-publication resume") {
+      // The historical golden predates publication digests and artifacts.
+      // That incomplete retry cannot be restored by the current runner.
+      assert.equal(tsResult.status, "skip");
+      assert.match(tsResult.content, /Pending prepared publication digest does not match/);
+    } else {
+      assertPythonParity(entry.python, tsResult);
+    }
     assert.deepEqual(pythonCommentWrites(entry.python.writes), tsCommentWrites(tsResult.writes));
   });
 }
@@ -1512,10 +1608,10 @@ test("restored starts satisfy the runner-restoration CLI's input contract", asyn
   assert.match(work.base_sha, /^[0-9a-f]{40}$/);
   assert.equal(work.ledger_restore_pending, undefined);
 
-  const pendingBody = ledgerBody({ pr: 1, updateCount: 2 });
+  const task = pendingVerifyTask();
   const pending = await run({
-    task: pendingVerifyTask(pendingBody),
-    reviewBody: pendingBody,
+    task,
+    reviewBody: task.metadata.pending_publication.publication_body,
     labelEvent: false,
     issueComments: [comment(30, "member", "/review-bot verify", "2026-11-23T10:30:00Z")],
     members: ["member"],

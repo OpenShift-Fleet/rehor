@@ -1,3 +1,4 @@
+import type { BlockedRetry } from "../../shared/blocked-retry.js";
 import { fmtComments, fmtTaskHeader, getTaskPrs } from "../../shared/format.js";
 import type { JiraClient, JiraComment, JiraIssue } from "../../shared/jira.js";
 import type { MemoryTask } from "../../shared/memory-server.js";
@@ -156,6 +157,7 @@ export interface TriageOptions {
   readonly repos: ProjectReposMap;
   /** Interrupted-retry cooldown in minutes (`interrupted_retry_minutes`). */
   readonly retryMinutes: number;
+  readonly checkBlockedRetry?: BlockedRetry["check"];
   /**
    * jira-sprint and jira-kanban exempt tasks whose last step was
    * `investigation_posted` from the interrupted bucket; jira-triage (the
@@ -189,7 +191,7 @@ export async function triageActiveTasks(
     const lastAddressed = task.last_addressed ?? "";
     const kind: TaskTriageKind = hasNewJiraFeedback(allComments, lastAddressed)
       ? "feedback"
-      : isInterruptedTask(task, metadata, prs, options)
+      : isInterruptedTask(task, metadata, prs, options, allComments)
         ? "interrupted"
         : "clean";
     triaged.push({
@@ -215,6 +217,7 @@ function isInterruptedTask(
   metadata: Record<string, unknown>,
   prs: readonly unknown[],
   options: TriageOptions,
+  comments: readonly JiraComment[],
 ): boolean {
   if (task.status !== "in_progress") return false;
   if (task.pr_number) return false;
@@ -223,11 +226,18 @@ function isInterruptedTask(
   if (options.investigationStepExempt && metadata.last_step === "investigation_posted") {
     return false;
   }
-  if (
-    pyTruthy(metadata.blockers) &&
-    !interruptedRetryDue(task, { retryMinutes: options.retryMinutes })
-  ) {
-    return false;
-  }
-  return true;
+  const hasBlockers = pyTruthy(metadata.blockers);
+  // Without last_addressed Jira has no feedback cursor. A new human comment
+  // can still wake a blocked resume via the observed comment timestamps.
+  const evidence =
+    options.checkBlockedRetry && hasBlockers && !task.last_addressed
+      ? comments
+          .filter((comment) => !hasStructuredBotMarkers(comment.body ?? ""))
+          .map((comment) => comment.created)
+          .sort()
+      : undefined;
+  const retry = options.checkBlockedRetry?.(task, "interrupted", hasBlockers ? evidence : null);
+  if (!hasBlockers) return true;
+  if (retry === "waiting") return false;
+  return retry === "due" || interruptedRetryDue(task, { retryMinutes: options.retryMinutes });
 }

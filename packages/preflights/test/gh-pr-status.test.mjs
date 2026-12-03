@@ -434,6 +434,8 @@ const prFixtureFetch =
                 : {
                     state: pr.state,
                     mergeable: pr.mergeable,
+                    headRefOid: pr.headRefOid,
+                    baseRefOid: pr.baseRefOid,
                     reviewDecision: pr.reviewDecision ?? null,
                     url: pr.url ?? null,
                     title: pr.title ?? null,
@@ -445,6 +447,7 @@ const prFixtureFetch =
                           __typename: "CheckRun",
                           name: entry.name,
                           conclusion: entry.conclusion,
+                          completedAt: entry.completedAt,
                           detailsUrl: entry.detailsUrl ?? null,
                         })),
                       },
@@ -477,6 +480,68 @@ const fixtureMemoryClient = (tasks) =>
     baseUrl: "http://memory:8080",
     fetch: async () => jsonResponse({ items: tasks }),
   });
+
+// Sanitized Dec 2 regression shape: a recorded Buildah blocker, failing CI,
+// and conflicts on the same PR. No transcript text drives classification.
+test("unchanged blocked PR skips while new CI, revision, feedback and merge still start", async () => {
+  const task = {
+    id: 1,
+    external_key: "TEST-1",
+    status: "pr_open",
+    repo: "org/repo",
+    pr_number: 42,
+    last_addressed: "2026-12-02T10:00:00Z",
+    metadata: { blockers: ["Buildah unshare: operation not permitted"] },
+  };
+  const run = (pr, comments) =>
+    ghPrStatus.run(
+      createPreflightRunContext({
+        instanceId: "framework",
+        memory: fixtureMemoryClient([task]),
+        proxy: { baseUrl: "https://proxy.example", fetch: prFixtureFetch(pr, comments) },
+      }),
+      ghPrStatus.input.parse({ blocked_retry_minutes: 120 }),
+    );
+  const failure = { name: "build", conclusion: "FAILURE", completedAt: "2026-12-02T09:55:00Z" };
+  const secondCheck = { ...failure, name: "unit-tests" };
+  const pr = {
+    ...makePr({ mergeable: "CONFLICTING", checks: [failure, secondCheck] }),
+    headRefOid: "head-1",
+    baseRefOid: "base-1",
+  };
+  assert.equal((await run(pr)).status, "start");
+  assert.equal((await run({ ...pr, statusCheckRollup: [secondCheck, failure] })).status, "skip");
+  // New CI attempt wakes the task even while the conflict stays unchanged.
+  const rerun = {
+    ...pr,
+    statusCheckRollup: [{ ...failure, completedAt: "2026-12-02T10:05:00Z" }, secondCheck],
+  };
+  assert.match((await run(rerun)).content, /### CI FAILING/);
+  assert.equal((await run(rerun)).status, "skip");
+  const rebased = { ...rerun, headRefOid: "head-2", statusCheckRollup: [] };
+  assert.match((await run(rebased)).content, /### CONFLICTS/);
+  assert.equal((await run(rebased)).status, "skip");
+  assert.match(
+    (await run(rebased, [{ a: "reviewer", t: "2026-12-02T10:10:00Z", b: "New guidance" }])).content,
+    /### FEEDBACK/,
+  );
+  assert.match(
+    (
+      await run({
+        ...rebased,
+        reviews: [
+          {
+            author: { login: "reviewer" },
+            state: "CHANGES_REQUESTED",
+            submittedAt: "2026-12-02T10:11:00Z",
+          },
+        ],
+      })
+    ).content,
+    /### FEEDBACK/,
+  );
+  assert.match((await run({ ...rebased, state: "MERGED" })).content, /### MERGED/);
+});
 
 test("no active tasks skips with the capacity summary", async () => {
   const state = createRunState();

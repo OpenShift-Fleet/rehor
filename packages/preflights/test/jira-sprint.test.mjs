@@ -81,6 +81,46 @@ test("no active tasks and no candidates returns skip", async () => {
   assert.match(result.content, /No eligible work/);
 });
 
+// Sanitized Dec 2 interrupted-resume shape: blocker lives in current task
+// metadata. A metadata-only update need not have stamped last_addressed.
+test("unchanged blocked Jira resume is paced and new Jira feedback still starts", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-02T10:15:00Z") });
+  const task = activeTask({
+    external_key: "TEST-1",
+    last_addressed: null,
+    metadata: { blockers: ["Xvfb missing"] },
+  });
+  const run = (task, comments = []) =>
+    runSprint(
+      createTestContext({
+        instanceId: "framework-blocked-retry",
+        tasks: [task],
+        issues: { "TEST-1": { ...cleanJiraEntry, comments } },
+        search: async () => [],
+      }),
+      { blocked_retry_minutes: 120 },
+    );
+  assert.match((await run(task)).content, /### INTERRUPTED/);
+  assert.equal((await run(task)).status, "skip");
+  t.mock.timers.tick(120 * 60_000);
+  assert.match((await run(task)).content, /### INTERRUPTED/);
+  const comment = {
+    author: { displayName: "Reviewer" },
+    created: "2026-12-02T10:10:00Z",
+    body: "New guidance",
+  };
+  assert.match((await run(task, [comment])).content, /### INTERRUPTED/);
+  assert.equal((await run(task, [comment])).status, "skip");
+  assert.match(
+    (await run({ ...task, last_addressed: "2026-12-02T10:00:00Z" }, [comment])).content,
+    /### JIRA FEEDBACK/,
+  );
+  assert.match(
+    (await run({ ...task, metadata: { blockers: ["different missing tool"] } })).content,
+    /### INTERRUPTED/,
+  );
+});
+
 test("no active tasks with candidates returns start", async () => {
   const ctx = createTestContext({
     tasks: [],
