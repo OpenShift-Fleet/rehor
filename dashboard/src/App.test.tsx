@@ -30,10 +30,12 @@ vi.mock("./hooks/useWebSocket", () => ({
 
 vi.mock("./api", () => ({
   fetchInstances: vi.fn(),
+  fetchCycleRunsByTask: vi.fn(),
+  fetchTasks: vi.fn(),
   fetchStats: vi.fn(),
 }));
 
-import { fetchInstances, fetchStats } from "./api";
+import { fetchCycleRunsByTask, fetchInstances, fetchStats, fetchTasks } from "./api";
 
 const mockFetchInstances = vi.mocked(fetchInstances);
 const mockFetchStats = vi.mocked(fetchStats);
@@ -65,7 +67,21 @@ async function renderApp() {
   });
 }
 
-describe("App WebSocket event handling", () => {
+const framework = {
+  ...baseInstance,
+  instance_id: "Řehoř Hrubý z Jelení",
+  handle: "devbot-framework",
+  jira_label: "hcc-ai-bot",
+};
+const manager = {
+  ...baseInstance,
+  instance_id: "Karel Čtvrtý",
+  handle: "devbot-framework-manager",
+  jira_label: "hcc-ai-manager",
+};
+const searchInput = () => screen.getByRole("combobox", { name: /search instances/i });
+
+describe("App instance navigation and WebSocket events", () => {
   beforeEach(() => {
     // Node's experimental localStorage global is undefined under jsdom; the
     // ThemeSelector rendered by the app shell needs a working one.
@@ -77,7 +93,10 @@ describe("App WebSocket event handling", () => {
     });
     vi.clearAllMocks();
     wsHarness.reset();
-    mockFetchInstances.mockResolvedValue([baseInstance]);
+    window.history.replaceState(null, "", "#/instances");
+    mockFetchInstances.mockReset().mockResolvedValue([baseInstance]);
+    vi.mocked(fetchTasks).mockResolvedValue({ tasks: [] });
+    vi.mocked(fetchCycleRunsByTask).mockResolvedValue({ groups: [] });
     mockFetchStats.mockResolvedValue({ tasks: {}, memories: { total: 3 } });
   });
 
@@ -107,7 +126,7 @@ describe("App WebSocket event handling", () => {
 
     // The App-level merge is visible through the instance selector: the known
     // instance is updated and the unknown one is appended.
-    await userEvent.click(screen.getByRole("button", { name: /all instances/i }));
+    await userEvent.click(searchInput());
     expect(screen.getByText("bot-alpha — WORKING")).toBeInTheDocument();
     expect(screen.getByText("bot-beta — WORKING")).toBeInTheDocument();
   });
@@ -142,5 +161,128 @@ describe("App WebSocket event handling", () => {
     });
     expect(mockFetchInstances).toHaveBeenCalledTimes(4);
     expect(mockFetchStats).toHaveBeenCalledTimes(2);
+  });
+
+  it("finds a configured Jira label and opens that instance with the keyboard", async () => {
+    mockFetchInstances.mockResolvedValue([framework, manager, baseInstance]);
+    await renderApp();
+    await act(async () => {
+      wsHarness.emit({
+        type: "bot_status",
+        data: { instance_id: framework.instance_id, state: "working" },
+        timestamp: 1,
+      });
+    });
+    const user = userEvent.setup();
+    await user.click(searchInput());
+    await user.type(searchInput(), "HCC-AI-BOT");
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+    expect(screen.getByRole("option", { name: /Řehoř.*hcc-ai-bot.*WORKING/ })).toBeInTheDocument();
+    await user.keyboard("{Enter}");
+    expect(searchInput()).toHaveAttribute("aria-expanded", "false");
+    await waitFor(() =>
+      expect(fetchTasks).toHaveBeenCalledWith(
+        expect.objectContaining({ instance_id: framework.instance_id }),
+      ),
+    );
+    expect(window.location.hash).toBe(
+      `#/instances/${encodeURIComponent(framework.instance_id)}/tasks`,
+    );
+  });
+
+  it("shows all shared-label matches without choosing one", async () => {
+    mockFetchInstances.mockResolvedValue([
+      framework,
+      { ...manager, jira_label: "hcc-ai-bot" },
+      baseInstance,
+    ]);
+    await renderApp();
+    const user = userEvent.setup();
+    await user.click(searchInput());
+    await user.type(searchInput(), "hcc-ai-bot");
+    expect(screen.getAllByRole("option")).toHaveLength(2);
+    await user.keyboard("{Enter}");
+    expect(window.location.hash).toBe("#/instances");
+    await user.keyboard("{Escape}");
+    await user.type(searchInput(), "bot-alpha");
+    expect(screen.getByRole("option", { name: /bot-alpha/ })).toBeInTheDocument();
+  });
+
+  it("waits for the catalog, then preserves the tab and query with an exact Unicode ID", async () => {
+    window.history.replaceState(null, "", "#/i/devbot-framework/cycles?cycle=42");
+    const historyLength = window.history.length;
+    let resolveCatalog!: (instances: BotInstance[]) => void;
+    mockFetchInstances.mockReturnValue(
+      new Promise((resolve) => {
+        resolveCatalog = resolve;
+      }),
+    );
+    render(<App />);
+    expect(screen.getByText(/loading instances/i)).toBeInTheDocument();
+    expect(fetchCycleRunsByTask).not.toHaveBeenCalled();
+    await act(async () => resolveCatalog([framework]));
+    await waitFor(() =>
+      expect(fetchCycleRunsByTask).toHaveBeenCalledWith({ instance_id: framework.instance_id }),
+    );
+    expect(window.location.hash).toBe(
+      `#/instances/${encodeURIComponent(framework.instance_id)}/cycles?cycle=42`,
+    );
+    expect(window.history.length).toBe(historyLength);
+  });
+
+  it("retries a failed catalog load and defaults a bare handle to Tasks", async () => {
+    window.history.replaceState(null, "", "#/i/devbot-framework");
+    mockFetchInstances
+      .mockRejectedValueOnce(new Error("unavailable"))
+      .mockResolvedValue([framework]);
+    render(<App />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/could not load instances/i);
+    expect(fetchTasks).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(fetchTasks).toHaveBeenCalledWith(
+        expect.objectContaining({ instance_id: framework.instance_id }),
+      ),
+    );
+    expect(window.location.hash).toBe(
+      `#/instances/${encodeURIComponent(framework.instance_id)}/tasks`,
+    );
+  });
+
+  it("links to a configured handle from the instance overview", async () => {
+    mockFetchInstances.mockResolvedValue([framework]);
+    render(<App />);
+    const link = await screen.findByRole("link", { name: "devbot-framework" });
+    expect(link).toHaveAttribute("href", "#/i/devbot-framework");
+    await userEvent.click(link);
+    await waitFor(() =>
+      expect(fetchTasks).toHaveBeenCalledWith(
+        expect.objectContaining({ instance_id: framework.instance_id }),
+      ),
+    );
+  });
+
+  it("does not route Jira labels or request global data for unknown handles", async () => {
+    window.history.replaceState(null, "", "#/i/hcc-ai-bot");
+    mockFetchInstances.mockResolvedValue([framework]);
+    render(<App />);
+    expect(await screen.findByText(/unknown or unavailable instance handle/i)).toBeInTheDocument();
+    expect(fetchTasks).not.toHaveBeenCalled();
+    expect(screen.queryByRole("navigation", { name: "Global navigation" })).not.toBeInTheDocument();
+  });
+
+  it("opens legacy ID bookmarks even if the instance catalog is unavailable", async () => {
+    window.history.replaceState(
+      null,
+      "",
+      `#/instances/${encodeURIComponent(framework.instance_id)}/tasks`,
+    );
+    mockFetchInstances.mockRejectedValue(new Error("unavailable"));
+    render(<App />);
+    await waitFor(() =>
+      expect(fetchTasks).toHaveBeenCalledWith(
+        expect.objectContaining({ instance_id: framework.instance_id }),
+      ),
+    );
   });
 });

@@ -37,6 +37,9 @@ parameters:
 - name: DASHBOARD_URL
   description: public hostname for the memory server dashboard
   required: true
+- name: INSTANCE_NAVIGATION
+  description: Optional JSON list of Memory Server instance IDs, deployment handles, and Jira filter labels
+  value: "[]"
 - name: OUTCOMES_URL
   description: public hostname for the read-only task-outcome metrics Route (port 8081)
   required: true
@@ -225,6 +228,8 @@ objects:
             name: metrics
             protocol: TCP
           env:
+          - name: INSTANCE_NAVIGATION
+            value: ${INSTANCE_NAVIGATION}
           - name: PGSQL_HOSTNAME
             valueFrom:
               secretKeyRef:

@@ -1,15 +1,11 @@
 import {
+  Button,
   Label,
   Masthead,
   MastheadMain,
-  MenuToggle,
-  MenuToggleElement,
   Nav,
   NavItem,
   NavList,
-  Select,
-  SelectList,
-  SelectOption,
   Toolbar,
   ToolbarContent,
   ToolbarGroup,
@@ -24,18 +20,18 @@ import {
   Route,
   Routes,
   useLocation,
-  useNavigate,
+  useMatch,
   useParams,
 } from "react-router-dom";
 import { fetchInstances, fetchStats } from "./api";
 import BotBanner from "./components/BotBanner";
 import ErrorBoundary from "./components/ErrorBoundary";
+import InstanceSelector from "./components/InstanceSelector";
 import ThemeSelector from "./components/ThemeSelector";
 import Toasts from "./components/Toasts";
 import { useDebouncedCallback } from "./hooks/useDebouncedCallback";
 import { useWS, WSProvider } from "./hooks/useWebSocket";
 import type { BotInstance } from "./types";
-import { effectiveState } from "./utils";
 
 const Instances = lazy(() => import("./pages/Instances"));
 const Tasks = lazy(() => import("./pages/Tasks"));
@@ -46,65 +42,9 @@ const EmbeddingMap = lazy(() => import("./pages/EmbeddingMap"));
 const ArchivedTasks = lazy(() => import("./pages/ArchivedTasks"));
 const CycleRuns = lazy(() => import("./pages/CycleRuns"));
 
-function InstanceSelector({
-  instances,
-  currentId,
-}: {
-  instances: BotInstance[];
-  currentId?: string;
-}) {
-  const navigate = useNavigate();
-  const location = useLocation();
-  const [isOpen, setIsOpen] = useState(false);
-
-  const handleSelect = (_e: any, val: string | number | undefined) => {
-    const value = String(val);
-    setIsOpen(false);
-    if (value === "__global__") {
-      navigate("/tasks");
-    } else if (value === "__instances__") {
-      navigate("/instances");
-    } else {
-      const subPath = location.pathname.match(/\/instances\/[^/]+\/(.*)/)?.[1] || "tasks";
-      navigate(`/instances/${encodeURIComponent(value)}/${subPath}`);
-    }
-  };
-
-  const currentLabel = currentId
-    ? instances.find((i) => i.instance_id === currentId)?.instance_id || currentId
-    : "All instances";
-
-  return (
-    <Select
-      isOpen={isOpen}
-      selected={currentId || "__global__"}
-      onSelect={handleSelect}
-      onOpenChange={setIsOpen}
-      toggle={(toggleRef: React.Ref<MenuToggleElement>) => (
-        <MenuToggle ref={toggleRef} onClick={() => setIsOpen(!isOpen)} isExpanded={isOpen}>
-          {currentLabel}
-        </MenuToggle>
-      )}
-    >
-      <SelectList>
-        <SelectOption value="__global__">All instances</SelectOption>
-        <SelectOption value="__instances__">Overview</SelectOption>
-        {instances.map((inst) => {
-          const state = effectiveState(inst);
-          return (
-            <SelectOption key={inst.instance_id} value={inst.instance_id}>
-              {inst.instance_id} — {state.toUpperCase()}
-            </SelectOption>
-          );
-        })}
-      </SelectList>
-    </Select>
-  );
-}
-
 function InstanceScoped() {
   const { id } = useParams<{ id: string }>();
-  const instanceId = decodeURIComponent(id || "");
+  const instanceId = id || "";
   const base = `/instances/${encodeURIComponent(instanceId)}`;
 
   return (
@@ -150,17 +90,56 @@ function InstanceScoped() {
   );
 }
 
+type InstanceCatalog = "loading" | "ready" | "error";
+
+function InstanceHandleRoute({
+  instances,
+  catalog,
+  retry,
+}: {
+  instances: BotInstance[];
+  catalog: InstanceCatalog;
+  retry: () => void;
+}) {
+  const { handle } = useParams();
+  const { pathname, search } = useLocation();
+  if (catalog === "loading") return <p role="status">Loading instances…</p>;
+  if (catalog === "error") {
+    return (
+      <div role="alert">
+        Could not load instances. <Button onClick={retry}>Retry</Button>
+      </div>
+    );
+  }
+  const instance = instances.find((item) => item.handle === handle);
+  if (!instance) {
+    return (
+      <p role="status">
+        Unknown or unavailable instance handle. <Link to="/instances">Instance overview</Link>
+      </p>
+    );
+  }
+  const tab = pathname.match(/^\/i\/[^/]+\/(.+)$/)?.[1] || "tasks";
+  return (
+    <Navigate
+      to={`/instances/${encodeURIComponent(instance.instance_id)}/${tab}${search}`}
+      replace
+    />
+  );
+}
+
 function AppInner() {
   const [stats, setStats] = useState<{ tasks: number; memories: number }>({
     tasks: 0,
     memories: 0,
   });
   const [instances, setInstances] = useState<BotInstance[]>([]);
+  const [catalog, setCatalog] = useState<InstanceCatalog>("loading");
   const { connected, onEvent } = useWS();
   const location = useLocation();
 
-  const instanceMatch = location.pathname.match(/\/instances\/([^/]+)/);
-  const currentInstanceId = instanceMatch ? decodeURIComponent(instanceMatch[1]) : undefined;
+  const currentInstanceId = useMatch("/instances/:id/*")?.params.id;
+  const handleMatch = useMatch("/i/:handle/*");
   const currentInstance = instances.find((i) => i.instance_id === currentInstanceId);
 
   const loadStats = useCallback(async () => {
@@ -181,8 +160,9 @@ function AppInner() {
   const loadInstances = useCallback(async () => {
     try {
       setInstances(await fetchInstances());
+      setCatalog("ready");
     } catch {
-      // ignore
+      setCatalog((status) => (status === "ready" ? status : "error"));
     }
   }, []);
 
@@ -293,7 +273,7 @@ function AppInner() {
         <Toasts />
 
         <main>
-          {!currentInstanceId && (
+          {!currentInstanceId && !handleMatch && (
             <Nav variant="horizontal" aria-label="Global navigation">
               <NavList>
                 <NavItem>
@@ -324,6 +304,19 @@ function AppInner() {
             <Suspense fallback={null}>
               <Routes>
                 <Route path="/instances/:id/*" element={<InstanceScoped />} />
+                <Route
+                  path="/i/:handle/*"
+                  element={
+                    <InstanceHandleRoute
+                      instances={instances}
+                      catalog={catalog}
+                      retry={() => {
+                        setCatalog("loading");
+                        void loadInstances();
+                      }}
+                    />
+                  }
+                />
                 <Route path="/instances" element={<Instances />} />
                 <Route path="/tasks" element={<Tasks />} />
                 <Route path="/archived" element={<ArchivedTasks />} />

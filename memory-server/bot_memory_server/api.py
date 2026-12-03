@@ -14,6 +14,7 @@ from starlette.responses import JSONResponse, Response
 from .db import get_pool
 from .embeddings import embed
 from .events import Event, bus
+from .instance_navigation import get_instance_navigation
 from .task_outcomes import TaskArchiveError, archive_task
 from .tools.tasks import ACTIVE_STATUSES
 
@@ -614,7 +615,7 @@ async def api_instances(request: Request) -> JSONResponse:
     )
     counts_map = {r["instance_id"]: r["active"] for r in task_counts}
 
-    result = [_instance_row(r, counts_map.get(r["instance_id"], 0)) for r in instance_rows]
+    result = [_instance_row(row, counts_map.get(row["instance_id"], 0)) for row in instance_rows]
     return JSONResponse(result)
 
 
@@ -630,6 +631,7 @@ def _instance_row(r, active_tasks: int = 0) -> dict:
         "updated_at": r["updated_at"].isoformat(),
         "active_tasks": active_tasks,
         "max_tasks": 10,
+        **get_instance_navigation().get(r["instance_id"], {}),
         "idle_consecutive_cycles": r.get("idle_consecutive_cycles") or 0,
         "last_idle_reminder_sent_at": (
             r["last_idle_reminder_sent_at"].isoformat() if r.get("last_idle_reminder_sent_at") else None

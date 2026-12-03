@@ -9,7 +9,9 @@ export async function fetchBotStatus() {
 }
 
 export async function fetchInstances(): Promise<BotInstance[]> {
-  return (await fetch("/api/instances")).json();
+  const response = await fetch("/api/instances");
+  if (!response.ok) throw new Error(`Failed to load instances (${response.status})`);
+  return response.json();
 }
 
 export async function fetchTasks(params: {
