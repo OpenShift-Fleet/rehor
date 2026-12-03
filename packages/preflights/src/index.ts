@@ -32,6 +32,7 @@ export type {
   InvalidPreflightEntry,
   PreflightErrorResult,
   PreflightExecutionResult,
+  PreflightLogDiagnostic,
   PreflightSkipResult,
   PreflightStartResult,
 } from "./core/results.js";

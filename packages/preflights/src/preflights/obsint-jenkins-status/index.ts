@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { definePreflight } from "../../core/registry.js";
-import type { PreflightExecutionResult } from "../../core/results.js";
+import type { PreflightExecutionResult, PreflightLogDiagnostic } from "../../core/results.js";
 import type { JenkinsBuildDetail, JenkinsClient, JenkinsJob } from "../../shared/jenkins.js";
 import type { MemoryServerClient } from "../../shared/memory-server.js";
 import type { PreflightRunContext } from "../../shared/run-context.js";
@@ -115,6 +115,7 @@ export async function runObsintJenkinsStatus(
     return {
       status: "skip",
       content: "Pre-flight: Jenkins instances unavailable or invalid. Skipping cycle.",
+      logDiagnostic: "jenkins_unavailable",
     };
   }
   // Only the initial snapshot controls cleanup. Later detail-fetch errors
@@ -133,6 +134,11 @@ export async function runObsintJenkinsStatus(
   const degraded = incomplete
     ? `WARN: Jenkins snapshot incomplete${affected.length > 0 ? ` (${affected.join(", ")})` : ""}; recovery cleanup deferred. Do not archive tasks or delete memories as recovered based on this snapshot.\n`
     : "";
+  const logDiagnostic: PreflightLogDiagnostic | undefined = incomplete
+    ? data.jobs.length === 0 && affected.length === 2
+      ? "jenkins_unavailable"
+      : "jenkins_partial_unavailable"
+    : undefined;
   // Do not copy arbitrary client errors into model-visible content.
   const errors = incomplete ? ["Jenkins snapshot incomplete"] : [];
 
@@ -141,6 +147,7 @@ export async function runObsintJenkinsStatus(
     return {
       status: "skip",
       content: `${degraded}Pre-flight: no jobs returned from Jenkins. Skipping cycle.`,
+      ...(logDiagnostic ? { logDiagnostic } : {}),
     };
   }
 
@@ -163,6 +170,7 @@ export async function runObsintJenkinsStatus(
         `${degraded}Pre-flight: ${totalOk} observed eligible Jenkins jobs are healthy. Skipping cycle.`,
         warnings,
       ),
+      ...(logDiagnostic ? { logDiagnostic } : {}),
     };
   }
 
@@ -208,6 +216,7 @@ export async function runObsintJenkinsStatus(
             `${classified.recovering.length} recovering, ${classified.healthy.length} healthy. ${statusMsg}.`,
           warnings,
         ),
+        ...(logDiagnostic ? { logDiagnostic } : {}),
       };
     }
 
@@ -236,6 +245,7 @@ export async function runObsintJenkinsStatus(
     return {
       status: "start",
       content: appendWarnings(header + JSON.stringify(output, null, 2), warnings),
+      ...(logDiagnostic ? { logDiagnostic } : {}),
     };
   }
 
@@ -263,6 +273,7 @@ export async function runObsintJenkinsStatus(
   return {
     status: "start",
     content: appendWarnings(header + JSON.stringify(output, null, 2), warnings),
+    ...(logDiagnostic ? { logDiagnostic } : {}),
   };
 }
 
@@ -413,9 +424,9 @@ export const obsintJenkinsStatus = definePreflight({
   ): Promise<PreflightExecutionResult> => {
     if (ctx.jenkins === undefined) {
       return {
-        status: "error",
-        content:
-          "obsint-jenkins-status requires a wired Jenkins client (deployment configuration must render the instance endpoints)",
+        status: "skip",
+        content: "Pre-flight: Jenkins is not configured. Skipping Jenkins check.",
+        logDiagnostic: "jenkins_not_configured",
       };
     }
     return runObsintJenkinsStatus(

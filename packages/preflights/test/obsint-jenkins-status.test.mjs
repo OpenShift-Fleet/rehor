@@ -43,6 +43,16 @@ const trackedFailure = () =>
   fakeMemory({ tasks: [task("job-a")], memories: [note("job-a", "result:FAILURE")] });
 const report = (result) => JSON.parse(result.content.slice(result.content.indexOf("\n\n") + 2));
 
+test("missing Jenkins wiring skips only this check with a fixed safe diagnostic", async () => {
+  const memory = fakeMemory({ tasks: [task("old-job")], memories: [note("old-job", "x")] });
+  const result = await run({ memory });
+  assert.equal(result.status, "skip");
+  assert.equal(result.logDiagnostic, "jenkins_not_configured");
+  assert.match(result.content, /Jenkins is not configured/i);
+  assert.deepEqual(memory.calls.archivedTasks, []);
+  assert.deepEqual(memory.calls.deletedMemories, []);
+});
+
 test("unreachable Jenkins and empty job lists never trigger analysis or cleanup", async () => {
   for (const jobs of [null, []]) {
     const memory = fakeMemory({ tasks: [task("old-job")] });
@@ -95,6 +105,7 @@ test("partial snapshots analyze observed failures without cleaning up unavailabl
     });
     const result = await run({ jenkins, memory });
     assert.equal(result.status, "start", unavailable);
+    assert.equal(result.logDiagnostic, "jenkins_partial_unavailable");
     assert.match(result.content, /incomplete.*cleanup deferred/i);
     assert.match(result.content, /do not archive tasks or delete memories as recovered/i);
     assert.deepEqual(
@@ -163,6 +174,7 @@ test("real HTTPS 503 and timeout responses defer cleanup but retain observed fai
       });
       const result = await run({ jenkins, memory });
       assert.equal(result.status, "start", failure);
+      assert.equal(result.logDiagnostic, "jenkins_partial_unavailable");
       assert.match(result.content, /incomplete \(idp\).*cleanup deferred/i);
       assert.deepEqual(
         report(result).failing.map(({ name }) => name),
@@ -196,6 +208,7 @@ test("partial healthy snapshot defers cleanup, then a complete snapshot recovers
   });
   const degraded = await run({ jenkins, memory });
   assert.equal(degraded.status, "skip");
+  assert.equal(degraded.logDiagnostic, "jenkins_partial_unavailable");
   assert.match(degraded.content, /incomplete.*cleanup deferred/i);
   assert.deepEqual(memory.calls.archivedTasks, []);
   assert.deepEqual(memory.calls.deletedMemories, []);
@@ -203,6 +216,7 @@ test("partial healthy snapshot defers cleanup, then a complete snapshot recovers
   responses.idp = JSON.stringify({ jobs: [job("idp-healthy", { builds: [build(1, "SUCCESS")] })] });
   const recovered = await run({ jenkins, memory });
   assert.equal(recovered.status, "skip");
+  assert.equal(recovered.logDiagnostic, undefined);
   assert.doesNotMatch(recovered.content, /incomplete/i);
   assert.deepEqual(memory.calls.archivedTasks, ["watchduty:jenkins:missing-job"]);
   assert.deepEqual(memory.calls.deletedMemories, ["missing-job"]);
@@ -228,6 +242,7 @@ test("both unavailable and malformed snapshots never clean up or claim health", 
     });
     const result = await run({ jenkins, memory });
     assert.equal(result.status, "skip", String(response));
+    assert.equal(result.logDiagnostic, "jenkins_unavailable");
     assert.doesNotMatch(result.content, /all .* healthy/i);
     assert.deepEqual(memory.calls.archivedTasks, []);
     assert.deepEqual(memory.calls.deletedMemories, []);
@@ -246,6 +261,7 @@ test("malformed jobs in one response do not hide valid failures or trigger clean
   const memory = fakeMemory({ tasks: [task("missing-job")], memories: [note("missing-job", "x")] });
   const result = await run({ jenkins, memory });
   assert.equal(result.status, "start");
+  assert.equal(result.logDiagnostic, "jenkins_partial_unavailable");
   assert.match(result.content, /incomplete.*cleanup deferred/i);
   assert.deepEqual(
     report(result).failing.map(({ name }) => name),
@@ -263,6 +279,7 @@ test("an empty instance list is incomplete even when the other instance is healt
   const memory = fakeMemory({ tasks: [task("missing-job")], memories: [note("missing-job", "x")] });
   const result = await run({ jenkins, memory });
   assert.equal(result.status, "skip");
+  assert.equal(result.logDiagnostic, "jenkins_partial_unavailable");
   assert.match(result.content, /incomplete \(idp\).*cleanup deferred/i);
   assert.deepEqual(memory.calls.archivedTasks, []);
   assert.deepEqual(memory.calls.deletedMemories, []);
@@ -290,6 +307,7 @@ test("tracked failures send degraded reports and changed failures still start", 
   const slack = fakeSlack();
   const result = await run({ jenkins, memory, slack });
   assert.equal(result.status, "skip");
+  assert.equal(result.logDiagnostic, "jenkins_partial_unavailable");
   assert.match(result.content, /incomplete \(idp\).*cleanup deferred/i);
   assert.match(slack.calls.sent[0], /snapshot incomplete.*cleanup deferred/i);
   assert.deepEqual(memory.calls.archivedTasks, []);
@@ -297,6 +315,7 @@ test("tracked failures send degraded reports and changed failures still start", 
   changed = true;
   const next = await run({ jenkins, memory, slack });
   assert.equal(next.status, "start");
+  assert.equal(next.logDiagnostic, "jenkins_partial_unavailable");
   assert.match(next.content, /incomplete \(idp\).*cleanup deferred/i);
   assert.deepEqual(
     report(next).failing.map(({ name }) => name),

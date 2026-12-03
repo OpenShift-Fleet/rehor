@@ -4,14 +4,27 @@
  * (`{"status": "start"|"skip"|"error", "content": "..."}`).
  */
 
+/**
+ * Fixed, non-sensitive diagnostics suitable for lifecycle logging.
+ * Callers must allowlist these values rather than log arbitrary result content.
+ */
+export type PreflightLogDiagnostic =
+  | "jenkins_not_configured"
+  | "jenkins_partial_unavailable"
+  | "jenkins_unavailable";
+
+interface PreflightResultMetadata {
+  readonly logDiagnostic?: PreflightLogDiagnostic;
+}
+
 /** The preflight found work; `content` is Markdown for the agent prompt. */
-export interface PreflightStartResult {
+export interface PreflightStartResult extends PreflightResultMetadata {
   readonly status: "start";
   readonly content: string;
 }
 
 /** The preflight found no work; `content` is the reason, never prompt material. */
-export interface PreflightSkipResult {
+export interface PreflightSkipResult extends PreflightResultMetadata {
   readonly status: "skip";
   readonly content: string;
 }
@@ -20,7 +33,7 @@ export interface PreflightSkipResult {
  * The preflight failed to execute (network, timeout, upstream API); `content`
  * is the failure message. Retrying with backoff can heal an error.
  */
-export interface PreflightErrorResult {
+export interface PreflightErrorResult extends PreflightResultMetadata {
   readonly status: "error";
   readonly content: string;
 }
