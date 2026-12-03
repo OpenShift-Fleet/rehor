@@ -93,9 +93,10 @@ export interface PreflightRunContext extends RunContextContract {
   readonly state: PreflightRunState;
   /**
    * Slack webhook client when wired. Webhook URLs are credentials supplied
-   * by dispatcher-side deployment configuration only — never preflight
-   * parameters or profiles. Preflights that notify treat an unwired client
-   * as a degraded report, not an error.
+   * by dispatcher-side deployment configuration; the report preflights may
+   * also receive them as secret-rendered `with:` parameters, which win over
+   * this wiring (see those preflights' parameter docs). Preflights that
+   * notify treat an unwired client as a degraded report, not an error.
    */
   readonly slack?: SlackClient;
   /**

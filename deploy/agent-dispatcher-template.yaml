@@ -64,6 +64,12 @@ parameters:
     Opt-in for centrally owned sandbox public egress. Deployment-level
     flag only, no per-agent override. Default "false".
   value: "false"
+- name: AGENT_DISPATCHER_PROFILE_GATEWAY_ENABLED
+  description: >
+    Opt-in for per-profile services-gateway selection via the reserved
+    sandbox.env PROXY_URL name. Deployment-level flag only, no per-agent
+    override. Default "false".
+  value: "false"
 - name: AGENT_DISPATCHER_SANDBOX_RETENTION
   description: >
     Debug aid (REHOR-245): whole seconds to keep a finished session's
@@ -199,6 +205,9 @@ objects:
           # Central opt-in; no per-agent policy knob.
           - name: AGENT_DISPATCHER_PUBLIC_EGRESS_ENABLED
             value: ${AGENT_DISPATCHER_PUBLIC_EGRESS_ENABLED}
+          # Central opt-in; no per-agent policy knob.
+          - name: AGENT_DISPATCHER_PROFILE_GATEWAY_ENABLED
+            value: ${AGENT_DISPATCHER_PROFILE_GATEWAY_ENABLED}
           # Debug retention (REHOR-245); default "0" keeps immediate cleanup.
           - name: AGENT_DISPATCHER_SANDBOX_RETENTION
             value: ${AGENT_DISPATCHER_SANDBOX_RETENTION}

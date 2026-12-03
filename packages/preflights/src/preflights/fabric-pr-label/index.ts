@@ -19,12 +19,9 @@ import { upstreamRepo } from "../../shared/repos.js";
  *
  * Behavior parity with the Python script, with the agreed adaptations:
  *
- * - The `BOT_PR_LABEL` (default `dev-bot`) and `GH_USER_NAME` environment
- *   variables become the `pr_label` and `gh_user_name` input parameters
- *   with the same defaults. The other-bot author set, the foreign branch
- *   prefixes (`bot/`, `chore/consolidate-`), the `pr-label:` task key
- *   prefix, and the bracketed Jira-key title pattern stay constants, like
- *   the source.
+ * - `BOT_PR_LABEL` (default `dev-bot`) becomes the `pr_label` input. The
+ *   configured label is the sole candidate gate; author and branch do not
+ *   exclude an otherwise labeled PR.
  * - The `gh pr list --label` subprocesses become the package's GitHub
  *   client on the auth-proxy route, under the shared failure policy: the
  *   Python `gh_pr_list` swallowed every failure and returned `[]` (a
@@ -43,20 +40,6 @@ import { upstreamRepo } from "../../shared/repos.js";
 /** Task key prefix — this workflow's tasks, never the Jira/Konflux ones. */
 const TASK_KEY_PREFIX = "pr-label:";
 
-/**
- * Head-branch prefixes owned by the other Fabric Access workflows: `bot/`
- * is the Jira bot's branch convention, `chore/consolidate-` the Konflux
- * squash consolidation branches.
- */
-const FOREIGN_BRANCH_PREFIXES: readonly string[] = ["bot/", "chore/consolidate-"];
-
-/** Bot authors whose PRs belong to the Jira or Konflux workflows. */
-const FOREIGN_AUTHORS: ReadonlySet<string> = new Set([
-  "platex-rehor-bot",
-  "red-hat-konflux[bot]",
-  "red-hat-konflux",
-]);
-
 /** The bracketed Jira key the PR-title policy requires, e.g. `[RHCLOUD-12345]`. */
 const JIRA_TITLE_RE = /\[([A-Z][A-Z0-9]+-\d+)\]/;
 
@@ -66,11 +49,6 @@ export const FABRIC_PR_LABEL_INPUT = z.strictObject({
    * `BOT_PR_LABEL` env). Independent of the Jira `BOT_LABEL`.
    */
   pr_label: z.string().default("dev-bot"),
-  /**
-   * GitHub login of this fleet's Jira-bot user (the Python `GH_USER_NAME`
-   * env): PRs authored by it belong to the Jira workflow and are foreign.
-   */
-  gh_user_name: z.string().default(""),
 });
 
 export type FabricPrLabelParams = z.infer<typeof FABRIC_PR_LABEL_INPUT>;
@@ -121,24 +99,6 @@ export function authorLogin(pr: GhOpenPr): string {
 }
 
 /**
- * True when this PR belongs to the Jira or Konflux squash workflow — the
- * Python `is_foreign_pr`: a foreign branch prefix, the configured bot
- * user, or a known foreign bot author (all comparisons lowercased).
- */
-export function isForeignPr(pr: GhOpenPr, ghUserName: string): boolean {
-  const branch = (pr.headRefName ?? "").toLowerCase();
-  if (FOREIGN_BRANCH_PREFIXES.some((prefix) => branch.startsWith(prefix))) {
-    return true;
-  }
-  const author = authorLogin(pr).toLowerCase();
-  const botUser = (ghUserName ?? "").toLowerCase();
-  if (botUser !== "" && author === botUser) {
-    return true;
-  }
-  return FOREIGN_AUTHORS.has(author);
-}
-
-/**
  * Whether the workflow can push commits onto the PR's head branch — the
  * Python `can_push`: same-repository branches always, cross-repository
  * (fork) PRs only with maintainer edits allowed.
@@ -152,7 +112,8 @@ export function canPush(pr: GhOpenPr): boolean {
 
 /**
  * The ported `main()` flow: own-task capacity gate, project-repos scan for
- * open labeled PRs, foreign/tracked filtering, then the candidate payload.
+ * open labeled PRs, tracked filtering, then the candidate payload. The label
+ * is the only PR-eligibility filter.
  */
 export async function runFabricPrLabel(
   deps: GitHubPreflightDeps,
@@ -189,9 +150,7 @@ export async function runFabricPrLabel(
 
   const tracker = new FetchTracker();
   const candidates: LabeledPrCandidate[] = [];
-  const skipReasons: string[] = [];
   let tracked = 0;
-  let foreign = 0;
 
   for (const upstreamPath of ghRepos) {
     let prs: readonly GhOpenPr[];
@@ -207,14 +166,6 @@ export async function runFabricPrLabel(
 
     for (const pr of prs) {
       if (!pr.number) {
-        continue;
-      }
-      if (isForeignPr(pr, params.gh_user_name)) {
-        foreign += 1;
-        skipReasons.push(
-          `  ${upstreamPath}#${pr.number}: owned by Jira/Konflux bot ` +
-            `(branch=${pr.headRefName ?? ""}, author=${authorLogin(pr)})`,
-        );
         continue;
       }
       const key = prLabelTaskKey(upstreamPath, pr.number);
@@ -255,15 +206,11 @@ export async function runFabricPrLabel(
     if (tracked > 0) {
       bits.push(`${tracked} already tracked`);
     }
-    if (foreign > 0) {
-      bits.push(`${foreign} owned by other-bot workflows`);
-    }
     const extra = bits.length > 0 ? ` (${bits.join(", ")})` : "";
-    let content = `No open PRs with label '${params.pr_label}'${extra}`;
-    if (skipReasons.length > 0) {
-      content += `\n${skipReasons.join("\n")}`;
-    }
-    return { status: "skip", content: appendFetchEvidence(content, evidence) };
+    return {
+      status: "skip",
+      content: appendFetchEvidence(`No open PRs with label '${params.pr_label}'${extra}`, evidence),
+    };
   }
 
   deps.state.set("labeled_prs", candidates.length);
@@ -271,9 +218,6 @@ export async function runFabricPrLabel(
   // prs[]} with every candidate field. Skip reasons and the claim
   // instruction follow the JSON so the payload stays extractable.
   let content = JSON.stringify({ label: params.pr_label, prs: candidates }, null, 2);
-  if (skipReasons.length > 0) {
-    content += `\n\nSkipped PRs:\n${skipReasons.join("\n")}`;
-  }
   content +=
     "\n\nClaim one candidate per cycle with task_add: external_key = its task_key, " +
     'source_type "github", instance_id from BOT_INSTANCE_ID, repo, branch, title, ' +

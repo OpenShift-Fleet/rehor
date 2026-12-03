@@ -8,7 +8,7 @@ import type { WorkPreflightResult } from "./preflight-engine-ts.js";
 import { buildInputEnvelope, INPUT_ENVIRONMENT, INPUT_FILE_PATH, MAX_INPUT_BYTES } from "./input-envelope.js";
 import { createMemoryPolicy } from "./memory-policy.js";
 import { withProfileEgress, withPublicEgress } from "./egress-policy.js";
-import { PROFILE_EGRESS_APPROVALS, type ProfileEgressApproval, type ProfileEgressContext } from "./profile-egress-approvals.js";
+import { resolveProfileGatewayUrl } from "./profile-gateway.js";
 import { isNormalizedAbsolutePath, pathsOverlap, type RuntimeLayout } from "./runtime-layout.js";
 
 type Raw = Pick<OpenShellClient["raw"], "createWorkspace" | "getWorkspace" | "deleteWorkspace" | "listWorkspaceMembers" | "createSandbox" | "getSandbox" | "listSandboxes" | "deleteSandbox" | "execSandbox" | "importProviderProfiles" | "getProviderProfile" | "deleteProviderProfile" | "listProviderProfiles" | "getProvider" | "createProvider" | "deleteProvider" | "listProviders" | "getSandboxProviderStatus" | "getSandboxConfig">;
@@ -23,8 +23,9 @@ export type SandboxSessionOptions = {
   serviceGatewayUrl?: URL;
   /** Central public-egress rollout flag (REHOR-253); default false. */
   publicEgress?: boolean;
-  /** Trusted dispatcher caller only; never sourced from profiles or environment. */
-  profileEgressApprovals?: readonly ProfileEgressApproval[];
+  /** Per-profile services-gateway rollout flag — the deployment kill-switch;
+   * default false. */
+  profileGatewayEnabled?: boolean;
   /** Debug retention (REHOR-245): ms to hold gateway resources after a session
    * before cleanup so failed sandboxes stay inspectable; default 0. */
   sandboxRetentionMs?: number;
@@ -50,8 +51,13 @@ export type SandboxRunOptions = {
   /** Rendered tier-2 sandbox.env values (REHOR-272) for the native sandbox
    * environment; the per-exec runner environment is unchanged. */
   sandboxEnv?: Record<string, string>;
-  /** Untrusted requests bound to the dispatcher's repository and profile identity. */
-  profileEgress?: ProfileEgressContext;
+  /** Untrusted declared sandbox.egress requests from the profile;
+   * revalidated at policy construction before anything is created. */
+  profileEgress?: unknown;
+  /** Untrusted raw rendered `sandbox.env` PROXY_URL value; shape-validated at
+   * launch and revalidated, with the collision and flag gates, at policy
+   * construction before anything is created. */
+  profileGateway?: string;
 };
 type ResourceState = "not-attempted" | "unknown" | "created" | "deleted";
 type SessionStage = "input" | "policy" | "workspace" | "provider" | "sandbox" | "readiness" | "write" | "runner" | "complete";
@@ -173,7 +179,7 @@ export class SandboxSession {
   private readonly memoryRuntime: boolean;
   private readonly serviceGatewayUrl: URL | undefined;
   private readonly publicEgress: boolean;
-  private readonly profileEgressApprovals: readonly ProfileEgressApproval[];
+  private readonly profileGatewayEnabled: boolean;
   private readonly sandboxRetentionMs: number;
   private readonly onRetention: ((info: SandboxRetentionInfo) => void) | undefined;
 
@@ -186,7 +192,7 @@ export class SandboxSession {
     memoryRuntime = false,
     serviceGatewayUrl,
     publicEgress = false,
-    profileEgressApprovals = PROFILE_EGRESS_APPROVALS,
+    profileGatewayEnabled = false,
     sandboxRetentionMs = 0,
     onRetention,
   }: SandboxSessionOptions) {
@@ -198,7 +204,7 @@ export class SandboxSession {
     this.memoryRuntime = memoryRuntime;
     this.serviceGatewayUrl = serviceGatewayUrl;
     this.publicEgress = publicEgress;
-    this.profileEgressApprovals = profileEgressApprovals;
+    this.profileGatewayEnabled = profileGatewayEnabled;
     this.sandboxRetentionMs = sandboxRetentionMs;
     this.onRetention = onRetention;
   }
@@ -248,14 +254,27 @@ export class SandboxSession {
     try {
       signal?.throwIfAborted();
       record.stage = "policy";
+      // The per-profile services gateway (reserved sandbox.env PROXY_URL) is
+      // resolved here, from the already-rendered value the launch path
+      // passed in, before any OpenShell resource is allocated and before
+      // the sandbox-provider credential is minted: flag, origin shape, and
+      // host disjointness all fail closed at this policy stage.
+      // (The session lock and registry requests mint short-lived
+      // memory-server tokens before admission; this gate is not a claim of
+      // zero launch-related mints.) An absent request keeps the
+      // deployment-global serviceGatewayUrl and a byte-identical policy.
+      const profileGatewayUrl = resolveProfileGatewayUrl(
+        options?.profileGateway, this.profileGatewayEnabled, this.memory.url, this.modelProxyUrl,
+      );
+      const serviceGatewayUrl = profileGatewayUrl ?? this.serviceGatewayUrl;
       // The centrally compiled public-egress rule merges here, at sandbox
       // policy construction, and only under the deployment-owned flag; it is
       // never sourced from profiles, preflightEnv, or any per-agent input.
       const basePolicy = withPublicEgress(
-        createMemoryPolicy(this.memory.url, record.provider.name, this.runtime, this.modelProxyUrl, { memoryRuntime: this.memoryRuntime, ...(this.serviceGatewayUrl ? { serviceGatewayUrl: this.serviceGatewayUrl } : {}) }),
+        createMemoryPolicy(this.memory.url, record.provider.name, this.runtime, this.modelProxyUrl, { memoryRuntime: this.memoryRuntime, ...(serviceGatewayUrl ? { serviceGatewayUrl } : {}) }),
         this.publicEgress,
       );
-      const policy = withProfileEgress(basePolicy, this.publicEgress, options?.profileEgress, this.profileEgressApprovals);
+      const policy = withProfileEgress(basePolicy, this.publicEgress, options?.profileEgress);
       // The policy builder preserves the original object when it adds no profile rule.
       const hasProfileEgress = policy !== basePolicy;
       record.stage = "workspace";

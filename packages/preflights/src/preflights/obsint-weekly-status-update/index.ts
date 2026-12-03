@@ -8,6 +8,11 @@ import type { SlackClient } from "../../shared/slack.js";
 import type { PersistentStateStore } from "../../shared/state.js";
 import { isoDateUtc } from "../../shared/time.js";
 import { executionErrorResult } from "../jira-common/errors.js";
+import {
+  SLACK_WEBHOOK_PARAMETER,
+  WEEKLY_STATUS_SLACK_CHANNEL,
+  weeklyStatusSlackClient,
+} from "../obsint-common/slack-webhook.js";
 import { isoWeekKeyUtc } from "../obsint-common/time.js";
 
 /**
@@ -58,10 +63,13 @@ import { isoWeekKeyUtc } from "../obsint-common/time.js";
  *   offsets from `ZoneInfo`.
  * - The combined message goes through `slack.sendTo("weeklyStatus", ...)`,
  *   which falls back to the default webhook — the Python's
- *   `WEEKLY_STATUS_SLACK_WEBHOOK_URL or SLACK_WEBHOOK_URL`. An unwired
- *   client or a failed send degrades to the Python's "Slack announcement
- *   failed" skip, never an error, and leaves the week unmarked so the next
- *   cycle retries.
+ *   `WEEKLY_STATUS_SLACK_WEBHOOK_URL or SLACK_WEBHOOK_URL`. The client is
+ *   the run context's, or — when the entry declares the optional
+ *   secret-rendered `webhook` / `weeklyStatusWebhook` parameters — one
+ *   built from them, which wins over the dispatcher wiring and keeps the
+ *   same channel-fallback semantics. An unwired client or a failed send
+ *   degrades to the Python's "Slack announcement failed" skip, never an
+ *   error, and leaves the week unmarked so the next cycle retries.
  */
 
 /** One expected report definition (the Python `DEFAULT_REPORTS` entries). */
@@ -114,6 +122,25 @@ export const OBSINT_WEEKLY_STATUS_INPUT = z.strictObject({
         search_hint: "mpex",
       },
     ]),
+  /**
+   * Optional default Slack webhook URL for the combined announcement — a
+   * credential that normally arrives as a secret-rendered `with:` parameter
+   * (`${{ secret('name', 'key') }}`). Wins over the dispatcher-side Slack
+   * wiring; absent keeps the wiring, and no wiring degrades the
+   * announcement to the "Slack announcement failed" skip. Non-empty after
+   * trim, must be an https URL (validated after rendering); never echoed
+   * into result content.
+   */
+  webhook: SLACK_WEBHOOK_PARAMETER.optional(),
+  /**
+   * Optional `weeklyStatus` channel override — the Python
+   * `WEEKLY_STATUS_SLACK_WEBHOOK_URL`. Wins over the dispatcher wiring's
+   * channel override; when absent but `webhook` is present, the
+   * weeklyStatus channel falls back to `webhook` (the same
+   * `sendTo("weeklyStatus", …)` fallback the wiring has). Same validation
+   * and secrecy rules as `webhook`.
+   */
+  weeklyStatusWebhook: SLACK_WEBHOOK_PARAMETER.optional(),
 });
 
 export type ObsintWeeklyStatusParams = z.infer<typeof OBSINT_WEEKLY_STATUS_INPUT>;
@@ -121,8 +148,7 @@ export type ObsintWeeklyStatusParams = z.infer<typeof OBSINT_WEEKLY_STATUS_INPUT
 /** Persistent-state key holding the whole `{stateKey: {...}}` state dict. */
 export const WEEKLY_STATUS_STATE_KEY = "obsint-weekly-status-update:state";
 
-/** The Slack channel name of the weekly-status webhook override. */
-export const WEEKLY_STATUS_SLACK_CHANNEL = "weeklyStatus";
+export { WEEKLY_STATUS_SLACK_CHANNEL } from "../obsint-common/slack-webhook.js";
 
 /** A found report, with the data the state entries and messages carry. */
 interface PresentReport {
@@ -251,6 +277,9 @@ export async function runObsintWeeklyStatusUpdate(
   params: ObsintWeeklyStatusParams,
 ): Promise<PreflightExecutionResult> {
   const now = deps.now?.() ?? new Date();
+  // With-parameter webhooks win over the dispatcher wiring; absent
+  // parameters keep the wiring, and no wiring degrades the announcement.
+  const slack = weeklyStatusSlackClient(params.webhook, params.weeklyStatusWebhook, deps.slack);
 
   const { today, hour } = localTime(now, params.timezone);
   const weekday = weekdayOf(today);
@@ -344,12 +373,8 @@ export async function runObsintWeeklyStatusUpdate(
   }
 
   const sent =
-    deps.slack !== undefined
-      ? await deps.slack.sendTo(
-          WEEKLY_STATUS_SLACK_CHANNEL,
-          combinedSlackMessage(targetDate, present),
-        )
-      : false;
+    (await slack?.sendTo(WEEKLY_STATUS_SLACK_CHANNEL, combinedSlackMessage(targetDate, present))) ??
+    false;
   if (!sent) {
     return {
       status: "skip",
@@ -466,7 +491,7 @@ function missingReportPrompt(
     "",
     "If you find the missing reports in moved/renamed/misdated locations, hand the report links and path changes to the native `message-composer` subagent so it sends ONE combined Slack message for Advisor and MPEX with all available links and a clear note for any expected path that changed. Update the state key with the actual path/url and outcome.",
     "",
-    "The message-composer subagent sends to the CVE/status Slack destination and applies the `WEEKLY_STATUS_SLACK_WEBHOOK_URL` override when that env var is set.",
+    "The message-composer subagent sends to the CVE/status Slack destination, using the weeklyStatus webhook channel when that override is wired and falling back to the default webhook otherwise.",
     "",
     "If you do not find any likely missing report, do not send a Slack message just for absence unless a human explicitly asked for absence notifications. It is acceptable for this weekly check to end without success.",
   );

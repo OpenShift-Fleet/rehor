@@ -1,17 +1,25 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { validateConfig, validateResolvedParams } from "../dist/index.js";
 import { createPopulatedRegistry } from "../dist/preflights/index.js";
 import {
   build,
   fakeJenkins,
   fakeMemory,
+  fakeSecretReader,
   fakeSlack,
+  isSecretTemplate,
   job,
   obsintContext,
+  renderSecretReference,
+  secretReference,
+  stubGlobalFetch,
 } from "./obsint-fixtures.mjs";
 
-const preflight = createPopulatedRegistry().get("obsint-jenkins-status");
-const run = (clients) => preflight.run(obsintContext(clients), preflight.input.parse({}));
+const registry = createPopulatedRegistry();
+const preflight = registry.get("obsint-jenkins-status");
+const run = (clients, withParams = {}) =>
+  preflight.run(obsintContext(clients), preflight.input.parse(withParams));
 const task = (repo) => ({
   external_key: `watchduty:jenkins:${repo}`,
   repo,
@@ -147,5 +155,95 @@ test("tracking lookup failures surface as errors rather than new failures", asyn
     const result = await run({ jenkins: fakeJenkins({ jobs: [failing] }), memory });
     assert.equal(result.status, "error", method);
     assert.ok(result.content.includes(`${method} unavailable`));
+  }
+});
+
+test("an unwired client with no webhook parameter still degrades the report", async () => {
+  const result = await run({ jenkins: fakeJenkins({ jobs: [failing] }), memory: trackedFailure() });
+  assert.equal(result.status, "skip");
+  assert.ok(result.content.includes("Slack skipped (no webhook)"));
+});
+
+test("a webhook parameter builds the client and the report goes to it, not the wiring", async () => {
+  const webhook = "https://hooks.slack.com/services/T000/B000/PARAMWEBHOOK";
+  const wired = fakeSlack();
+  const [calls, restore] = stubGlobalFetch();
+  try {
+    const result = await run(
+      { jenkins: fakeJenkins({ jobs: [failing] }), memory: trackedFailure(), slack: wired },
+      { webhook },
+    );
+    assert.equal(result.status, "skip");
+    assert.ok(result.content.includes("compact Slack sent"));
+    assert.ok(!result.content.includes(webhook));
+    assert.deepEqual(wired.calls.sent, []);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, webhook);
+    assert.equal(calls[0].init.method, "POST");
+    assert.equal(JSON.parse(calls[0].init.body).text.includes("Watchduty Report"), true);
+  } finally {
+    restore();
+  }
+});
+
+test("malformed webhook parameters fail closed through post-render validation", () => {
+  for (const [webhook, label] of [
+    ["http://insecure.example/hook", "non-https URL"],
+    ["not-a-url", "unparseable URL"],
+    ["   ", "blank after render"],
+  ]) {
+    const resolved = validateResolvedParams(preflight, { webhook });
+    assert.equal(resolved.ok, false, label);
+    assert.deepEqual(resolved.messages, ['obsint-jenkins-status: invalid parameter "webhook"']);
+  }
+  const declared = validateConfig(
+    [{ id: "obsint-jenkins-status", with: { webhook: "http://insecure.example/hook" } }],
+    registry,
+  );
+  assert.equal(declared.ok, false);
+  assert.deepEqual(declared.invalid, [
+    {
+      id: "obsint-jenkins-status",
+      messages: ['obsint-jenkins-status: invalid parameter "webhook"'],
+    },
+  ]);
+});
+
+test("a secret-rendered webhook parameter flows through the engine path", async () => {
+  const webhook = "https://hooks.slack.com/services/T001/B001/RENDEREDHOOK";
+  const readSecret = fakeSecretReader({ "obsint-reports": { SLACK_WEBHOOK_URL: webhook } });
+  const declaration = {
+    id: "obsint-jenkins-status",
+    with: { webhook: secretReference("obsint-reports", "SLACK_WEBHOOK_URL") },
+  };
+  // Phase one: the placeholder declaration validates without invoking the
+  // schema on the placeholder string.
+  const declared = validateConfig([declaration], registry, { deferValue: isSecretTemplate });
+  assert.equal(declared.ok, true);
+  // Per-entry render through the engine-shaped fake reader, then the single
+  // post-render validation.
+  const rendered = {
+    webhook: await renderSecretReference(declaration.with.webhook, readSecret),
+  };
+  assert.equal(rendered.webhook, webhook);
+  const resolved = validateResolvedParams(preflight, rendered);
+  assert.equal(resolved.ok, true);
+  assert.deepEqual(resolved.params, { webhook });
+
+  const [calls, restore] = stubGlobalFetch();
+  try {
+    const result = await run(
+      { jenkins: fakeJenkins({ jobs: [failing] }), memory: trackedFailure() },
+      resolved.params,
+    );
+    assert.equal(result.status, "skip");
+    assert.ok(result.content.includes("compact Slack sent"));
+    assert.ok(!result.content.includes(webhook));
+    assert.deepEqual(
+      calls.map(({ url }) => url),
+      [webhook],
+    );
+  } finally {
+    restore();
   }
 });

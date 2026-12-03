@@ -54,7 +54,7 @@ const payloadOf = (result) => JSON.parse(result.content.split("\n\n")[0]);
 test("uses the configured label and emits the legacy candidate payload and cycle count", async () => {
   const result = await run({
     listings: { "org/demo": [pr(7, { isCrossRepository: true })] },
-    params: { pr_label: "fabric-access-review", gh_user_name: "" },
+    params: { pr_label: "fabric-access-review" },
   });
   assert.equal(result.status, "start");
   assert.deepEqual(result.searches, ['repo:"org/demo" is:pr is:open label:"fabric-access-review"']);
@@ -122,9 +122,8 @@ test("excludes tracked PRs by legacy external key, not by repo alone", async () 
   assert.equal(candidates[0].can_push, true);
 });
 
-test("excludes other workflows' PRs by branch or author", async () => {
+test("the configured label alone selects PRs regardless of branch or author", async () => {
   const result = await run({
-    params: { gh_user_name: "fleet-jira-bot" },
     listings: {
       "org/demo": [
         pr(1, { headRefName: "BOT/RHCLOUD-7" }),
@@ -138,8 +137,33 @@ test("excludes other workflows' PRs by branch or author", async () => {
   assert.equal(result.status, "start");
   assert.deepEqual(
     payloadOf(result).prs.map(({ number }) => number),
-    [7],
+    [1, 2, 3, 4, 7],
   );
+});
+
+test("starts for a labeled bot PR and still suppresses already tracked PRs", async () => {
+  const result = await run({
+    tasks: [{ external_key: "pr-label:org/demo#1", status: "pr_open" }],
+    listings: {
+      "org/demo": [
+        pr(1, { headRefName: "bot/RHCLOUD-1", author: { login: "platex-rehor-bot" } }),
+        pr(2, {
+          headRefName: "chore/consolidate-go",
+          author: { login: "red-hat-konflux[bot]" },
+          isCrossRepository: true,
+          maintainerCanModify: true,
+        }),
+      ],
+    },
+  });
+  assert.equal(result.status, "start");
+  const candidates = payloadOf(result).prs;
+  assert.deepEqual(
+    candidates.map(({ number }) => number),
+    [2],
+  );
+  assert.equal(candidates[0].can_push, true);
+  assert.equal(candidates[0].task_key, "pr-label:org/demo#2");
 });
 
 test("a partial listing outage preserves healthy candidates and records failure evidence", async () => {

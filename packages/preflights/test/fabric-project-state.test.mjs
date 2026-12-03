@@ -55,8 +55,13 @@ const approval = {
   id: "10",
   body: adf("paragraph", "COORDINATOR: approved café"),
   created: "2026-11-20",
+  author: { accountId: "human-user" },
 };
-const ownComment = { id: "11", body: adf("heading", "Coordinator update") };
+const ownComment = {
+  id: "11",
+  body: adf("heading", "Coordinator update"),
+  author: { accountId: "authenticated-bot" },
+};
 const pr = (number, title, names = []) => ({
   number,
   title,
@@ -86,6 +91,7 @@ async function run(options = {}) {
   };
   const ctx = createPreflightRunContext({
     instanceId,
+    instanceEnv: options.instanceEnv,
     repos: options.repos ?? repos,
     memory: {
       baseUrl: "https://memory.example",
@@ -132,6 +138,9 @@ async function run(options = {}) {
           return jiraResponse({ issues: children.slice(1), isLast: true });
         }
         assert.equal(init.method, "GET");
+        if (pathname.endsWith("/rest/api/2/myself")) {
+          return jiraResponse({ accountId: "authenticated-bot" });
+        }
         if (pathname.endsWith(`/issue/${control.key}/comment`)) {
           const startAt = Number(searchParams.get("startAt"));
           return jiraResponse(
@@ -176,6 +185,7 @@ const plannerCommand = (id, body = "PLANNER: /coord plan focus on rollout") => (
   id,
   body,
   created: "2026-11-23",
+  author: { accountId: "human-user" },
 });
 const plannerReceiptComment = (id, requested, block = "plan text") => ({
   id,
@@ -183,6 +193,7 @@ const plannerReceiptComment = (id, requested, block = "plan text") => ({
     `PLANNER: Planner update - Technical plan for RHCLOUD-1\n\n${block}\n\n` +
     `Planner request comment: ${requested}`,
   created: "2026-11-24",
+  author: { accountId: "authenticated-bot" },
 });
 const coordinationBlock = (hash, tickets, omitHash = false) =>
   "```planner-coordination\n" +
@@ -245,6 +256,8 @@ async function plannerRun(options = {}) {
           return jiraResponse({ issues: [], isLast: true });
         }
         assert.equal(init.method, "GET");
+        if (pathname.endsWith("/rest/api/2/myself"))
+          return jiraResponse({ accountId: "authenticated-bot" });
         if (pathname.endsWith("/issue/RHCLOUD-2")) return jiraResponse(first);
         if (pathname.endsWith("/issue/RHCLOUD-2/comment")) {
           // A label-lagged control is skipped before its comments are read,
@@ -290,15 +303,15 @@ test("selects direct same-Team scope, waits on external blockers, and observes P
   );
   assert.deepEqual(first.ready, [{ key: "RHCLOUD-4", repo_candidates: ["demo"] }]);
   assert.deepEqual(first.waiting, ["RHCLOUD-5"]);
-  assert.deepEqual(first.new_comments, [{ ...approval, body: "COORDINATOR: approved café" }]);
-  // Gating keeps the real REST dependency links (RHCLOUD-5 waits on its
-  // blocker) even though the hash-normalized plan snapshot cannot carry
-  // them: the Fabric Python reads links from the mcp-atlassian shape, where
-  // they are structurally invisible (see the parity goldens).
-  assert.deepEqual(first.plan_snapshot["RHCLOUD-5"].blockers, []);
+  assert.deepEqual(first.new_comments, [
+    { id: approval.id, body: "COORDINATOR: approved café", created: approval.created },
+  ]);
+  // The normalized plan snapshot records the same directional links used by
+  // the execution gate, so dependency changes also trigger plan review.
+  assert.deepEqual(first.plan_snapshot["RHCLOUD-5"].blockers, ["RHCLOUD-9"]);
   assert.deepEqual(first.waiting, ["RHCLOUD-5"]);
   // Golden digests from the real deployed pipeline: mcp-atlassian 0.23.1
-  // models plus the Fabric Python reference (upstream d62cc55), regenerated
+  // models plus the Fabric Python reference (upstream 1c46494), regenerated
   // through test/fixtures/project-state-parity/generate.py and verified
   // against project_coordinator.fingerprint at the same reference.
   assert.equal(
@@ -307,7 +320,7 @@ test("selects direct same-Team scope, waits on external blockers, and observes P
   );
   assert.equal(
     first.plan_snapshot_hash,
-    "029fa055304ee886594dd9357d5565203eff5e9a14dbd66834a7878f215c63e1",
+    "797f4206143d30ecc7187954c62d1fd939e74fa57f82279d5a66695cafc00ce9",
   );
   assert.equal(first.ticket_changes.baseline_missing, true);
   assert.equal(first.plan_change_required, false);
@@ -395,13 +408,12 @@ test("plan changes and pending approvals are reported against stored plan metada
     changed.ticket_changes.added.map(({ key }) => key),
     ["RHCLOUD-6"],
   );
-  // Link changes no longer appear in the plan diff: the Fabric Python reads
-  // links from the mcp-atlassian shape where they are invisible, so the
-  // normalized snapshot (and therefore the approval hash) cannot observe
-  // them. Dependency gating still uses the raw REST links (waiting above).
+  // Link changes are plan inputs and therefore require approval as well as
+  // affecting the execution gate.
   assert.deepEqual(Object.keys(changed.ticket_changes.changed[0].fields), [
     "issue_type",
     "priority",
+    "related",
     "summary",
   ]);
   assert.equal(changed.approved_plan_snapshot_hash, first.plan_snapshot_hash);
@@ -423,7 +435,10 @@ test("plan changes and pending approvals are reported against stored plan metada
   const pending = project(
     await run({
       children: [ticket(4)],
-      comments: [approval, { id: "16", body: "COORDINATOR: approve" }],
+      comments: [
+        approval,
+        { id: "16", body: "COORDINATOR: approve", author: { accountId: "human-user" } },
+      ],
       tasks: [saved],
     }),
   );
@@ -455,43 +470,58 @@ test("no-sprint unassigned placeholders can hand off while owned/status tickets 
       reasons: [
         "repo label is outside the control ticket's allowlist",
         "status In Progress is not not-started",
-        "ticket is not unassigned",
       ],
     },
   ]);
-  // The plan snapshot no longer carries runtime fields such as assignee;
-  // unassigned placeholders only gate readiness now.
-  assert.equal("assignee" in result.plan_snapshot["RHCLOUD-4"], false);
+  assert.equal(result.plan_snapshot["RHCLOUD-4"].assignee, "");
+  assert.equal(result.plan_snapshot["RHCLOUD-5"].assignee, "real-id");
 });
 
-test("routed coordinator comments normalize case and dynamic headings without hiding feedback", async () => {
+test("routed coordinator feedback trusts Jira authorship instead of copied bot markers", async () => {
   const comments = [
     approval,
-    { id: "12", body: adf("heading", "COORDINATOR: coordinator UPDATE - Next steps") },
-    { id: "13", body: "## Coordinator update - Plan\nbody" },
-    { id: "14", body: "COORDINATOR: proceed\nReport\nCoordinator action: continue" },
-    { id: "15", body: "COORDINATOR: Coordinator update from user" },
-    { id: "16", body: adf("heading", "COORDINATOR: h1. Coordinator update - approved") },
+    {
+      id: "12",
+      body: adf("heading", "COORDINATOR: coordinator UPDATE - Next steps"),
+      author: { accountId: "authenticated-bot" },
+    },
+    {
+      id: "13",
+      body: "## Coordinator update - Plan\nbody",
+      author: { accountId: "authenticated-bot" },
+    },
+    {
+      id: "14",
+      body: "COORDINATOR: proceed\nReport\nCoordinator action: continue",
+      author: { accountId: "human-user" },
+    },
+    {
+      id: "15",
+      body: "COORDINATOR: Coordinator update from user",
+      author: { accountId: "human-user" },
+    },
+    {
+      id: "16",
+      body: adf("heading", "COORDINATOR: h1. Coordinator update - approved"),
+      author: { accountId: "authenticated-bot" },
+    },
   ];
   const result = project(await run({ comments }));
-  // Only first-line COORDINATOR-routed comments count as feedback, and the
-  // persona prefix is stripped before the own-report heading match, so bot
-  // reports starting "COORDINATOR: Coordinator update" stay ignored.
+  // Real bot comments are ignored even when they start with COORDINATOR:;
+  // human comments remain feedback even if their body copies a bot marker.
   assert.deepEqual(
     result.new_comments.map(({ id }) => id),
-    ["10", "15", "16"],
+    ["10", "14", "15"],
   );
-  const noOwn = project(await run({ comments: [approval, comments[4], comments[5]] }));
-  assert.equal(result.snapshot_hash, noOwn.snapshot_hash);
-  // Unrouted user chatter never reaches the fingerprint or new_comments.
-  const unrouted = project(
-    await run({ comments: [approval, comments[1], comments[2], comments[3]] }),
+  const botOnly = project(
+    await run({ comments: [approval, comments[1], comments[2], comments[5]] }),
   );
   const routedOnly = project(await run({ comments: [approval] }));
-  assert.equal(unrouted.snapshot_hash, routedOnly.snapshot_hash);
+  assert.equal(botOnly.snapshot_hash, routedOnly.snapshot_hash);
+  const humanFeedback = project(await run({ comments: [approval, comments[3], comments[4]] }));
   assert.deepEqual(
-    unrouted.new_comments.map(({ id }) => id),
-    ["10"],
+    humanFeedback.new_comments.map(({ id }) => id),
+    ["10", "14", "15"],
   );
 });
 
@@ -525,7 +555,16 @@ test("planner requests preempt coordination before any task or repository read",
   assert.deepEqual(answered.new_comments, []);
   assert.equal(answered.planner_plan.comment_id, "13");
   const notFirstLine = project(
-    await run({ comments: [{ id: "12", body: "context\nPLANNER: /coord plan", created: "" }] }),
+    await run({
+      comments: [
+        {
+          id: "12",
+          body: "context\nPLANNER: /coord plan",
+          created: "",
+          author: { accountId: "human-user" },
+        },
+      ],
+    }),
   );
   assert.equal(notFirstLine.control_key, "RHCLOUD-2");
 
@@ -536,13 +575,38 @@ test("planner requests preempt coordination before any task or repository read",
   assert.equal((await run({ control: lagged, comments: [plannerCommand("12")] })).status, "skip");
 });
 
+test("planner receipt identity is always verified with Jira /myself", async () => {
+  const request = {
+    id: "50",
+    body: "PLANNER: /coord plan",
+    author: { accountId: "requester" },
+  };
+  const receipt = {
+    id: "51",
+    body: "PLANNER: Planner update - Context required\n\nPlanner request comment: 50",
+    author: { accountId: "another-user" },
+  };
+  const result = await run({ comments: [request, receipt] });
+  assert.equal(result.status, "start", result.content);
+  assert.deepEqual(JSON.parse(result.content).planner, {
+    control_key: control.key,
+    parent_key: parentKey,
+    comment_id: "50",
+  });
+  const acknowledged = await run({
+    comments: [request, { ...receipt, author: { accountId: "authenticated-bot" } }],
+  });
+  assert.equal(JSON.parse(acknowledged.content).planner, undefined);
+  assert.doesNotMatch(acknowledged.content, /authenticated-bot|another-user/);
+});
+
 test("planner plan reports the newest receipt and whether it covers current tickets", async () => {
   const childIssues = [handedOff, ticket(4), blockedByOtherTeam];
   const digest = planDigest(plannerTicketSnapshot(childIssues, teamFieldId));
   const assignments = {
-    "RHCLOUD-3": { phase: "phase:01", repository: "demo" },
-    "RHCLOUD-4": { phase: "phase:02", repository: "demo" },
-    "RHCLOUD-5": { phase: "phase:03", repository: "demo" },
+    "RHCLOUD-3": { phase: "phase:01", repository: "demo", dependencies: [] },
+    "RHCLOUD-4": { phase: "phase:02", repository: "demo", dependencies: [] },
+    "RHCLOUD-5": { phase: "phase:03", repository: "demo", dependencies: [] },
   };
 
   const none = project(await run());
@@ -570,6 +634,10 @@ test("planner plan reports the newest receipt and whether it covers current tick
     current: true,
     input_snapshot_hash: digest,
     current_snapshot_hash: digest,
+    diff: [],
+    questions: [],
+    assumptions: [],
+    tickets: [],
   });
 
   // A stale input hash keeps the assignments visible but not current.
@@ -602,6 +670,10 @@ test("planner plan reports the newest receipt and whether it covers current tick
     current: false,
     input_snapshot_hash: null,
     current_snapshot_hash: digest,
+    diff: [],
+    questions: [],
+    assumptions: [],
+    tickets: [],
   });
   assert.match(missingHashResult.content, /"input_snapshot_hash":null/);
 
@@ -657,7 +729,7 @@ test("planner receipts wake the coordinator while unrouted chatter does not", as
       tasks: [task(base.snapshot_hash)],
     }),
   );
-  // Golden from project_coordinator.fingerprint at Fabric d62cc55: the
+  // Golden from project_coordinator.fingerprint at Fabric 1c46494: the
   // latest_planner_receipt control field is the only wake input here.
   assert.equal(
     woken.snapshot_hash,
@@ -680,21 +752,20 @@ test("Python latest snapshot and fingerprint match ADF, normalized assignee and 
   });
   const result = project(await run({ children: [child] }));
   // Generated by running the real mcp-atlassian 0.23.1 models plus the
-  // Fabric Python reference (upstream d62cc55) over this Jira data; see
+  // Fabric Python reference (upstream 1c46494) over this Jira data; see
   // test/fixtures/project-state-parity/generate.py.
   assert.equal(
     result.plan_snapshot_hash,
-    "04be4fc5151d1e997f9e27ad89b078836e962e1e50956ec3aa4c4573aabd59cc",
+    "d84257c060b35b85ee35bd56d8626683094058a468a325a6b3c07e948eee3c1a",
   );
   assert.equal(
     result.snapshot_hash,
     "5deb6dde83a18fb952dc4938aa1a791fe7d92d075ab4f388d67b138072d72504",
   );
-  // ADF descriptions flatten to the mcp-atlassian text form and links
-  // disappear from the hash-normalized snapshot, exactly like the Python
-  // runner digests them.
+  // ADF descriptions flatten to the mcp-atlassian text form, and related
+  // links are included in the normalized plan snapshot.
   assert.equal(result.plan_snapshot[child.key].description, "café's 🧶\nworks");
-  assert.deepEqual(result.plan_snapshot[child.key].related, []);
+  assert.deepEqual(result.plan_snapshot[child.key].related, ["RHCLOUD-8"]);
   assert.equal(result.plan_snapshot[child.key].priority, "High");
   const sprintOnly = ticket(4, { ...child.fields, customfield_10020: [{ id: 123 }] });
   assert.equal(project(await run({ children: [sprintOnly] })).snapshot_hash, result.snapshot_hash);
@@ -702,7 +773,7 @@ test("Python latest snapshot and fingerprint match ADF, normalized assignee and 
 
 // Fixtures transcribed from the Python reference preflight test scenario
 // (bootstrap, skip while unchanged, wake on completion). The goldens below
-// were generated by running project_coordinator.py at Fabric upstream d62cc55
+// were generated by running coordinator_helpers.py at Fabric upstream 1c46494
 // against this exact Jira data with the reads stubbed, so the TypeScript
 // start content must match them field for field.
 const parityParent = {
@@ -765,12 +836,13 @@ const goldenBootstrap = JSON.parse(`
     "assignments": {},
     "comment_id": null,
     "current": false,
-    "current_snapshot_hash": "a37b321cf26418c8a28ac3eef87e0382621468a41501e802f77cc7fd8573b753",
+    "current_snapshot_hash": "f203933c8c1bbaa03025546c4fb7be7e90863f793e55f8ad70d1169a986e8dc2",
     "input_snapshot_hash": null
   },
   "planner_plan_current": false,
   "plan_snapshot": {
     "RHCLOUD-3": {
+      "assignee": "",
       "blockers": [],
       "description": "Clear acceptance criteria",
       "issue_type": "Story",
@@ -779,13 +851,13 @@ const goldenBootstrap = JSON.parse(`
       ],
       "planning_labels": [],
       "priority": "Medium",
-      "related": [],
+      "related": ["RHCLOUD-2"],
       "repo_labels": [],
       "summary": "First implementation ticket",
       "team_id": "42"
     }
   },
-  "plan_snapshot_hash": "0c6491302cd9b1d5ad7a80679ade841ad4c2df66b8d6df0e0b2b6a7d8c6e8077",
+  "plan_snapshot_hash": "9046c0d105f4426534ef1ba940ab3c2c81ca2d028906c2a541abaa5b95e4fb04",
   "ready": [
     {
       "key": "RHCLOUD-3",
@@ -827,7 +899,7 @@ const goldenWake = JSON.parse(`
     "demo"
   ],
   "approved_plan_snapshot_changed": false,
-  "approved_plan_snapshot_hash": "0c6491302cd9b1d5ad7a80679ade841ad4c2df66b8d6df0e0b2b6a7d8c6e8077",
+  "approved_plan_snapshot_hash": "9046c0d105f4426534ef1ba940ab3c2c81ca2d028906c2a541abaa5b95e4fb04",
   "blocked_tickets": [],
   "control_key": "RHCLOUD-2",
   "current_phase": null,
@@ -844,12 +916,13 @@ const goldenWake = JSON.parse(`
     "assignments": {},
     "comment_id": null,
     "current": false,
-    "current_snapshot_hash": "a37b321cf26418c8a28ac3eef87e0382621468a41501e802f77cc7fd8573b753",
+    "current_snapshot_hash": "f203933c8c1bbaa03025546c4fb7be7e90863f793e55f8ad70d1169a986e8dc2",
     "input_snapshot_hash": null
   },
   "planner_plan_current": false,
   "plan_snapshot": {
     "RHCLOUD-3": {
+      "assignee": "",
       "blockers": [],
       "description": "Clear acceptance criteria",
       "issue_type": "Story",
@@ -858,13 +931,13 @@ const goldenWake = JSON.parse(`
       ],
       "planning_labels": [],
       "priority": "Medium",
-      "related": [],
+      "related": ["RHCLOUD-2"],
       "repo_labels": [],
       "summary": "First implementation ticket",
       "team_id": "42"
     }
   },
-  "plan_snapshot_hash": "0c6491302cd9b1d5ad7a80679ade841ad4c2df66b8d6df0e0b2b6a7d8c6e8077",
+  "plan_snapshot_hash": "9046c0d105f4426534ef1ba940ab3c2c81ca2d028906c2a541abaa5b95e4fb04",
   "ready": [],
   "snapshot_hash": "26f8fcbee2ffb023eeacaf8cee2a06b7cfea5ee7f75d45f55258df5771302bf2",
   "state": "dev-bot-coordinator:active",
@@ -923,12 +996,10 @@ test("start content is identical to the Fabric Python preflight reference output
   assert.equal(woken.plan_snapshot_hash, bootstrap.plan_snapshot_hash);
 });
 
-test("legacy runtime-field plan snapshots migrate without forcing a reapproval", async () => {
-  // Snapshot format used before the runtime fields were dropped: it carries
-  // updated/status/assignee/labels and includes the implementation bot label
-  // in planning_labels. Link sets were never observable through the MCP
-  // shape, so a legacy snapshot with non-empty blockers/related no longer
-  // matches the normalized plan and requires one fresh approval instead.
+test("legacy plan snapshots require approval when new assignee and link inputs are missing", async () => {
+  // This older snapshot has only the assignee boolean and old link fields.
+  // Current snapshots preserve assignee identity and normalized links, so
+  // those missing plan inputs require one fresh approval before handoff.
   const legacySnapshot = {
     "RHCLOUD-3": {
       summary: "First implementation ticket",
@@ -960,22 +1031,18 @@ test("legacy runtime-field plan snapshots migrate without forcing a reapproval",
       tasks: [legacyTask({ approved_plan_snapshot_hash: legacyDigest })],
     }),
   );
-  assert.equal(migrated.legacy_plan_snapshot_migrated, true);
-  assert.equal(
-    migrated.plan_snapshot_hash,
-    "b025868d4d872b89cdf8df061bdba08cf23996a1509f514380dc4f293950b40a",
-  );
-  assert.equal(migrated.approved_plan_snapshot_hash, migrated.plan_snapshot_hash);
-  assert.deepEqual(migrated.ticket_changes, {
-    baseline_missing: false,
-    added: [],
-    removed: [],
-    changed: [],
+  assert.equal(migrated.legacy_plan_snapshot_migrated, false);
+  assert.equal(migrated.approved_plan_snapshot_hash, legacyDigest);
+  assert.notEqual(migrated.approved_plan_snapshot_hash, migrated.plan_snapshot_hash);
+  assert.deepEqual(migrated.ticket_changes.changed[0].fields, {
+    assignee: { before: false, after: "" },
+    related: { before: [], after: ["RHCLOUD-2"] },
   });
-  assert.equal(migrated.approved_plan_snapshot_changed, false);
-  assert.equal(migrated.plan_change_required, false);
+  assert.equal(migrated.approved_plan_snapshot_changed, true);
+  assert.equal(migrated.plan_change_required, true);
   assert.deepEqual(migrated.plan_snapshot["RHCLOUD-3"].planning_labels, ["triaged"]);
   assert.deepEqual(Object.keys(migrated.plan_snapshot["RHCLOUD-3"]).sort(), [
+    "assignee",
     "blockers",
     "description",
     "issue_type",
@@ -1024,19 +1091,17 @@ test("legacy runtime-field plan snapshots migrate without forcing a reapproval",
   });
   assert.equal(relabeled.plan_change_required, true);
 
-  // A legacy snapshot carrying link sets can no longer match the normalized
-  // plan (links are invisible on the MCP side), so it demands one fresh
-  // approval instead of silently migrating.
+  // A legacy snapshot carrying a different link set demands a fresh approval.
   const linkedLegacyTask = task("stale-wake-hash", {
     metadata: {
       snapshot_hash: "stale-wake-hash",
       plan_snapshot: {
         ...legacySnapshot,
-        "RHCLOUD-3": { ...legacySnapshot["RHCLOUD-3"], related: ["RHCLOUD-2"] },
+        "RHCLOUD-3": { ...legacySnapshot["RHCLOUD-3"], related: ["RHCLOUD-8"] },
       },
       approved_plan_snapshot_hash: planDigest({
         ...legacySnapshot,
-        "RHCLOUD-3": { ...legacySnapshot["RHCLOUD-3"], related: ["RHCLOUD-2"] },
+        "RHCLOUD-3": { ...legacySnapshot["RHCLOUD-3"], related: ["RHCLOUD-8"] },
       }),
     },
   });
@@ -1045,8 +1110,8 @@ test("legacy runtime-field plan snapshots migrate without forcing a reapproval",
   );
   assert.equal(linkedLegacy.legacy_plan_snapshot_migrated, false);
   assert.deepEqual(linkedLegacy.ticket_changes.changed[0].fields.related, {
-    before: ["RHCLOUD-2"],
-    after: [],
+    before: ["RHCLOUD-8"],
+    after: ["RHCLOUD-2"],
   });
   assert.equal(linkedLegacy.plan_change_required, true);
 });
@@ -1125,16 +1190,14 @@ test("plan digest inputs converge across REST and MCP issue shapes", () => {
       },
     ],
   };
-  // The plan snapshot cannot observe links on either side (the Python reads
-  // camelCase keys the simplified shape never carries), but execution
-  // gating still reads the raw REST links (see the waiting assertions).
+  // REST camelCase and MCP snake_case link shapes produce the same plan input.
   assert.deepEqual(
     planSnapshot([linkedRest], teamFieldId, implementationLabel)["RHCLOUD-7"].blockers,
-    [],
+    ["RHCLOUD-9"],
   );
   assert.deepEqual(
     planSnapshot([linkedMcp], teamFieldId, implementationLabel)["RHCLOUD-7"].blockers,
-    [],
+    ["RHCLOUD-9"],
   );
   assert.equal(
     planDigest(planSnapshot([linkedRest], teamFieldId, implementationLabel)),
@@ -1203,6 +1266,7 @@ test("unrelated decimals do not affect snapshot validation", async () => {
     id: "20",
     body: { ...adf("paragraph", "COORDINATOR: approve"), version: "DECIMAL" },
     created: "DECIMAL",
+    author: { accountId: "human-user" },
   };
   const result = project(
     await run({

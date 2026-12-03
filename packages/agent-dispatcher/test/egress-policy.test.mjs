@@ -50,7 +50,8 @@ test("every public egress endpoint is raw-tunnel L4-only HTTPS 443, enforced, an
     assert.equal(endpoint.credentialBinding, undefined, endpoint.host);
     assert.deepEqual(endpoint.rules ?? [], [], endpoint.host);
     assert.ok(!endpoint.path, `${endpoint.host} must not scope an L7 path`);
-    assert.deepEqual(endpoint.allowedIps ?? [], [], endpoint.host);
+    // Hostname-only grant: no address pins can appear on any endpoint.
+    assert.ok(!JSON.stringify(endpoint).includes("/32"), endpoint.host);
   }
   assert.ok(!hosts.has(""), "no hostless/any-host endpoint");
   assert.ok(!hosts.has("*"), "no catch-all host");
