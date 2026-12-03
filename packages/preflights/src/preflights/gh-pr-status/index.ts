@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { definePreflight } from "../../core/registry.js";
 import type { PreflightExecutionResult } from "../../core/results.js";
+import { type BlockedRetry, createBlockedRetry } from "../../shared/blocked-retry.js";
 import {
   FetchTracker,
   failureEvidenceLines,
@@ -75,6 +76,8 @@ export const GH_PR_STATUS_INPUT = z
     review_bot_markers: z.array(z.string().min(1)).min(1).optional(),
     /** Bot logins whose new comments should be treated as actionable feedback. */
     feedback_bot_authors: z.array(z.string().trim().min(1)).min(1).optional(),
+    /** Reoffer unchanged CI/conflicts on tasks with recorded blockers after this interval. */
+    blocked_retry_minutes: z.number().int().positive().optional(),
   })
   .refine(
     ({ review_bot_author, review_bot_markers }) =>
@@ -104,6 +107,7 @@ export interface EnrichedGhTask {
   readonly prs: readonly GhPrTaskEntry[];
   readonly prComments: readonly CommentRecord[];
   readonly issues: readonly string[];
+  readonly blockedCiRetryDue?: boolean;
   /**
    * The handoff PR a workflow switched CI/comments to, when one exists —
    * the Python `apply_fix_pr_handoff` `fix_pr` annotation. Informational;
@@ -169,6 +173,7 @@ export interface GhPrStatusOptions {
    * retries CI (Renovate) supplies a constant `true`.
    */
   readonly ciFailureNeedsSession?: (enriched: EnrichedGhTask) => boolean;
+  readonly blockedRetry?: BlockedRetry;
 }
 
 /**
@@ -214,6 +219,7 @@ export async function enrichGh(
   github: GitHubClient,
   repos: ProjectReposMap,
   trackers: GhFetchTrackers,
+  blockedRetry?: BlockedRetry,
 ): Promise<EnrichedGhTask | null> {
   const prsInfo = getTaskPrs(task, repos);
   const ghPrs = prsInfo.filter((pr) => (pr.host ?? "github") === "github");
@@ -224,6 +230,7 @@ export async function enrichGh(
   const prResults: GhPrTaskEntry[] = [];
   const prComments: CommentRecord[] = [];
   const allIssues: string[] = [];
+  let blockedCiRetryDue = false;
   const taskRepo = typeof task.repo === "string" ? task.repo : "";
 
   for (const prInfo of ghPrs) {
@@ -251,7 +258,6 @@ export async function enrichGh(
     const lastAddressed = typeof task.last_addressed === "string" ? task.last_addressed : "";
     const { state, issues } = classifyGh(data, lastAddressed);
     prResults.push({ repo: prRepo, num: prNum, host: "github", state, issues });
-    allIssues.push(...issues);
     try {
       prComments.push(...(await github.getPrComments(upstreamPath, prNum)));
       trackers.comments.recordSuccess();
@@ -264,7 +270,12 @@ export async function enrichGh(
     }
     for (const review of data.reviews ?? []) {
       const body = (review.body ?? "").trim();
-      if (body !== "") {
+      if (
+        body !== "" ||
+        (blockedRetry !== undefined &&
+          review.state === "CHANGES_REQUESTED" &&
+          Boolean(review.submittedAt))
+      ) {
         prComments.push({
           a: review.author?.login ?? "?",
           t: review.submittedAt ?? "",
@@ -272,12 +283,44 @@ export async function enrichGh(
         });
       }
     }
+    const revision = [data.headRefOid, data.baseRefOid];
+    const conflict =
+      state === "OPEN" && (data.mergeable === "UNKNOWN" || data.mergeable == null)
+        ? undefined
+        : blockedRetry?.check(task, `${item}:conflict`, issues.includes("conflict") ? revision : null);
+    const ci = blockedRetry?.check(
+      task,
+      `${item}:ci`,
+      issues.some((issue) => issue.startsWith("ci_fail:"))
+        ? [
+            ...revision,
+            (data.statusCheckRollup ?? [])
+              .filter((check) => check.conclusion === "FAILURE")
+              .map((check) => JSON.stringify([check.name, check.completedAt, check.detailsUrl]))
+              .sort(),
+          ]
+        : null,
+    );
+    blockedCiRetryDue ||= ci === "due";
+    allIssues.push(
+      ...issues.filter(
+        (issue) =>
+          !(conflict === "waiting" && issue === "conflict") &&
+          !(ci === "waiting" && (issue.startsWith("ci_fail:") || issue.startsWith("konflux_urls:"))),
+      ),
+    );
   }
 
   if (prResults.length === 0) {
     return null;
   }
-  return { task, prs: prResults, prComments, issues: allIssues };
+  return {
+    task,
+    prs: prResults,
+    prComments,
+    issues: allIssues,
+    ...(blockedCiRetryDue ? { blockedCiRetryDue } : {}),
+  };
 }
 
 /**
@@ -395,7 +438,7 @@ export function classifyBuckets(
       const ciOnly = issues.every(
         (issue) => issue.startsWith("ci_fail") || issue.startsWith("konflux_urls"),
       );
-      if (ciOnly && !needsSession(enriched)) {
+      if (ciOnly && !enriched.blockedCiRetryDue && !needsSession(enriched)) {
         clean.push(enriched);
       } else {
         ciFail.push(enriched);
@@ -481,7 +524,9 @@ export async function runGhPrStatus(
     comments: new FetchTracker(),
   };
   const enrichedTasks: EnrichedGhTask[] = [];
-  const enrichTask = options.enrichTask ?? enrichGh;
+  const enrichTask =
+    options.enrichTask ??
+    ((task, github, repos, trackers) => enrichGh(task, github, repos, trackers, options.blockedRetry));
   for (const task of active) {
     const enriched = await enrichTask(task, deps.github, repos, trackers);
     if (enriched !== null) {
@@ -574,6 +619,7 @@ export async function runGhPrStatus(
     clean: buckets.clean.length,
   });
   deps.state.set("has_actionable", actionable > 0);
+  if (actionable > 0) options.blockedRetry?.commit();
 
   const content = lines.join("\n");
   return actionable > 0 ? { status: "start", content } : { status: "skip", content };
@@ -620,6 +666,11 @@ export const ghPrStatus = definePreflight({
           reviewBotFeedback:
             author !== undefined && markers !== undefined ? { author, markers } : undefined,
           feedbackBotAuthors,
+          blockedRetry: createBlockedRetry(
+            ctx.instanceId,
+            "gh-pr-status",
+            params.blocked_retry_minutes,
+          ),
         },
       );
     } catch (error) {

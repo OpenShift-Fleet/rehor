@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { definePreflight } from "../../core/registry.js";
 import type { PreflightExecutionResult } from "../../core/results.js";
+import { createBlockedRetry } from "../../shared/blocked-retry.js";
 import type { JiraClient } from "../../shared/jira.js";
 import { buildRepoLookup } from "../../shared/repos.js";
 import type { PreflightRunContext } from "../../shared/run-context.js";
@@ -56,6 +57,8 @@ const jiraSprintInput = z.strictObject({
    * the Python `int()` read — whole minutes, any sign).
    */
   interrupted_retry_minutes: z.number().int().default(30),
+  /** Reoffer unchanged interrupted tasks with recorded blockers after this interval. */
+  blocked_retry_minutes: z.number().int().positive().optional(),
 });
 
 export type JiraSprintParams = z.infer<typeof jiraSprintInput>;
@@ -89,10 +92,16 @@ export async function runJiraSprintPreflight(
 
   // Phase 1: triage active tasks for Jira feedback / interruptions.
   if (active.length > 0) {
+    const blockedRetry = createBlockedRetry(
+      ctx.instanceId,
+      "jira-sprint",
+      params.blocked_retry_minutes,
+    );
     const triaged = await triageActiveTasks(active, {
       jira,
       repos: ctx.repos,
       retryMinutes: params.interrupted_retry_minutes,
+      checkBlockedRetry: blockedRetry?.check,
       investigationStepExempt: true,
     });
     const feedback = triaged.filter((entry) => entry.kind === "feedback");
@@ -122,6 +131,7 @@ export async function runJiraSprintPreflight(
     }
 
     if (feedback.length + interrupted.length > 0) {
+      blockedRetry?.commit();
       ctx.state.set("jira", { feedback: feedback.length, interrupted: interrupted.length });
       return { status: "start", content: lines.join("\n") };
     }

@@ -110,6 +110,7 @@ export interface GhStatusCheckEntry {
   /** CheckRun fields. */
   readonly name?: string | null;
   readonly conclusion?: string | null;
+  readonly completedAt?: string | null;
   readonly detailsUrl?: string | null;
   /** StatusContext fields. */
   readonly context?: string | null;
@@ -125,6 +126,8 @@ export interface GhPrData {
   readonly url?: string | null;
   readonly title?: string | null;
   readonly isDraft?: boolean | null;
+  readonly headRefOid?: string | null;
+  readonly baseRefOid?: string | null;
   /** Login of the head repository's owner (the fork owner for cross-repo PRs). */
   readonly headRepositoryOwner?: { readonly login?: string | null } | null;
   /** Name of the head repository (the fork name for cross-repo PRs). */
@@ -287,6 +290,8 @@ const PR_STATUS_QUERY = `query PrStatus($owner: String!, $repo: String!, $number
       url
       title
       isDraft
+      headRefOid
+      baseRefOid
       headRepositoryOwner {
         login
       }
@@ -310,6 +315,7 @@ const PR_STATUS_QUERY = `query PrStatus($owner: String!, $repo: String!, $number
             ... on CheckRun {
               name
               conclusion
+              completedAt
               detailsUrl
             }
             ... on StatusContext {
@@ -328,6 +334,7 @@ interface RollupNode {
   readonly __typename?: string | null;
   readonly name?: string | null;
   readonly conclusion?: string | null;
+  readonly completedAt?: string | null;
   readonly detailsUrl?: string | null;
   readonly context?: string | null;
   readonly state?: string | null;
@@ -343,6 +350,8 @@ interface PrStatusResponse {
       readonly url?: string | null;
       readonly title?: string | null;
       readonly isDraft?: boolean | null;
+      readonly headRefOid?: string | null;
+      readonly baseRefOid?: string | null;
       readonly headRepositoryOwner?: { readonly login?: string | null } | null;
       readonly headRepository?: { readonly name?: string | null } | null;
       readonly reviews?: { readonly nodes?: readonly GhPrReview[] | null } | null;
@@ -758,6 +767,8 @@ export function createGitHubClient(config: GitHubClientConfig): GitHubClient {
       url: pr.url ?? null,
       title: pr.title ?? null,
       isDraft: pr.isDraft ?? null,
+      ...(pr.headRefOid !== undefined ? { headRefOid: pr.headRefOid } : {}),
+      ...(pr.baseRefOid !== undefined ? { baseRefOid: pr.baseRefOid } : {}),
       headRepositoryOwner: pr.headRepositoryOwner ?? null,
       headRepository: pr.headRepository ?? null,
       reviews: pr.reviews?.nodes ?? [],
