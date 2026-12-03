@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { definePreflight } from "../../core/registry.js";
 import type { PreflightExecutionResult } from "../../core/results.js";
+import { createAgentStateCache } from "../../shared/agent-state-cache.js";
 import type { GitHubClient } from "../../shared/github.js";
 import { createGitHubClient } from "../../shared/github.js";
 import type { MemoryRecord, MemoryServerClient } from "../../shared/memory-server.js";
@@ -253,6 +254,8 @@ async function cleanupMergedPrs(
   return cleaned;
 }
 
+const agentState = createAgentStateCache();
+
 export const obsintMintmakerPrs = definePreflight({
   id: "obsint-mintmaker-prs",
   input: OBSINT_MINTMAKER_INPUT,
@@ -267,20 +270,13 @@ export const obsintMintmakerPrs = definePreflight({
           "obsint-mintmaker-prs: auth proxy route is not wired for this run (missing proxy base URL)",
       };
     }
-    if (ctx.persistentState === undefined) {
-      return {
-        status: "error",
-        content:
-          "obsint-mintmaker-prs requires a wired persistent state store (an unpersisted throttle marker would re-run the scan every cycle)",
-      };
-    }
     return runObsintMintmakerPrs(
       {
         memory: ctx.memory,
         github: createGitHubClient(
           typeof ctx.proxy === "string" ? { baseUrl: ctx.proxy } : ctx.proxy,
         ),
-        persistentState: ctx.persistentState,
+        persistentState: ctx.persistentState ?? agentState(ctx),
       },
       params,
     ).catch(executionErrorResult);

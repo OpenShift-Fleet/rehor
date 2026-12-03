@@ -12,6 +12,7 @@ import {
   type SlackWebhookConfig,
 } from "@rehor/preflights";
 import { createPopulatedRegistry } from "@rehor/preflights/preflights";
+import { agentId } from "./agent-identity.js";
 import type { AgentProfile } from "./agent-profiles.js";
 import { preflightConfigurationDiagnostics, type PreflightDiagnostic } from "./preflight-diagnostics.js";
 import { createPreflightTransport, PreflightDeadlineError } from "./preflight-transport.js";
@@ -79,9 +80,8 @@ export type TsPreflightWiring = {
   repos?: ProjectReposMap;
   /**
    * Writable directory for persistent cross-run preflight state (throttle
-   * timestamps, weekly markers), one JSON file per instance. Absent wiring
-   * leaves self-throttling preflights unwired — they fail closed with an
-   * execution error rather than re-running throttled work every cycle.
+   * timestamps, weekly markers), one JSON file per instance. When absent,
+   * individual preflights may use their own process-local cache.
    */
   stateDir?: string;
   /**
@@ -245,8 +245,12 @@ export async function runTsPreflight(options: TsPreflightOptions): Promise<WorkP
       token: wiring.wiring.memory.token,
       ...(proxy !== undefined ? { proxyBaseUrl: proxy } : {}),
     });
+    const cacheAgentId = options.repositoryUrl
+      ? agentId(options.repositoryUrl, options.profile.name)
+      : undefined;
     context = createPreflightRunContext({
       instanceId: wiring.wiring.instanceId,
+      ...(cacheAgentId !== undefined ? { agentId: cacheAgentId } : {}),
       memory: { ...wiring.wiring.memory, fetch: transport.memoryFetch },
       ...(proxy ? { jira: { baseUrl: proxy, fetch: transport.gatewayFetch }, proxy: { baseUrl: proxy, fetch: transport.gatewayFetch } } : {}),
       ...(options.wiring.repos ? { repos: options.wiring.repos } : {}),

@@ -12,6 +12,42 @@ import { loadInstanceRepos, runTsPreflight } from "../dist/preflight-engine-ts.j
 const profile = (extra = {}) => ({ name: "agent", workflow: "custom", ...extra });
 const wiring = (extra = {}) => ({ instanceId: "fixture-instance", memory: { baseUrl: "https://memory.example/mcp", token: "fixture-token" }, ...extra });
 
+test("real stateful preflight shares state across engine runs, isolated by repository", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-11-02T09:00:00Z") });
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    calls++;
+    return new Response(JSON.stringify({ issues: [{ key: "TEST-1", fields: { summary: "Backlog" } }], isLast: true }), {
+      headers: { "Content-Type": "application/json" },
+    });
+  });
+  const input = {
+    profile: profile({ preflights: [{ id: "obsint-backlog-scan", with: { label: "team", grooming_day: 0 } }] }),
+    wiring: wiring({ instanceId: "engine-state-fixture", proxyBaseUrl: "https://proxy.example" }),
+  };
+  const run = (repositoryUrl) => runTsPreflight({ ...input, repositoryUrl });
+  assert.equal((await run("https://example.test/a.git")).action, "start");
+  assert.equal((await run("https://example.test/a.git")).action, "skip");
+  assert.equal((await run("https://example.test/b.git")).action, "start");
+  assert.equal(calls, 2);
+});
+
+test("configured state directory preserves instance-scoped file behavior", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-11-02T09:00:00Z") });
+  const dir = await mkdtemp(join(tmpdir(), "preflight-file-state-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.mock.method(globalThis, "fetch", async () => new Response(
+    JSON.stringify({ issues: [{ key: "TEST-1", fields: { summary: "Backlog" } }], isLast: true }),
+    { headers: { "Content-Type": "application/json" } },
+  ));
+  const input = {
+    profile: profile({ preflights: [{ id: "obsint-backlog-scan", with: { label: "team", grooming_day: 0 } }] }),
+    wiring: wiring({ instanceId: "file-state-fixture", proxyBaseUrl: "https://proxy.example", stateDir: dir }),
+  };
+  assert.equal((await runTsPreflight({ ...input, repositoryUrl: "https://example.test/a.git" })).action, "start");
+  assert.equal((await runTsPreflight({ ...input, repositoryUrl: "https://example.test/b.git" })).action, "skip");
+});
+
 /** Build a registry of fake preflights; `spec` maps id → outcome (or a
  * function of the run context). Records every call for ordering asserts. */
 function fakeRegistry(spec) {
