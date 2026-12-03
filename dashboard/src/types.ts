@@ -39,6 +39,8 @@ export interface Memory {
 
 export interface BotInstance {
   instance_id: string;
+  handle?: string;
+  jira_label?: string;
   state: "working" | "idle" | "error" | "sleep" | "unknown";
   message: string;
   external_key: string | null;

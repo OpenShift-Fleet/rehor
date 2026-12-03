@@ -18,6 +18,7 @@ from starlette.websockets import WebSocket
 from .db import close_pool, init_pool
 from .embeddings import load_model
 from .events import bus
+from .instance_navigation import get_instance_navigation
 from .mcp_validation_sanitizer import McpEnvelopeGuard, install_sanitized_validation
 from .metrics import PrometheusMiddleware, db_gauge_refresh_loop
 
@@ -28,6 +29,7 @@ STATIC_DIR = Path(__file__).parent / "static"
 
 @asynccontextmanager
 async def lifespan(app):
+    get_instance_navigation()
     logger.info("Loading embedding model...")
     load_model()
     logger.info("Connecting to database...")
