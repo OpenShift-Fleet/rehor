@@ -1505,7 +1505,7 @@ components:
         profile_name: { type: string, nullable: true }
         started_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
-        detail: { description: Arbitrary JSON payload, stored verbatim, nullable: true }
+        detail: { description: "Arbitrary JSON payload, stored verbatim", nullable: true }
       additionalProperties: false
 
     SessionRegistryRegisterRequest:
@@ -1537,7 +1537,7 @@ components:
         sandbox_name: { type: string, minLength: 1, maxLength: 64, nullable: true }
         provider_name: { type: string, minLength: 1, maxLength: 64, nullable: true }
         profile_name: { type: string, minLength: 1, maxLength: 64, nullable: true }
-        detail: { description: Arbitrary JSON payload, stored verbatim, nullable: true }
+        detail: { description: "Arbitrary JSON payload, stored verbatim", nullable: true }
         lock_token: { type: string, format: uuid, nullable: true }
       additionalProperties: false
 
