@@ -182,9 +182,8 @@ const preflightStateDirVariable = "AGENT_DISPATCHER_PREFLIGHT_STATE_DIR";
 
 // Writable directory holding one JSON state file per agent instance — the
 // cross-run preflight bookkeeping (throttle timestamps, weekly markers).
-// Deployment-owned; absent wiring leaves the self-throttling preflights
-// unwired (they fail closed with an execution error). Fail-closed parsing:
-// only a non-empty string is accepted.
+// Deployment-owned; when absent, supported preflights use their own
+// process-local caches. Fail-closed parsing: only a non-empty string is accepted.
 export function readPreflightStateDir(env: NodeJS.ProcessEnv): string | undefined {
   const value = env[preflightStateDirVariable];
   if (value === undefined) return undefined;
