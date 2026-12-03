@@ -900,6 +900,23 @@ test("malformed preflight declarations log identity and full diagnostics before 
   }
 });
 
+test("duplicate YAML logs its profile and safe source location", async (t) => {
+  const { root } = await checkoutFixture(t, "preflights: []\npreflights: [fixture-sensitive-text]\n");
+  const lines = [];
+  const revision = "a".repeat(40);
+  const result = await runDispatcherCycle(options({
+    repositoriesJson: JSON.stringify([urls[0]]),
+    logger: createLifecycleLogger({ write: (line) => lines.push(line) }),
+    dependencies: { syncRepositories: async () => [{ name: "one", path: root, revision }] },
+  }));
+  assert.equal(result.repositories[0].status, "discovery-error");
+  assert.equal(lines.length, 1);
+  const record = parsed(lines[0]);
+  assert.equal(record.profile, "onboard");
+  assert.deepEqual(record.discovery, { file: "instance.yaml", category: "duplicate-yaml-key", revision, line: 2 });
+  assert.doesNotMatch(lines[0], /fixture-sensitive-text/);
+});
+
 test("malformed sandbox egress prevents preflights and launch", async (t) => {
   const { root } = await checkoutFixture(t, `workflow: onboarding
 image: { repository: registry.example/team/name }

@@ -186,7 +186,7 @@ function ticketInputs(issue: RecordData, teamFieldId: string) {
   };
 }
 
-export function planDigest(snapshot: Record<string, RecordData>): string {
+export function planDigest(snapshot: RecordData): string {
   return createHash("sha256").update(pythonJson(snapshot)).digest("hex");
 }
 
