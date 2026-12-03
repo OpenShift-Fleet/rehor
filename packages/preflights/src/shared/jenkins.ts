@@ -97,8 +97,12 @@ export interface JenkinsClient {
   getAllJobs(nBuilds?: number): Promise<JenkinsJobsReport | null>;
   /** One job's build history, or `null` when the fetch failed. */
   getJobBuilds(job: string, nBuilds?: number): Promise<JenkinsJob | null>;
-  /** Stage list plus parsed failure summary (or log tail) for one build. */
-  getBuildDetail(job: string, buildNum: number): Promise<JenkinsBuildDetail>;
+  /** Stage list plus parsed failure summary for one build; an observed instance overrides the name-based fallback. */
+  getBuildDetail(
+    job: string,
+    buildNum: number,
+    instance?: "qe" | "idp",
+  ): Promise<JenkinsBuildDetail>;
   /** Which instance serves a job name (`idp` for the configured set). */
   instanceForJob(job: string): "qe" | "idp";
   /** Accumulated failures, identified by instance label rather than URL. */
@@ -172,14 +176,53 @@ function isValidJob(value: unknown): value is Wire {
   ) {
     return false;
   }
-  return value.builds.every(
-    (build: unknown) =>
-      isWire(build) &&
-      typeof build.number === "number" &&
-      Number.isInteger(build.number) &&
-      build.number >= 0 &&
-      (build.result === null || (typeof build.result === "string" && build.result !== "")),
-  );
+  let latest: number | undefined;
+  let previous = Number.POSITIVE_INFINITY;
+  for (const build of value.builds) {
+    if (
+      !isWire(build) ||
+      typeof build.number !== "number" ||
+      !Number.isSafeInteger(build.number) ||
+      build.number < 0 ||
+      build.number >= previous ||
+      !(build.result === null || (typeof build.result === "string" && build.result !== ""))
+    )
+      return false;
+    latest ??= build.number;
+    previous = build.number;
+  }
+  if (latest === undefined) {
+    return (
+      value.lastBuild === null &&
+      (value.lastFailedBuild === null || value.lastFailedBuild === undefined)
+    );
+  }
+  if (!isWire(value.lastBuild) || value.lastBuild.number !== latest) return false;
+  // Reject last-failed metadata that contradicts the returned build history.
+  if (
+    value.lastFailedBuild === null &&
+    value.builds.some((build: Wire) => build.result === "FAILURE")
+  ) {
+    return false;
+  }
+  if (value.lastFailedBuild !== undefined && value.lastFailedBuild !== null) {
+    if (
+      !isWire(value.lastFailedBuild) ||
+      typeof value.lastFailedBuild.number !== "number" ||
+      !Number.isSafeInteger(value.lastFailedBuild.number) ||
+      value.lastFailedBuild.number < 0 ||
+      value.lastFailedBuild.number > latest
+    )
+      return false;
+    for (const build of value.builds) {
+      if (
+        (build.number === value.lastFailedBuild.number && build.result !== "FAILURE") ||
+        (build.number > value.lastFailedBuild.number && build.result === "FAILURE")
+      )
+        return false;
+    }
+  }
+  return true;
 }
 
 function wireBuilds(job: Wire): Wire[] {
@@ -315,8 +358,8 @@ export function createJenkinsClient(config: JenkinsClientConfig): JenkinsClient 
       if (data === null) return null;
       return normalizeJob(data, instance);
     },
-    async getBuildDetail(job, buildNum) {
-      const instance = instanceOf(job);
+    async getBuildDetail(job, buildNum, observedInstance) {
+      const instance = observedInstance ?? instanceOf(job);
       const url = jobUrl(instance, job);
       const stages: JenkinsStage[] = [];
 

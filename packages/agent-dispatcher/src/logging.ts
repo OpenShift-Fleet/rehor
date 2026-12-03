@@ -1,6 +1,7 @@
 import { performance } from "node:perf_hooks";
 import { fstatSync, writeSync } from "node:fs";
 import { pino } from "pino";
+import { isPreflightLogDiagnostic, type PreflightLogDiagnostic } from "@rehor/preflights";
 import type { PreflightDiagnostic } from "./preflight-diagnostics.js";
 import type { PreflightWiringField } from "./preflight-engine-ts.js";
 
@@ -134,6 +135,8 @@ export interface LogOptions {
   preflightId?: string;
   /** Outcome of a preflight entry run or a dispatcher-cycle profile. */
   decision?: LifecycleDecision;
+  /** Fixed allowlisted preflight diagnostic; never a result message. */
+  logDiagnostic?: PreflightLogDiagnostic;
   discovery?: DiscoveryDiagnostic;
 }
 
@@ -310,6 +313,7 @@ export function createLifecycleLogger(deps: {
       const diagnostics = options?.diagnostics === undefined ? undefined : diagnosticsLogValue(options.diagnostics);
       const preflightId = options?.preflightId;
       const decision = options?.decision;
+      const logDiagnostic = options?.logDiagnostic;
       const discovery = options?.discovery;
       if (duration !== undefined && (typeof duration !== "number" || !Number.isFinite(duration))) return;
       if (category !== undefined && !isMember(CATEGORIES, category)) return;
@@ -338,6 +342,7 @@ export function createLifecycleLogger(deps: {
       if (options?.diagnostics !== undefined && diagnostics === undefined) return;
       if (preflightId !== undefined && (typeof preflightId !== "string" || !PREFLIGHT_ID.test(preflightId))) return;
       if (decision !== undefined && !isMember(DECISIONS, decision)) return;
+      if (logDiagnostic !== undefined && !isPreflightLogDiagnostic(logDiagnostic)) return;
       if (discovery !== undefined && (
         discovery.file !== "instance.yaml"
         || !isMember(["duplicate-yaml-key", "invalid-yaml"], discovery.category)
@@ -369,6 +374,7 @@ export function createLifecycleLogger(deps: {
       if (diagnostics !== undefined) record.diagnostics = diagnostics;
       if (preflightId !== undefined) record.preflightId = preflightId;
       if (decision !== undefined) record.decision = decision;
+      if (logDiagnostic !== undefined) record.logDiagnostic = logDiagnostic;
       if (discovery !== undefined) {
         const { file, category, revision, line } = discovery;
         record.discovery = { file, category, revision, line };

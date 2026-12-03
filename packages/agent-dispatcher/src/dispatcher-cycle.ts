@@ -1,4 +1,4 @@
-import type { JenkinsInstances, SlackWebhookConfig } from "@rehor/preflights";
+import { isPreflightLogDiagnostic, type JenkinsInstances, type SlackWebhookConfig } from "@rehor/preflights";
 import { agentId } from "./agent-identity.js";
 import { discoverAgentProfiles, ProfileYamlError } from "./agent-profiles.js";
 import type { AgentProfile } from "./agent-profiles.js";
@@ -337,7 +337,13 @@ export async function runDispatcherCycle(options: DispatcherCycleOptions): Promi
           // identity. Entry content and transcripts never enter the record;
           // the engine returns no per-entry durations, so none are logged.
           for (const script of decision.scripts) {
-            logger.log("preflight.run", "success", { preflightId: script.name, decision: script.status, ...identity });
+            const logDiagnostic = script.logDiagnostic;
+            logger.log("preflight.run", "success", {
+              preflightId: script.name,
+              decision: script.status,
+              ...(isPreflightLogDiagnostic(logDiagnostic) ? { logDiagnostic } : {}),
+              ...identity,
+            });
           }
           // Errored entries are logged independently of the aggregate
           // decision — start, skip, or all-error — with the preflight id

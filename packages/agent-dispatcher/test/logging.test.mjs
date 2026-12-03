@@ -70,6 +70,21 @@ test("runtime rejects arbitrary event names, statuses, categories, and malformed
   assert.deepEqual(lines, []);
 });
 
+test("preflight diagnostics accept only fixed codes and never arbitrary values", () => {
+  const { logger, lines } = fixture();
+  for (const code of ["jenkins_not_configured", "jenkins_partial_unavailable", "jenkins_unavailable"]) {
+    logger.log("preflight.run", "success", { preflightId: "obsint-jenkins-status", decision: "skip", logDiagnostic: code });
+  }
+  assert.deepEqual(lines.map((line) => JSON.parse(line).logDiagnostic), [
+    "jenkins_not_configured", "jenkins_partial_unavailable", "jenkins_unavailable",
+  ]);
+  for (const code of ["https://secret.example/token", "jenkins_unavailable\nsecret", {}, null]) {
+    logger.log("preflight.run", "success", { logDiagnostic: code });
+  }
+  assert.equal(lines.length, 3);
+  assert.ok(lines.every((line) => !line.includes("secret")));
+});
+
 test("session diagnostics expose only fixed stage and error codes", () => {
   const { logger, lines } = fixture();
   const session = logger.start("sandbox.session");

@@ -2,11 +2,13 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   createPreflightRunContext,
+  isPreflightLogDiagnostic,
   validateConfig,
   validateResolvedParams,
   workflowDefaults,
   type JenkinsInstances,
   type PreflightExecutionResult,
+  type PreflightLogDiagnostic,
   type PreflightRegistry,
   type PreflightRunContextOptions,
   type SlackWebhookConfig,
@@ -35,6 +37,7 @@ export type WorkPreflightScriptResult = {
   name: string;
   status: "start" | "skip" | "error";
   content: string;
+  logDiagnostic?: PreflightLogDiagnostic;
 };
 
 export type WorkPreflightResult =
@@ -110,7 +113,7 @@ export type TsPreflightWiring = {
    * Jenkins instance endpoints (and optional idp job-name overrides),
    * rendered deployment configuration. The corporate Jenkins hosts need
    * no credentials; absent wiring leaves the watchduty preflights
-   * unwired — they fail closed with an execution error.
+   * unwired — the Jenkins check skips with a fixed diagnostic.
    */
   jenkins?: { instances: JenkinsInstances; idpJobs?: readonly string[] };
 };
@@ -331,7 +334,13 @@ export async function runTsPreflight(options: TsPreflightOptions): Promise<WorkP
         ? `${entry.id} timed out after ${entryTimeoutMs}ms`
         : `${entry.id} failed to execute` };
     }
-    results.push({ name: entry.id, status: outcome.status, content: outcome.content });
+    const logDiagnostic = outcome.logDiagnostic;
+    results.push({
+      name: entry.id,
+      status: outcome.status,
+      content: outcome.content,
+      ...(isPreflightLogDiagnostic(logDiagnostic) ? { logDiagnostic } : {}),
+    });
   }
   if (options.signal?.aborted) {
     return { action: "error", transcript: `${identity}: Preflight cancelled`, scripts: results, reason: "execution" };

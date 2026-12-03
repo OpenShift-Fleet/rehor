@@ -8,10 +8,18 @@
  * Fixed, non-sensitive diagnostics suitable for lifecycle logging.
  * Callers must allowlist these values rather than log arbitrary result content.
  */
-export type PreflightLogDiagnostic =
-  | "jenkins_not_configured"
-  | "jenkins_partial_unavailable"
-  | "jenkins_unavailable";
+const PREFLIGHT_LOG_DIAGNOSTICS = [
+  "jenkins_not_configured",
+  "jenkins_partial_unavailable",
+  "jenkins_unavailable",
+] as const;
+
+export type PreflightLogDiagnostic = (typeof PREFLIGHT_LOG_DIAGNOSTICS)[number];
+
+/** Runtime guard for untrusted preflight results; never accept arbitrary text. */
+export function isPreflightLogDiagnostic(value: unknown): value is PreflightLogDiagnostic {
+  return typeof value === "string" && PREFLIGHT_LOG_DIAGNOSTICS.some((code) => code === value);
+}
 
 interface PreflightResultMetadata {
   readonly logDiagnostic?: PreflightLogDiagnostic;

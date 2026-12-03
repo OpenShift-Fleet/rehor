@@ -152,15 +152,17 @@ export async function runObsintJenkinsStatus(
   }
 
   const warnings: string[] = [];
-  // Disabled, building, unbuilt, or otherwise inconclusive jobs have not
-  // been observed to recover, even in an otherwise complete snapshot.
-  const unconfirmedNames = new Set(classified.skipped.map((entry) => entry.name));
+  // A tracked name can be reused across instances. An observed failure or
+  // inconclusive job must override a healthy observation with the same name.
+  const recoveredNames = new Set([...classified.healthy, ...classified.recovering]);
+  for (const job of classified.headFailing) recoveredNames.delete(job.name);
+  for (const job of classified.skipped) recoveredNames.delete(job.name);
 
   if (!classified.hasFailures) {
     if (!incomplete) {
       const tracked = await fetchTrackedScheduledTasks(memory);
       if (tracked.size > 0) {
-        await cleanupRecoveredJobs(memory, tracked, unconfirmedNames, warnings);
+        await cleanupRecoveredJobs(memory, tracked, recoveredNames, warnings);
       }
     }
     const totalOk = classified.recovering.length + classified.healthy.length;
@@ -176,10 +178,9 @@ export async function runObsintJenkinsStatus(
 
   const tracked = await fetchTrackedScheduledTasks(memory);
   const failingNames = new Set(classified.headFailing.map((job) => job.name));
-  const protectedNames = new Set([...failingNames, ...unconfirmedNames]);
   const recovered = incomplete
     ? []
-    : await cleanupRecoveredJobs(memory, tracked, protectedNames, warnings);
+    : await cleanupRecoveredJobs(memory, tracked, recoveredNames, warnings);
 
   const trackedJobs = new Set([...tracked.keys()].filter((repo) => !recovered.includes(repo)));
   const newFailures = new Set([...failingNames].filter((name) => !trackedJobs.has(name)));
@@ -301,22 +302,23 @@ async function fetchTrackedScheduledTasks(
 
 /**
  * The Python `cleanup_recovered_jobs`: archive the task and delete the
- * `watchduty:jenkins:<job>` memories of every tracked job that is no longer
- * failing. Per-entry failures are caught and continue as warnings.
+ * `watchduty:jenkins:<job>` memories of tracked jobs positively observed
+ * as recovered. Per-entry failures are caught and continue as warnings.
  */
 async function cleanupRecoveredJobs(
   memory: MemoryServerClient,
   tracked: ReadonlyMap<string, string>,
-  failingNames: ReadonlySet<string>,
+  recoveredNames: ReadonlySet<string>,
   warnings: string[],
 ): Promise<string[]> {
   const recovered: string[] = [];
   for (const [repo, externalKey] of tracked) {
-    if (failingNames.has(repo)) continue;
+    if (!recoveredNames.has(repo)) continue;
     try {
       await memory.archiveTask(externalKey);
     } catch (error) {
       warnings.push(`could not archive task ${externalKey}: ${errorMessage(error)}`);
+      continue;
     }
     try {
       const records = await memory.listMemories(`${JENKINS_TAG_PREFIX}${repo}`, 10);
@@ -368,7 +370,7 @@ async function fetchBuildDetailForJob(
   if (builds.length === 0 || builds[0].result !== "FAILURE") {
     return undefined;
   }
-  return await jenkins.getBuildDetail(job.name, builds[0].number);
+  return await jenkins.getBuildDetail(job.name, builds[0].number, job.instance);
 }
 
 /**

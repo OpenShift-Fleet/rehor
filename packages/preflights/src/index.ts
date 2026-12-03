@@ -36,6 +36,7 @@ export type {
   PreflightSkipResult,
   PreflightStartResult,
 } from "./core/results.js";
+export { isPreflightLogDiagnostic } from "./core/results.js";
 
 export type {
   ConfigValidationResult,
