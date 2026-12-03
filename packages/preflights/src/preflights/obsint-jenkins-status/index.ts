@@ -114,7 +114,7 @@ export async function runObsintJenkinsStatus(
   if (data === null) {
     return {
       status: "skip",
-      content: "Pre-flight: Jenkins instances unavailable or invalid. Skipping cycle.",
+      content: "Pre-flight: both Jenkins instances unreachable or invalid. Skipping cycle.",
       logDiagnostic: "jenkins_unavailable",
     };
   }
