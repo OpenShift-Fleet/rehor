@@ -30,6 +30,11 @@ test("real stateful preflight shares state across engine runs, isolated by repos
   assert.equal((await run("https://example.test/a.git")).action, "skip");
   assert.equal((await run("https://example.test/b.git")).action, "start");
   assert.equal(calls, 2);
+  const runWithoutRepo = (name) => runTsPreflight({ ...input, profile: { ...input.profile, name } });
+  assert.equal((await runWithoutRepo("first-profile")).action, "start");
+  assert.equal((await runWithoutRepo("second-profile")).action, "start");
+  assert.equal((await runWithoutRepo("first-profile")).action, "skip");
+  assert.equal(calls, 4);
 });
 
 test("configured state directory preserves instance-scoped file behavior", async (t) => {

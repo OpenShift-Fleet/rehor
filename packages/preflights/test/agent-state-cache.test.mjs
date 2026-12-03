@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { createPreflightRunContext } from "../dist/index.js";
 import { createPopulatedRegistry } from "../dist/preflights/index.js";
 import { createAgentStateCache } from "../dist/shared/agent-state-cache.js";
-import { fakeJira, fakeMemory } from "./obsint-fixtures.mjs";
+import { fakeJira, fakeMemory, fakePersistentState } from "./obsint-fixtures.mjs";
 
 const context = (agentId, extra = {}) =>
   createPreflightRunContext({
@@ -18,18 +18,135 @@ const context = (agentId, extra = {}) =>
 test("each preflight cache holds 100 agents; hits refresh LRU and other caches stay independent", async () => {
   const first = createAgentStateCache();
   const second = createAgentStateCache();
-  for (let i = 0; i < 100; i++) await first(context(`agent-${i}`)).set("marker", i);
-  await second(context("agent-1")).set("marker", "other preflight");
-  assert.equal(await first(context("agent-0")).get("marker"), 0);
-  await first(context("agent-100")).set("marker", 100);
-  assert.equal(await first(context("agent-1")).get("marker"), undefined);
-  assert.equal(await first(context("agent-0")).get("marker"), 0);
-  assert.equal(await second(context("agent-1")).get("marker"), "other preflight");
-  assert.equal(await createAgentStateCache()(context("agent-0")).get("marker"), undefined);
-  assert.equal(
-    await first(context("agent-0", { instanceId: "other-instance" })).get("marker"),
-    undefined,
+  const get = (cache, ctx) => cache(ctx, (store) => store.get("marker"));
+  const set = (cache, ctx, value) => cache(ctx, (store) => store.set("marker", value));
+  for (let i = 0; i < 100; i++) await set(first, context(`agent-${i}`), i);
+  await set(second, context("agent-1"), "other preflight");
+  assert.equal(await get(first, context("agent-0")), 0);
+  await set(first, context("agent-100"), 100);
+  assert.equal(await get(first, context("agent-1")), undefined);
+  assert.equal(await get(first, context("agent-0")), 0);
+  assert.equal(await get(second, context("agent-1")), "other preflight");
+  assert.equal(await get(createAgentStateCache(), context("agent-0")), undefined);
+  assert.equal(await get(first, context("agent-0", { instanceId: "other-instance" })), undefined);
+});
+
+test("active entries are pinned under LRU pressure and same-agent operations serialize", async () => {
+  const cache = createAgentStateCache();
+  const gate = Promise.withResolvers();
+  const entered = Promise.withResolvers();
+  const first = cache(context("active"), async (store) => {
+    entered.resolve();
+    await gate.promise;
+    await store.set("marker", 1);
+    return "started";
+  });
+  await entered.promise;
+  for (let i = 0; i < 99; i++) {
+    await cache(context(`idle-${i}`), (store) => store.set("marker", i));
+  }
+  await cache(context("new"), (store) => store.set("marker", "new"));
+  const second = cache(context("active"), (store) => store.get("marker"));
+  await assert.rejects(
+    cache(context("active"), async () => "unexpected"),
+    /busy/,
   );
+  assert.equal(await cache(context("idle-0"), (store) => store.get("marker")), undefined);
+  gate.resolve();
+  assert.equal(await first, "started");
+  assert.equal(await second, 1);
+});
+
+test("100 active agents block admission without an unbounded overflow queue", async () => {
+  const cache = createAgentStateCache();
+  const gate = Promise.withResolvers();
+  const runs = Array.from({ length: 100 }, (_, i) =>
+    cache(context(`busy-${i}`), async (store) => {
+      await gate.promise;
+      await store.set("marker", i);
+    }),
+  );
+  await assert.rejects(
+    cache(context("overflow"), async () => {}),
+    /busy/,
+  );
+  gate.resolve();
+  await Promise.all(runs);
+  await cache(context("overflow"), (store) => store.set("marker", "admitted"));
+  assert.equal(await cache(context("busy-0"), (store) => store.get("marker")), undefined);
+});
+
+test("a failed cache-backed operation releases the agent for retry", async () => {
+  const cache = createAgentStateCache();
+  const gate = Promise.withResolvers();
+  const first = cache(context("agent"), async () => {
+    await gate.promise;
+    throw new Error("failure");
+  });
+  const second = cache(context("agent"), async () => "retried");
+  gate.resolve();
+  await assert.rejects(first, /failure/);
+  assert.equal(await second, "retried");
+});
+
+test("explicit state stores bypass cache serialization", async () => {
+  const cache = createAgentStateCache();
+  const explicit = fakePersistentState();
+  const ctx = context("explicit-agent", { persistentState: explicit });
+  const gate = Promise.withResolvers();
+  const entered = Promise.withResolvers();
+  const first = cache(ctx, async (store) => {
+    assert.equal(store, explicit);
+    entered.resolve();
+    await gate.promise;
+  });
+  await entered.promise;
+  assert.equal(await cache(ctx, async (store) => store === explicit), true);
+  gate.resolve();
+  await first;
+});
+
+test("concurrent weekly runs send once per agent without blocking another agent or preflight", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-10-30T09:00:00Z") });
+  const registry = createPopulatedRegistry();
+  const weekly = registry.get("obsint-weekly-status-update");
+  const gate = Promise.withResolvers();
+  const entered = Promise.withResolvers();
+  let sent = 0;
+  const slack = {
+    send: async () => true,
+    sendTo: async () => {
+      sent++;
+      if (sent === 1) {
+        entered.resolve();
+        await gate.promise;
+      }
+      return true;
+    },
+  };
+  const proxy = { baseUrl: "https://proxy.example", fetch: async () => new Response("Report") };
+  const run = (agent) => weekly.run(context(agent, { proxy, slack }), weekly.input.parse({}));
+  const first = run("active-weekly");
+  await entered.promise;
+  const second = run("active-weekly");
+  const other = await run("other-weekly");
+  assert.equal(other.status, "skip");
+  assert.equal(sent, 2);
+
+  const cve = registry.get("obsint-cve-scan");
+  const jira = fakeJira({
+    issues: [
+      { key: "TEST-1", fields: { summary: "CVE-2026-1234", fixVersions: [{ name: "2026Q4" }] } },
+    ],
+  });
+  assert.equal(
+    (await cve.run(context("active-weekly", { jira }), cve.input.parse({ label: "team" }))).status,
+    "start",
+  );
+  gate.resolve();
+  assert.equal((await first).status, "skip");
+  assert.match((await second).content, /already announced/);
+  assert.equal(sent, 2);
 });
 
 test("four obs-int modules retain independent per-agent fallback state across runs", async (t) => {

@@ -224,9 +224,9 @@ export const obsintBacklogScan = definePreflight({
     if (ctx.jira === undefined) {
       return { status: "error", content: JIRA_CLIENT_NOT_WIRED };
     }
-    return runObsintBacklogScan(
-      { jira: ctx.jira, persistentState: ctx.persistentState ?? agentState(ctx) },
-      params,
+    const jira = ctx.jira;
+    return agentState(ctx, (persistentState) =>
+      runObsintBacklogScan({ jira, persistentState }, params),
     ).catch(executionErrorResult);
   },
 });

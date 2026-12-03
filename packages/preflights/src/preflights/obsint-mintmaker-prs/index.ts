@@ -270,15 +270,16 @@ export const obsintMintmakerPrs = definePreflight({
           "obsint-mintmaker-prs: auth proxy route is not wired for this run (missing proxy base URL)",
       };
     }
-    return runObsintMintmakerPrs(
-      {
-        memory: ctx.memory,
-        github: createGitHubClient(
-          typeof ctx.proxy === "string" ? { baseUrl: ctx.proxy } : ctx.proxy,
-        ),
-        persistentState: ctx.persistentState ?? agentState(ctx),
-      },
-      params,
+    const proxy = ctx.proxy;
+    return agentState(ctx, (persistentState) =>
+      runObsintMintmakerPrs(
+        {
+          memory: ctx.memory,
+          github: createGitHubClient(typeof proxy === "string" ? { baseUrl: proxy } : proxy),
+          persistentState,
+        },
+        params,
+      ),
     ).catch(executionErrorResult);
   },
 });

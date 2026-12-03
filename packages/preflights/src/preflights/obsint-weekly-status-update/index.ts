@@ -515,15 +515,16 @@ export const obsintWeeklyStatusUpdate = definePreflight({
           "obsint-weekly-status-update: auth proxy route is not wired for this run (missing proxy base URL)",
       };
     }
-    return runObsintWeeklyStatusUpdate(
-      {
-        github: createGitHubClient(
-          typeof ctx.proxy === "string" ? { baseUrl: ctx.proxy } : ctx.proxy,
-        ),
-        persistentState: ctx.persistentState ?? agentState(ctx),
-        slack: ctx.slack,
-      },
-      params,
+    const proxy = ctx.proxy;
+    return agentState(ctx, (persistentState) =>
+      runObsintWeeklyStatusUpdate(
+        {
+          github: createGitHubClient(typeof proxy === "string" ? { baseUrl: proxy } : proxy),
+          persistentState,
+          slack: ctx.slack,
+        },
+        params,
+      ),
     ).catch(executionErrorResult);
   },
 });

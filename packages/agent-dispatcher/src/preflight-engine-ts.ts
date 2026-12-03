@@ -245,12 +245,10 @@ export async function runTsPreflight(options: TsPreflightOptions): Promise<WorkP
       token: wiring.wiring.memory.token,
       ...(proxy !== undefined ? { proxyBaseUrl: proxy } : {}),
     });
-    const cacheAgentId = options.repositoryUrl
-      ? agentId(options.repositoryUrl, options.profile.name)
-      : undefined;
+    const cacheAgentId = agentId(options.repositoryUrl, options.profile.name);
     context = createPreflightRunContext({
       instanceId: wiring.wiring.instanceId,
-      ...(cacheAgentId !== undefined ? { agentId: cacheAgentId } : {}),
+      agentId: cacheAgentId,
       memory: { ...wiring.wiring.memory, fetch: transport.memoryFetch },
       ...(proxy ? { jira: { baseUrl: proxy, fetch: transport.gatewayFetch }, proxy: { baseUrl: proxy, fetch: transport.gatewayFetch } } : {}),
       ...(options.wiring.repos ? { repos: options.wiring.repos } : {}),
