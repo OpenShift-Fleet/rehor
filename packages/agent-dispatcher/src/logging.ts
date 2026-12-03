@@ -84,6 +84,12 @@ export type ReconcileReason = (typeof RECONCILE_REASONS)[number];
 export type PreflightReason = (typeof PREFLIGHT_REASONS)[number];
 export type CycleReason = (typeof CYCLE_REASONS)[number];
 export type LifecycleDecision = (typeof DECISIONS)[number];
+export type DiscoveryDiagnostic = {
+  file: "instance.yaml";
+  category: "duplicate-yaml-key" | "invalid-yaml";
+  revision?: string;
+  line?: number;
+};
 export type LifecycleDetails = { stage?: SessionStage; errorCode?: SessionErrorCode };
 
 export interface LogOptions {
@@ -128,6 +134,7 @@ export interface LogOptions {
   preflightId?: string;
   /** Outcome of a preflight entry run or a dispatcher-cycle profile. */
   decision?: LifecycleDecision;
+  discovery?: DiscoveryDiagnostic;
 }
 
 export interface LifecycleLogger {
@@ -303,6 +310,7 @@ export function createLifecycleLogger(deps: {
       const diagnostics = options?.diagnostics === undefined ? undefined : diagnosticsLogValue(options.diagnostics);
       const preflightId = options?.preflightId;
       const decision = options?.decision;
+      const discovery = options?.discovery;
       if (duration !== undefined && (typeof duration !== "number" || !Number.isFinite(duration))) return;
       if (category !== undefined && !isMember(CATEGORIES, category)) return;
       if (stage !== undefined && !isMember(SESSION_STAGES, stage)) return;
@@ -330,8 +338,14 @@ export function createLifecycleLogger(deps: {
       if (options?.diagnostics !== undefined && diagnostics === undefined) return;
       if (preflightId !== undefined && (typeof preflightId !== "string" || !PREFLIGHT_ID.test(preflightId))) return;
       if (decision !== undefined && !isMember(DECISIONS, decision)) return;
+      if (discovery !== undefined && (
+        discovery.file !== "instance.yaml"
+        || !isMember(["duplicate-yaml-key", "invalid-yaml"], discovery.category)
+        || (discovery.revision !== undefined && !/^[a-f0-9]{40}$/.test(discovery.revision))
+        || (discovery.line !== undefined && (!Number.isSafeInteger(discovery.line) || discovery.line < 1))
+      )) return;
 
-      const record: { event: LifecycleEvent; status: LifecycleStatus; durationMs?: number; category?: ErrorCategory; stage?: SessionStage; errorCode?: SessionErrorCode; workspaceName?: string; sandboxName?: string; retentionMs?: number; contended?: boolean; holder?: string; renew?: boolean; release?: boolean; register?: boolean; update?: boolean; runId?: string; reason?: ReconcileReason | PreflightReason | CycleReason; adopted?: boolean; profile?: string; repository?: string; agentId?: string; configurationField?: PreflightWiringField; diagnostics?: PreflightDiagnostic[]; preflightId?: string; decision?: LifecycleDecision } = { event, status };
+      const record: { event: LifecycleEvent; status: LifecycleStatus } & LogOptions = { event, status };
       if (duration !== undefined) record.durationMs = Math.round(Math.min(MAX_DURATION_MS, Math.max(0, duration)));
       if (category !== undefined) record.category = category;
       if (stage !== undefined) record.stage = stage;
@@ -355,6 +369,10 @@ export function createLifecycleLogger(deps: {
       if (diagnostics !== undefined) record.diagnostics = diagnostics;
       if (preflightId !== undefined) record.preflightId = preflightId;
       if (decision !== undefined) record.decision = decision;
+      if (discovery !== undefined) {
+        const { file, category, revision, line } = discovery;
+        record.discovery = { file, category, revision, line };
+      }
       logger[status === "failure" ? "error" : "info"](record);
     } catch {
       // Logging must never expose writer/input errors or replace application errors.

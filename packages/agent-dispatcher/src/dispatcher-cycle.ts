@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { JenkinsInstances, SlackWebhookConfig } from "@rehor/preflights";
-import { discoverAgentProfiles } from "./agent-profiles.js";
+import { discoverAgentProfiles, ProfileYamlError } from "./agent-profiles.js";
 import type { AgentProfile } from "./agent-profiles.js";
 import { parseConfigRepositories, syncConfigRepositories } from "./config-repositories.js";
 import type { SessionCompletion, SessionDispatcher } from "./dispatch-sessions.js";
@@ -242,6 +242,16 @@ export async function runDispatcherCycle(options: DispatcherCycleOptions): Promi
           reason: "configuration",
           ...(diagnostics !== undefined ? { diagnostics } : {}),
         });
+      } else if (error instanceof ProfileYamlError) {
+        identity = {
+          ...cycleIdentity(error.profile, repository.url, agentId(repository.url, error.profile)),
+          discovery: {
+            file: "instance.yaml",
+            category: error.yamlCategory,
+            ...(/^[a-f0-9]{40}$/.test(checkout.revision) ? { revision: checkout.revision } : {}),
+            ...(error.line === undefined ? {} : { line: error.line }),
+          },
+        };
       } else {
         const safeRepository = repositoryLogValue(repository.url);
         identity = safeRepository !== undefined ? { repository: safeRepository } : {};

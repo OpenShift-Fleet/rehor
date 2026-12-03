@@ -35,6 +35,7 @@ const PHASE = /^phase:\d{2}$/;
 const PROPOSAL_ID = /^P-[1-9][0-9]*$/;
 const REMOVED_ID = /^[A-Z][A-Z0-9_]*-[1-9][0-9]*$/;
 const PLAN_TICKET_LABEL = "plan-ticket:";
+const APPLICATION_PREFIX = "Coordinator plan application:";
 // Comment ids are positive decimals without a sign or leading zeros; control
 // keys use the strict uppercase project shape planner_request_path enforces.
 const COMMENT_ID = /^[1-9][0-9]*$/;
@@ -93,6 +94,10 @@ export function currentPlannerPlan(
     if (!plannerReceipt(comment)) continue;
     const proposal = plannerCoordination(comment);
     if (!proposal) return stale(comment);
+    const marker = `${APPLICATION_PREFIX} ${comment.id} ${planDigest(proposal)}`;
+    const applying = comments.some(
+      (item) => item.botAuthor === true && item.body.split(/\r?\n/).includes(marker),
+    );
     const assignments = record(proposal.ticket_assignments);
     const planTickets = Array.isArray(proposal.tickets)
       ? proposal.tickets.map(record).filter((item): item is RecordData => item !== undefined)
@@ -147,30 +152,23 @@ export function currentPlannerPlan(
           }
           const assignment = record(assignments?.[key]);
           const planned = ticketById.get(key);
-          const stableFields = [
-            "summary",
-            "description",
-            "priority",
-            "issue_type",
-            "team_id",
-            "assignee",
-            "related",
-          ];
+          const stableFields = ["priority", "issue_type", "team_id", "assignee", "related"];
           for (const field of stableFields) {
-            let expectedValue = source[field] ?? null;
-            if (planned && (planned.action === "refine" || planned.action === "split")) {
-              if (field === "summary")
-                expectedValue = String(planned.summary ?? expectedValue).trim();
-              if (field === "description")
-                expectedValue = String(planned.description ?? expectedValue);
-            }
-            if (JSON.stringify(live[field] ?? null) !== JSON.stringify(expectedValue))
+            if (JSON.stringify(live[field] ?? null) !== JSON.stringify(source[field] ?? null))
               valid = false;
           }
+          const originalText =
+            live.summary === source.summary && live.description === source.description;
+          const refinedText =
+            applying &&
+            (planned?.action === "refine" || planned?.action === "split") &&
+            live.summary === String(planned.summary ?? "").trim() &&
+            live.description === String(planned.description ?? "").trim();
+          if (!originalText && !refinedText) valid = false;
           const dependencies = Array.isArray(assignment?.dependencies)
             ? assignment.dependencies.map((item) => generated.get(String(item)) ?? String(item))
             : [];
-          const expectedBlockers = new Set(dependencies);
+          const expectedBlockers = new Set(dependencies.filter((key) => expected.has(key)));
           const sourceBlockers = new Set(
             Array.isArray(source.blockers) ? source.blockers.map(String) : [],
           );
@@ -179,8 +177,11 @@ export function currentPlannerPlan(
           );
           const same = (left: Set<string>, right: Set<string>) =>
             left.size === right.size && [...left].every((item) => right.has(item));
-          if (!same(liveBlockers, sourceBlockers) && !same(liveBlockers, expectedBlockers))
-            valid = false;
+          const approvedLinksOnly =
+            applying &&
+            [...sourceBlockers].every((key) => liveBlockers.has(key)) &&
+            [...liveBlockers].every((key) => sourceBlockers.has(key) || expectedBlockers.has(key));
+          if (!same(liveBlockers, sourceBlockers) && !approvedLinksOnly) valid = false;
         }
         for (const key of removed) {
           if (originalKeys.has(key)) continue;
@@ -191,7 +192,7 @@ export function currentPlannerPlan(
       valid = valid && proposal.input_snapshot_hash === currentHash;
     }
     if (valid && assignments) {
-      for (const [key, assignment] of Object.entries(assignments)) {
+      for (const assignment of Object.values(assignments)) {
         const item = record(assignment);
         if (
           !item ||

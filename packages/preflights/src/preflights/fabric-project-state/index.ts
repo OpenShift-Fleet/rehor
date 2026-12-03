@@ -202,6 +202,8 @@ export const fabricProjectState = definePreflight({
         `project = "${project}" AND labels = "${controlLabel}" ORDER BY key ASC`,
         ["key"],
       );
+      operation = "verify Jira bot account";
+      const botId = candidates.length > 0 ? await reads.botAccountId() : undefined;
       // Planner routing comes first: one unanswered PLANNER request ends the
       // scan before any memory read or project assessment, like the Python.
       const controls: { control: RecordData; comments: CommentRecord[] }[] = [];
@@ -218,7 +220,7 @@ export const fabricProjectState = definePreflight({
         // and do not fetch its comments: a failing comments read on a stale
         // candidate must not block the remaining controls.
         if (!labels(control).includes(controlLabel)) continue;
-        const comments = issueComments(await reads.comments(controlKey));
+        const comments = issueComments(await reads.comments(controlKey), botId);
         operation = `route planner request for ${controlKey}`;
         const planner = pendingPlannerRequest(control, comments, controlLabel);
         if (planner) return { status: "start", content: JSON.stringify({ planner }) };
@@ -378,7 +380,8 @@ export const fabricProjectState = definePreflight({
             first_run: !previous,
             new_comments: comments
               .filter(isCoordinationFeedback)
-              .filter(({ id }) => !processedIds.has(id)),
+              .filter(({ id }) => !processedIds.has(id))
+              .map(({ id, body, created }) => ({ id, body, created })),
             open_pull_requests: pullRequests,
             github_pr_errors: {},
             ...assessment,
