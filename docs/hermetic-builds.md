@@ -51,6 +51,15 @@ would have to compile from source inside the build.)
 | `generic dev-bot` | tini, bubblewrap source, nvm, Node.js, goenv, Go toolchains, golangci-lint, grype (`artifacts.lock.yaml`) |
 | `rpm dev-bot` | every `dnf install` of the runtime stage and the container-scan preset (`rpms.lock.yaml`) |
 
+Instances using the **dev-proxy** preset must additionally declare:
+
+```yaml
+                {"type":"gomod","path":"dev-bot/dev-proxy"}'
+```
+
+(prefetches Caddy's module tree from `dev-proxy/go.mod`; every other preset
+resolves without it, so only declare it when the preset is in the envs list)
+
 Use a `prefetch-dependencies` task version that supports the `rpm` backend
 (≥ 0.10.0 injects the fetched `repos.d` so the build's `/etc/yum.repos.d`
 points at the local repositories).
@@ -72,6 +81,7 @@ path in the Dockerfile and presets has a network fallback.
 | `npm install --global @opencode/cli` | `dev-bot/opencode` npm root installs the arch-specific `@opencode/cli-linux-{x64,arm64}` packages with `--ignore-scripts`; the runtime stage selects its own arch and still verifies the exact version. |
 | `pip install uv` + `uv sync` | uv stays (image contract: e2e tool checks, entrypoint fallback) but is now pinned+hashed in `requirements-tools.txt`. The venv itself is built with `python3.12 -m venv` and installed from the hashed `requirements.txt` plus `pip install --no-deps .` — cachi2 has no uv support, and `uv sync` would resolve over the network. |
 | `presets/envs/{node,go,container-scan}` downloads | Prefetched via `artifacts.lock.yaml` (see `presets/lib/hermetic.sh`). |
+| `presets/envs/dev-proxy` Caddy build | Modules prefetched via the opt-in `gomod dev-bot/dev-proxy` entry; `GOTOOLCHAIN=local` keeps the goenv toolchain from downloading. |
 | `presets/install-buildah.sh` | Unchanged — `dnf` resolves from `rpms.lock.yaml`. |
 
 ## Exceptions (documented, with timelines)
@@ -85,8 +95,6 @@ migrated:
   CDN and installs `chrome-devtools-mcp@latest` (unpinned).
 - **`python`** — pyenv clones from GitHub and compiles Python from source;
   `get-pip.py` bootstrap is also a live download.
-- **`dev-proxy`** — `go build` of Caddy resolves modules over the network;
-  needs a `gomod dev-bot/dev-proxy` prefetch entry first.
 - **`patternfly-mcp`** — `npm install -g` of an unpinned package.
 - **Instance `setup.sh` with `dnf install`** — an instance-specific package
   set is outside the shared `rpms.lock.yaml`; such instances need their own
