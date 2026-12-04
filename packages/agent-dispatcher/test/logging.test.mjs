@@ -14,6 +14,7 @@ const events = [
 ];
 
 const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+const token = "synthetic-secret-never-workload";
 
 /** Parse a record, requiring an ISO 8601 timestamp, and strip it for comparisons. */
 function parsed(line) {
@@ -93,6 +94,51 @@ test("session diagnostics expose only fixed stage and error codes", () => {
     { event: "sandbox.session", status: "start" },
     { event: "sandbox.session", status: "failure", durationMs: 0, category: "internal", stage: "runner", errorCode: "unavailable" },
   ]);
+});
+
+test("session failures carry the canonical RPC status and a redacted, bounded gateway message", () => {
+  const { logger, lines } = fixture();
+  const incident = "caller has reached the durable mutation admission limit; unresolved requests require reconciliation";
+  const session = logger.start("sandbox.session");
+  session.failure("internal", {
+    stage: "workspace", errorCode: "resource_exhausted", rpcStatus: "resource_exhausted", errorMessage: incident,
+  });
+  session.failure("internal", {
+    stage: "workspace", errorCode: "other", rpcStatus: "already_exists",
+    errorMessage: `upstream rejected bearer ${token} at https://user:secretpw@gateway.example.test/v1?token=${token}`,
+  });
+  assert.equal(lines.length, 3);
+  const [start, exhausted, exists] = lines.map((line) => JSON.parse(line));
+  assert.deepEqual(
+    { event: exhausted.event, status: exhausted.status, stage: exhausted.stage, errorCode: exhausted.errorCode, rpcStatus: exhausted.rpcStatus },
+    { event: "sandbox.session", status: "failure", stage: "workspace", errorCode: "resource_exhausted", rpcStatus: "resource_exhausted" },
+  );
+  assert.equal(exhausted.errorMessage, incident);
+  assert.equal(exists.rpcStatus, "already_exists");
+  assert.ok(!exists.errorMessage.includes(token), "credential value must not survive redaction");
+  assert.ok(!exists.errorMessage.includes("secretpw"), "URL userinfo must not survive redaction");
+  assert.ok(exists.errorMessage.includes("bearer [REDACTED]"));
+  // Only canonical Connect status names pass; malformed messages drop the
+  // whole record rather than partially logging untrusted text.
+  for (const options of [
+    { rpcStatus: "secret" }, { rpcStatus: "resource_exhausted " }, { rpcStatus: {} },
+    { errorMessage: `line\nbreak ${token}` }, { errorMessage: "" }, { errorMessage: {} }, { errorMessage: 7 },
+  ]) {
+    logger.log("sandbox.session", "failure", options);
+  }
+  assert.equal(lines.length, 3, "malformed status details are dropped, never logged");
+  assert.ok(lines.every((line) => !line.includes(token) && !line.includes("secretpw")));
+});
+
+test("gateway messages are bounded after redaction", () => {
+  const { logger, lines } = fixture();
+  const long = `caller has reached the durable mutation admission limit; retry after reconciliation bearer ${token} `;
+  logger.log("sandbox.session", "failure", { errorCode: "resource_exhausted", rpcStatus: "resource_exhausted", errorMessage: long.repeat(8) });
+  assert.equal(lines.length, 1);
+  const record = JSON.parse(lines[0]);
+  assert.ok(record.errorMessage.length <= 257, "message must be bounded");
+  assert.ok(record.errorMessage.endsWith("…"));
+  assert.ok(!record.errorMessage.includes(token), "credential spanning the cap is redacted whole, never in part");
 });
 
 test("retention records expose only opaque gateway names and a bounded duration", () => {
