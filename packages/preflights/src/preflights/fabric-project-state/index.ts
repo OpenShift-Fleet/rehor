@@ -32,7 +32,10 @@ const input = z.strictObject({
   controlLabel: jqlValue,
   implementationLabel: jqlValue,
   teamFieldId: z.string().regex(/^customfield_\d+$/),
-  jiraBotAccountId: z.string().trim().regex(/^[A-Za-z0-9:_-]{1,128}$/),
+  jiraBotAccountId: z
+    .string()
+    .trim()
+    .regex(/^[A-Za-z0-9:_-]{1,128}$/),
   // Retained for existing profiles; coordinator handoff no longer requires a sprint.
   includeBacklog: z.boolean().default(false),
 });
