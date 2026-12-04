@@ -7,7 +7,9 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from asyncpg import ForeignKeyViolationError
 from bot_memory_server.api import api_cycle_run_transcript, api_cycle_runs, api_cycle_runs_by_task
+from conftest import requires_real_database
 from httpx import ASGITransport, AsyncClient
 from starlette.applications import Starlette
 from starlette.routing import Route
@@ -200,6 +202,125 @@ async def test_post_cycle_run_no_task(mock_pool):
 
 
 @pytest.mark.asyncio
+async def test_post_cycle_run_unknown_task_id_keeps_record(mock_pool):
+    """A supplied task_id matching no tasks row must not fail the POST with a
+    cycle_runs_task_id_fkey 500 (which would lose the transcript): the record
+    is stored without the task link and the mismatch is surfaced."""
+    mock_pool.fetchval = AsyncMock(return_value=None)  # task lookup misses
+    # No external_key in progress → no resolution call; UPDATE misses, INSERT stores
+    mock_pool.fetchrow = AsyncMock(side_effect=[None, _fake_cycle_run_row(id=60, task_id=None, has_transcript=True)])
+    body = {
+        "task_id": 4358,
+        "cycle_type": "task_work",
+        "instance_id": "renovate-registry",
+        "progress": {"summary": "Cycle complete"},
+        "transcript_b64": base64.b64encode(b"transcript-bytes").decode(),
+    }
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        resp = await client.post("/api/cycle-runs", json=body)
+
+    assert resp.status_code == 201
+    data = resp.json()
+    assert data["task_id"] is None
+    assert data["supplied_task_id"] == 4358
+    assert data["has_transcript"] is True
+    insert_args = mock_pool.fetchrow.call_args[0]
+    assert "INSERT INTO cycle_runs" in insert_args[0]
+    assert insert_args[1] is None  # task_id
+    assert json.loads(insert_args[8])["supplied_task_id"] == 4358
+
+
+@pytest.mark.asyncio
+async def test_post_cycle_run_unknown_task_id_falls_back_to_external_key(mock_pool):
+    """When the supplied task_id is invalid but progress carries a resolvable
+    external_key, the valid association is restored while the mismatch is surfaced."""
+    mock_pool.fetchval = AsyncMock(return_value=None)  # task id lookup misses
+    mock_pool.fetchrow = AsyncMock(
+        side_effect=[
+            {"id": 1411},  # external_key resolution
+            None,  # UPDATE finds no orphan
+            _fake_cycle_run_row(id=61, task_id=1411, has_transcript=True),
+        ]
+    )
+    body = {
+        "task_id": 4358,
+        "cycle_type": "task_work",
+        "instance_id": "renovate-registry",
+        "progress": {"external_key": "renovate-fix:org-repo#12", "summary": "Cycle complete"},
+        "transcript_b64": base64.b64encode(b"transcript-bytes").decode(),
+    }
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        resp = await client.post("/api/cycle-runs", json=body)
+
+    assert resp.status_code == 201
+    data = resp.json()
+    assert data["task_id"] == 1411
+    assert data["supplied_task_id"] == 4358
+    resolution_query = mock_pool.fetchrow.call_args_list[0][0][0]
+    assert "external_key" in resolution_query
+
+
+@pytest.mark.asyncio
+async def test_post_cycle_run_fk_race_retries_unlinked(mock_pool, caplog):
+    """SELECT-before-INSERT race: the task passes validation but its row is
+    gone by the time cycle_runs is written; the ForeignKeyViolationError
+    recovery stores the record unlinked instead of failing the POST."""
+    mock_pool.fetchval = AsyncMock(return_value=42)  # validation passes
+    # First store attempt (UPDATE) hits the FK violation; retry stores unlinked.
+    mock_pool.fetchrow = AsyncMock(
+        side_effect=[
+            ForeignKeyViolationError("cycle_runs_task_id_fkey"),
+            _fake_cycle_run_row(id=63, task_id=None, has_transcript=True),
+        ]
+    )
+    body = {
+        "task_id": 42,
+        "cycle_type": "task_work",
+        "instance_id": "renovate-registry",
+        "progress": {"summary": "Cycle complete"},
+        "transcript_b64": base64.b64encode(b"transcript-bytes").decode(),
+    }
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        resp = await client.post("/api/cycle-runs", json=body)
+
+    assert resp.status_code == 201
+    data = resp.json()
+    assert data["task_id"] is None
+    assert data["supplied_task_id"] == 42
+    assert data["has_transcript"] is True
+    retry_args = mock_pool.fetchrow.call_args[0]
+    assert retry_args[5] is None  # task_id on the retrying UPDATE
+    assert json.loads(retry_args[10])["supplied_task_id"] == 42
+    assert any("lost task 42 to deletion" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_post_cycle_run_valid_task_id_skips_mismatch_handling(mock_pool):
+    """A valid task_id passes the existence check unchanged and surfaces no mismatch."""
+    mock_pool.fetchval = AsyncMock(return_value=42)  # task lookup hits
+    mock_pool.fetchrow = AsyncMock(side_effect=[None, _fake_cycle_run_row(id=62, task_id=42)])
+    body = {
+        "task_id": 42,
+        "cycle_type": "task_work",
+        "instance_id": "test",
+        "progress": {"summary": "Cycle complete"},
+    }
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        resp = await client.post("/api/cycle-runs", json=body)
+
+    assert resp.status_code == 201
+    data = resp.json()
+    assert data["task_id"] == 42
+    assert "supplied_task_id" not in data
+    insert_args = mock_pool.fetchrow.call_args[0]
+    assert json.loads(insert_args[8]) == {"summary": "Cycle complete"}
+
+
+@pytest.mark.asyncio
 async def test_post_cycle_run_with_timestamps(mock_pool):
     # UPDATE (no orphan found → None), then INSERT
     mock_pool.fetchrow = AsyncMock(side_effect=[None, _fake_cycle_run_row(id=1, task_id=42)])
@@ -280,6 +401,101 @@ async def test_post_cycle_run_merge_semantics_through_real_database(db):
     assert progress["last_step"] == "editing files"
     assert progress["repo"] == "org/repo"
     assert progress["summary"] == "Cycle timed out after 3600s"
+
+
+@pytest.mark.asyncio
+@requires_real_database
+async def test_post_cycle_run_invalid_task_id_preserves_transcript_through_real_database(db):
+    """Audit regression (2026-12-04): a supplied task_id matching no tasks row
+    used to fail the POST with cycle_runs_task_id_fkey, losing the transcript.
+    The record must be stored, the mismatch surfaced, and a resolvable
+    external_key association preserved."""
+    await db.execute(SCHEMA_PATH.read_text())
+    task = await db.fetchrow(
+        """
+        INSERT INTO tasks (external_key, source_type, status, repo, branch, metadata)
+        VALUES ('RHCLOUD-1411', 'jira', 'in_progress', 'org/repo', 'bot/x', '{}')
+        RETURNING id
+        """
+    )
+    real_task_id = task["id"]
+    transcript_bytes = b'{"role": "assistant", "content": "completion"}\n'
+    body = {
+        "task_id": 4358,  # matches no tasks row in the fresh database
+        "cycle_type": "task_work",
+        "instance_id": "renovate-registry",
+        "progress": {"external_key": "RHCLOUD-1411", "summary": "Cycle complete"},
+        "transcript_b64": base64.b64encode(transcript_bytes).decode(),
+    }
+
+    with patch("bot_memory_server.api.get_pool", return_value=db):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            resp = await client.post("/api/cycle-runs", json=body)
+
+    assert resp.status_code == 201
+    data = resp.json()
+    assert data["supplied_task_id"] == 4358
+    assert data["task_id"] == real_task_id
+    row = await db.fetchrow("SELECT task_id, transcript, progress FROM cycle_runs WHERE id = $1", data["id"])
+    assert row["task_id"] == real_task_id
+    assert row["transcript"] == transcript_bytes
+    assert json.loads(row["progress"])["supplied_task_id"] == 4358
+
+
+@pytest.mark.asyncio
+@requires_real_database
+async def test_post_cycle_run_fk_race_recovery_through_real_database(db):
+    """End-to-end FK race on a real PostgreSQL: the task row is deleted after
+    validation but before the cycle_runs INSERT. The recovery path must store
+    the record (and transcript) unlinked and surface the lost task id."""
+    await db.execute(SCHEMA_PATH.read_text())
+    task = await db.fetchrow(
+        """
+        INSERT INTO tasks (external_key, source_type, status, repo, branch, metadata)
+        VALUES ('RHCLOUD-RACE', 'jira', 'in_progress', 'org/repo', 'bot/x', '{}')
+        RETURNING id
+        """
+    )
+    task_id = task["id"]
+
+    class RacingPool:
+        """Pool proxy that hard-deletes the task right before the first
+        cycle_runs INSERT, winning the race against the earlier validation."""
+
+        def __init__(self, conn):
+            self.conn = conn
+            self.raced = False
+
+        async def fetchval(self, query, *args):
+            return await self.conn.fetchval(query, *args)
+
+        async def fetchrow(self, query, *args):
+            if not self.raced and "INSERT INTO cycle_runs" in query:
+                self.raced = True
+                await self.conn.execute("DELETE FROM tasks WHERE id = $1", task_id)
+            return await self.conn.fetchrow(query, *args)
+
+    transcript_bytes = b'{"role": "assistant", "content": "completion"}\n'
+    body = {
+        "task_id": task_id,
+        "cycle_type": "task_work",
+        "instance_id": "renovate-race",
+        "progress": {"summary": "Cycle complete"},
+        "transcript_b64": base64.b64encode(transcript_bytes).decode(),
+    }
+
+    with patch("bot_memory_server.api.get_pool", return_value=RacingPool(db)):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            resp = await client.post("/api/cycle-runs", json=body)
+
+    assert resp.status_code == 201
+    data = resp.json()
+    assert data["task_id"] is None
+    assert data["supplied_task_id"] == task_id
+    row = await db.fetchrow("SELECT task_id, transcript, progress FROM cycle_runs WHERE id = $1", data["id"])
+    assert row["task_id"] is None
+    assert row["transcript"] == transcript_bytes
+    assert json.loads(row["progress"])["supplied_task_id"] == task_id
 
 
 # --- REST API: POST /api/cycle-runs — merge without transcript (REHOR-102) ---

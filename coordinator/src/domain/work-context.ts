@@ -13,6 +13,18 @@ const WORK_SELECTION_TOOLS = new Set([
   "task_remove",
 ]);
 
+/** bot-memory tools whose results legitimately carry task identity. Results
+ * from other tools (e.g. memory_store rows, which share the id + external_key
+ * shape but reference the memories table) must never select the cycle's task. */
+const TASK_RESULT_TOOLS = new Set([
+  "task_add",
+  "task_get",
+  "task_update",
+  "task_outcome_report",
+  "task_remove",
+  "progress_store",
+]);
+
 const NO_WORK_PATTERNS = [
   "NO_WORK_FOUND",
   "no actionable work",
@@ -59,7 +71,10 @@ export class WorkContextTracker {
       return;
 
     if (!this.startedTools.has(id)) extractToolContext(name, input, this.context);
-    extractTaskResult(payload.content, this.context);
+    const tool = botMemoryToolName(name);
+    if (tool !== undefined && TASK_RESULT_TOOLS.has(tool)) {
+      extractTaskResult(payload.content, this.context);
+    }
   }
 
   enrichTerminal<T extends RehorEvent>(event: T): T {
@@ -93,12 +108,7 @@ export function extractToolContext(
   context: TerminalWorkContext,
 ): void {
   if (!input) return;
-  // Claude uses mcp__server__tool; OpenCode uses server_tool.
-  const tool = name.startsWith("mcp__bot-memory__")
-    ? name.slice("mcp__bot-memory__".length)
-    : name.startsWith("bot-memory_")
-      ? name.slice("bot-memory_".length)
-      : undefined;
+  const tool = botMemoryToolName(name);
   if (tool && WORK_SELECTION_TOOLS.has(tool)) {
     const externalKey = input.external_key || input.jira_key;
     if (typeof externalKey === "string" && externalKey) {
@@ -175,6 +185,13 @@ export function extractTaskResult(value: unknown, context: TerminalWorkContext):
       // Tool output is not required to be JSON.
     }
   }
+}
+
+function botMemoryToolName(name: string): string | undefined {
+  // Claude uses mcp__server__tool; OpenCode uses server_tool.
+  if (name.startsWith("mcp__bot-memory__")) return name.slice("mcp__bot-memory__".length);
+  if (name.startsWith("bot-memory_")) return name.slice("bot-memory_".length);
+  return undefined;
 }
 
 function containsNoWork(text: string): boolean {
