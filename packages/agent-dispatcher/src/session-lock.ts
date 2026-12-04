@@ -6,6 +6,8 @@
  * and release once the session settles. Only fixed identifiers (lock key,
  * holder, token) travel in requests; never session content or prompts. */
 
+import { setTimeout as sleep } from "node:timers/promises";
+
 export type SessionLockAcquisition =
   | { status: "acquired"; token: string; expiresAt: string }
   | { status: "contended"; holder: string | null }
@@ -76,6 +78,11 @@ export function createSessionLockClient(options: {
   };
 }
 
+/** Total release attempts after the session settles; default 3. */
+const releaseAttempts = 3;
+/** Delay between release attempts; default one second. */
+const releaseRetryDelayMs = 1_000;
+
 /** Run `run` while holding the per-agent session lock.
  *
  * Acquisition outcomes map to "contended" (another replica owns the agent;
@@ -87,7 +94,14 @@ export function createSessionLockClient(options: {
  * token is handed to `run` so durable bookkeeping (session registry) can
  * reference the exact lease. The timer is cleared and the lock released in a
  * finally block once `run` settles, so drain-driven completions release their
- * locks on rollout; hard kills are covered by TTL expiry instead. */
+ * locks on rollout; hard kills are covered by TTL expiry instead.
+ *
+ * The release is exact-token and idempotent server-side, and every attempt
+ * mints a fresh credential, so a transient credential-request or memory
+ * failure at settlement is retried boundedly (REHOR-289): a missed release
+ * otherwise blocks the agent for a full TTL and every later poll reports
+ * contention. The bound keeps drain deadlines intact; a persistent outage
+ * still logs exactly one failure. */
 export async function withSessionLock<T>(options: {
   lock: SessionLockClient;
   key: string;
@@ -95,6 +109,10 @@ export async function withSessionLock<T>(options: {
   ttlMs: number;
   log: SessionLockLog;
   run: (lockToken: string) => Promise<T>;
+  /** Total release attempts; default 3. Injectable for tests. */
+  releaseAttempts?: number;
+  /** Delay between release attempts in milliseconds; default 1000. */
+  releaseRetryDelayMs?: number;
 }): Promise<{ status: "contended" | "error" } | { status: "ran"; result: T }> {
   const acquisition = await options.lock.acquire(options.key, options.holder, options.ttlMs);
   if (acquisition.status === "contended") {
@@ -122,11 +140,17 @@ export async function withSessionLock<T>(options: {
     return { status: "ran", result };
   } finally {
     clearInterval(timer);
-    try {
-      const released = await options.lock.release(options.key, acquisition.token);
-      if (!released) options.log("sandbox.lock", "failure", { release: true });
-    } catch {
-      options.log("sandbox.lock", "failure", { release: true });
+    const attempts = Math.max(1, options.releaseAttempts ?? releaseAttempts);
+    const delayMs = options.releaseRetryDelayMs ?? releaseRetryDelayMs;
+    let released = false;
+    for (let attempt = 0; !released && attempt < attempts; attempt++) {
+      if (attempt > 0) await sleep(delayMs);
+      try {
+        released = await options.lock.release(options.key, acquisition.token);
+      } catch {
+        released = false;
+      }
     }
+    if (!released) options.log("sandbox.lock", "failure", { release: true });
   }
 }

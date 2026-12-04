@@ -29,7 +29,7 @@ import { createKubernetesSecretReader } from "./kubernetes-secrets.js";
 import { renderSandboxEnvironment, SecretRenderError } from "./secret-rendering.js";
 import { profileGatewayRequest } from "./profile-gateway.js";
 import { createSessionLockClient, withSessionLock, type SessionLockLog } from "./session-lock.js";
-import { createSessionRegistryClient, reconcileOpenSessions } from "./session-registry.js";
+import { createSessionRegistryClient, finalizeSessionRecord, reconcileOpenSessions } from "./session-registry.js";
 import type { JenkinsInstances, SlackWebhookConfig } from "@rehor/preflights";
 import type { SessionCompletion } from "./dispatch-sessions.js";
 
@@ -368,10 +368,15 @@ async function start(): Promise<void> {
             } finally {
               sessionRuns.delete(work);
               if (registry) {
-                // The record settles with the session, whatever its outcome;
-                // a failed update is logged, never fatal.
-                const updated = await registry.update(runId, {
-                  state: "completed",
+                // The record settles with the session, whatever its outcome.
+                // The final update is idempotent and boundedly retried with a
+                // freshly minted credential per attempt, so a transient
+                // credential or registry failure cannot strand the record
+                // open on this pod (the startup reconciler skips its own
+                // holder); a persistent outage is still logged, never fatal.
+                const updated = await finalizeSessionRecord({
+                  registry,
+                  runId,
                   ...(settled ? { detail: { outcome: settled.outcome, cleanup: settled.cleanup, completion: settled.completion } } : {}),
                 });
                 if (!updated) lockLog("sandbox.registry", "failure", { update: true });
