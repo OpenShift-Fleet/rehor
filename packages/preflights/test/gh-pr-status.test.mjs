@@ -543,6 +543,122 @@ test("unchanged blocked PR skips while new CI, revision, feedback and merge stil
   assert.match((await run({ ...rebased, state: "MERGED" })).content, /### MERGED/);
 });
 
+// Sanitized Dec 4 Fabric pr-label audit shape (REHOR-289): cycles on a
+// labeled PR reworded the two recorded text blockers every cycle for the
+// same setup failure and Konflux 401 while CI, head, and base stayed
+// identical. Default pacing fingerprints the blocker prose, so a rewording
+// still wakes — the historical behavior every production instance relies
+// on (Framework runs blocked-retry pacing on both jira-sprint and
+// gh-pr-status). The default must not change.
+test("reworded blockers keep waking under the default prose fingerprint", async () => {
+  const task = {
+    id: 2,
+    external_key: "pr-label:org/demo#35",
+    status: "pr_open",
+    repo: "org/repo",
+    pr_number: 35,
+    last_addressed: "2026-12-04T09:00:00Z",
+    metadata: { blockers: ["setup initdb exited 126", "konflux build 401"] },
+  };
+  const run = (metadata, pr) =>
+    ghPrStatus.run(
+      createPreflightRunContext({
+        instanceId: "fabric-pr-label-default-retry",
+        memory: fixtureMemoryClient([{ ...task, metadata }]),
+        proxy: { baseUrl: "https://proxy.example", fetch: prFixtureFetch(pr) },
+      }),
+      ghPrStatus.input.parse({ task_key_prefix: "pr-label:", blocked_retry_minutes: 120 }),
+    );
+  const failure = { name: "setup", conclusion: "FAILURE", completedAt: "2026-12-04T08:55:00Z" };
+  const pr = { ...makePr({ checks: [failure] }), headRefOid: "head-1", baseRefOid: "base-1" };
+  assert.equal((await run(task.metadata, pr)).status, "start");
+  // The rewording is a fingerprint change under the default semantics.
+  const reworded = {
+    blockers: ["setup failed during initdb with exit code 126", "konflux answered 401"],
+  };
+  assert.match((await run(reworded, pr)).content, /### CI FAILING/);
+  assert.equal((await run(reworded, pr)).status, "skip");
+});
+
+// The confined opt-in: with blocked_retry_stable_identity the fingerprint
+// rests on a stable blocker identity, never on the prose.
+test("stable identity paces reworded blockers while transitions, codes, and new evidence still wake", async () => {
+  const task = {
+    id: 3,
+    external_key: "pr-label:org/demo#36",
+    status: "pr_open",
+    repo: "org/repo",
+    pr_number: 36,
+    last_addressed: "2026-12-04T09:00:00Z",
+    metadata: { blockers: ["setup initdb exited 126", "konflux build 401"] },
+  };
+  const run = (metadata, pr, comments = []) =>
+    ghPrStatus.run(
+      createPreflightRunContext({
+        instanceId: "fabric-pr-label-stable-identity",
+        memory: fixtureMemoryClient([{ ...task, metadata }]),
+        proxy: { baseUrl: "https://proxy.example", fetch: prFixtureFetch(pr, comments) },
+      }),
+      ghPrStatus.input.parse({
+        task_key_prefix: "pr-label:",
+        blocked_retry_minutes: 120,
+        blocked_retry_stable_identity: true,
+      }),
+    );
+  const failure = { name: "setup", conclusion: "FAILURE", completedAt: "2026-12-04T08:55:00Z" };
+  const pr = { ...makePr({ checks: [failure] }), headRefOid: "head-1", baseRefOid: "base-1" };
+  // The first offer starts the paced recheck cycle.
+  assert.equal((await run(task.metadata, pr)).status, "start");
+  // Rewording both blockers with identical CI, head, and base stays paced.
+  const reworded = {
+    blockers: ["setup failed during initdb with exit code 126", "konflux answered 401"],
+  };
+  assert.equal((await run(reworded, pr)).status, "skip");
+  // Reordering the same text blockers stays paced.
+  assert.equal((await run({ blockers: [...task.metadata.blockers].reverse() }, pr)).status, "skip");
+  // A blocker transition — one resolved — wakes the task once, then paces.
+  const oneLeft = { blockers: ["konflux build 401"] };
+  assert.match((await run(oneLeft, pr)).content, /### CI FAILING/);
+  assert.equal((await run(oneLeft, pr)).status, "skip");
+  // Structured stable codes: adopting them wakes once, reworded details stay
+  // paced, and a changed code is a genuine transition that wakes.
+  const coded = {
+    blockers: [
+      { code: "setup-initdb-exit-126", detail: "initdb exited 126" },
+      { code: "konflux-401", detail: "build authenticated 401" },
+    ],
+  };
+  assert.match((await run(coded, pr)).content, /### CI FAILING/);
+  const rewordedDetail = {
+    blockers: [
+      { code: "setup-initdb-exit-126", detail: "the initdb step failed with status 126" },
+      { code: "konflux-401", detail: "Konflux API answered 401 Unauthorized" },
+    ],
+  };
+  assert.equal((await run(rewordedDetail, pr)).status, "skip");
+  const changedCode = {
+    blockers: [
+      { code: "setup-initdb-exit-126", detail: "initdb exited 126" },
+      { code: "konflux-403", detail: "build denied" },
+    ],
+  };
+  assert.match((await run(changedCode, pr)).content, /### CI FAILING/);
+  // Fresh feedback still wakes even while the reworded blockers stay paced.
+  assert.match(
+    (await run(reworded, pr, [{ a: "reviewer", t: "2026-12-04T10:00:00Z", b: "New guidance" }]))
+      .content,
+    /### CI FAILING/,
+  );
+  // New CI evidence still wakes even with unchanged reworded blockers.
+  const rerun = { ...pr, statusCheckRollup: [{ ...failure, completedAt: "2026-12-04T09:30:00Z" }] };
+  assert.match((await run(reworded, rerun)).content, /### CI FAILING/);
+});
+
+test("stable identity opt-in requires blocked_retry_minutes", () => {
+  assert.throws(() => ghPrStatus.input.parse({ blocked_retry_stable_identity: true }), /requires/);
+  ghPrStatus.input.parse({ blocked_retry_minutes: 120, blocked_retry_stable_identity: true });
+});
+
 test("no active tasks skips with the capacity summary", async () => {
   const state = createRunState();
   const result = await runGhPrStatus({
@@ -1261,7 +1377,16 @@ test("gh-pr-status config accepts flat review-bot inputs only as a valid pair", 
   const flat = { task_key_prefix: "pr-label:", ...reviewBotInputs };
   assert.deepEqual(validate(flat), {
     ok: true,
-    entries: [{ id: ghPrStatus.id, params: { suppress_terminal_if_addressed: false, ...flat } }],
+    entries: [
+      {
+        id: ghPrStatus.id,
+        params: {
+          suppress_terminal_if_addressed: false,
+          blocked_retry_stable_identity: false,
+          ...flat,
+        },
+      },
+    ],
   });
   assert.equal(validateConfig([ghPrStatus.id], registry).ok, true);
 
