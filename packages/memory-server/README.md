@@ -8,8 +8,9 @@ Set `STATIC_DIR` to serve a local dashboard build. Run unit tests with
 
 ## Contract tests
 
-Black-box HTTP tests for a running memory server. CI runs them against the
-Python server with an empty database. The suite does not write server data.
+Black-box HTTP tests for a running memory server. CI runs the full suite
+against Python with an empty database and the `/health` and `/metrics` tests
+against TypeScript. The suite does not write server data.
 
 Start PostgreSQL with pgvector, export `DATABASE_URL` and `READONLY_API_KEY`,
 then start the Python server from `memory-server/`:
