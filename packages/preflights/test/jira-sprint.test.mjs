@@ -140,6 +140,44 @@ test("no active tasks with candidates returns start", async () => {
   assert.match(result.content, /-> Top pick: TEST-1 repos=my-repo/);
 });
 
+// --- pickup label display (RHCLOUD-53222/53224 wasted cycles) ---
+
+test("candidate with the bot label shows a verified pickup_label line", async () => {
+  const ctx = createTestContext({
+    tasks: [],
+    repos: { "my-repo": { upstream: "https://github.com/org/my-repo" } },
+    search: async () => [
+      candidateIssue("TEST-20", {
+        summary: "Labeled sprint work",
+        labels: ["hcc-ai-test", "repo:my-repo", "Security"],
+        description: "Fix it",
+      }),
+    ],
+  });
+  const result = await runSprint(ctx);
+  assert.equal(result.status, "start");
+  assert.match(result.content, /pickup_label: hcc-ai-test \(verified by preflight Jira search/);
+  assert.match(result.content, /labels: Security/);
+  assert.doesNotMatch(result.content, /labels: hcc-ai-test/);
+});
+
+test("candidate without the bot label shows no pickup_label line", async () => {
+  const ctx = createTestContext({
+    tasks: [],
+    repos: { "my-repo": { upstream: "https://github.com/org/my-repo" } },
+    search: async () => [
+      candidateIssue("TEST-21", {
+        summary: "Unlabeled sprint work",
+        labels: ["repo:my-repo", "Security"],
+        description: "Fix it",
+      }),
+    ],
+  });
+  const result = await runSprint(ctx);
+  assert.equal(result.status, "start");
+  assert.doesNotMatch(result.content, /pickup_label/);
+});
+
 test("active task with feedback returns start", async () => {
   // Comments arrive through the paginated comment endpoint and are merged
   // into fields.comment.comments by the client (the Python legacy

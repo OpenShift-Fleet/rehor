@@ -222,6 +222,13 @@ def _get_investigation_candidates(repo_lookup):
 def _fmt_candidate(c):
     lines = [f"{c['key']} [{c['status']}] priority={c['priority']} type={c['type']}"]
     lines.append(f"  title: {c['summary']}")
+    # The JQL gate guarantees BOT_LABEL on every candidate; echo it back so
+    # runners don't re-check Jira for the pickup label (401 in standalone
+    # cycles made them decline verified work — RHCLOUD-53222/53224).
+    if BOT_LABEL and BOT_LABEL in c["labels"]:
+        lines.append(
+            f"  pickup_label: {BOT_LABEL} (verified by preflight Jira search — no re-check needed)"
+        )
     if c["repos"]:
         lines.append(f"  repos: {','.join(c['repos'])}")
     else:
