@@ -21,6 +21,8 @@ export type InputEnvelope = {
     action: "start";
     /** Script names and statuses only; script content stays in the prompt. */
     scripts: { name: string; status: "start" | "skip" | "error" }[];
+    /** Dispatcher-verified non-secret identity, kept outside prompt text. */
+    verifiedJiraAccountId?: string;
   };
 };
 
@@ -41,6 +43,7 @@ export function buildInputEnvelope(result: WorkPreflightResult, runId = randomUU
     metadata: {
       action: result.action,
       scripts: result.scripts.map((script) => ({ name: script.name, status: script.status })),
+      ...(result.runnerContext ? { verifiedJiraAccountId: result.runnerContext.verifiedJiraAccountId } : {}),
     },
   };
   const serialized = Buffer.from(JSON.stringify(envelope), "utf8");

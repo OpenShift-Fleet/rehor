@@ -11,6 +11,7 @@ import {
   type PreflightLogDiagnostic,
   type PreflightRegistry,
   type PreflightRunContextOptions,
+  type CoordinatorRunnerContext,
   type SlackWebhookConfig,
 } from "@rehor/preflights";
 import { createPopulatedRegistry } from "@rehor/preflights/preflights";
@@ -42,7 +43,7 @@ export type WorkPreflightScriptResult = {
 
 export type WorkPreflightResult =
   | { action: "no-scripts"; scripts: [] }
-  | { action: "start"; prompt: string; scripts: WorkPreflightScriptResult[] }
+  | { action: "start"; prompt: string; scripts: WorkPreflightScriptResult[]; runnerContext?: CoordinatorRunnerContext }
   | { action: "skip" | "error"; transcript: string; scripts: WorkPreflightScriptResult[]; reason?: "configuration" | "execution"; diagnostics?: PreflightDiagnostic[] };
 
 /**
@@ -273,6 +274,7 @@ export async function runTsPreflight(options: TsPreflightOptions): Promise<WorkP
   }
 
   const results: WorkPreflightScriptResult[] = [];
+  const runnerContexts: CoordinatorRunnerContext[] = [];
   for (const [index, entry] of validation.entries.entries()) {
     if (options.signal?.aborted) break;
     const preflight = registry.get(entry.id);
@@ -335,6 +337,11 @@ export async function runTsPreflight(options: TsPreflightOptions): Promise<WorkP
         : `${entry.id} failed to execute` };
     }
     const logDiagnostic = outcome.logDiagnostic;
+    if (outcome.status === "start" && outcome.runnerContext !== undefined) {
+      if (entry.id !== "fabric-project-state")
+        return failure("Unexpected coordinator runner context source", "execution", results);
+      runnerContexts.push(outcome.runnerContext);
+    }
     results.push({
       name: entry.id,
       status: outcome.status,
@@ -372,7 +379,13 @@ export async function runTsPreflight(options: TsPreflightOptions): Promise<WorkP
     // The prompt carries start content only; skip and error content stays in
     // the per-entry script results for the cycle report.
     const prompt = ok.filter((result) => result.status === "start").map((result) => result.content).filter(Boolean).join("\n\n");
-    return { action: "start", prompt, scripts: results };
+    if (runnerContexts.some((context) => !/^[A-Za-z0-9:_-]{1,128}$/.test(context.verifiedJiraAccountId)))
+      return failure("Invalid dispatcher-verified Jira account ID", "execution", results);
+    const accountIds = new Set(runnerContexts.map((context) => context.verifiedJiraAccountId));
+    if (accountIds.size > 1)
+      return failure("Conflicting dispatcher-verified Jira account IDs", "execution", results);
+    const runnerContext = runnerContexts[0];
+    return { action: "start", prompt, scripts: results, ...(runnerContext ? { runnerContext } : {}) };
   }
   const summary = results
     .filter((result) => result.status === "error")

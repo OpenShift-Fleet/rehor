@@ -88,6 +88,13 @@ The registered ids — one registration line each in `createPopulatedRegistry` (
 | renovate-discover | failing Renovate PRs not yet tracked          | —                     | `task_key_prefix` (`"renovate-fix:"`), `repo_keys` (—), `bot_logins` (`["renovate[bot]", "renovate", "app/renovate"]`), `max_active` (10) |
 | renovate-pr-status | Renovate workflow PR/CI/feedback status      | —                     | `task_key_prefix` (`"renovate-fix:"`)                                             |
 
+The Fabric project-state preflight uses the dispatcher's authenticated Jira
+route to read `/myself`. When it starts a Coordinator run, it places the
+verified `accountId` in the input envelope's `metadata.verifiedJiraAccountId`,
+separate from prompt text, so runner-side helpers can identify Coordinator
+comments without calling Jira REST from the sandbox. No deployment setting or
+Vault key is needed.
+
 ### `fabric-review-queue`
 
 Port of the Fabric review-only workflow preflight `01-review-queue.py` (parity reference: Fabric commit `37d5263`): scans the instance's GitHub repositories for the one labeled PR needing a review, resume, verification command, feedback check, contextual `/review-bot` reply, or lifecycle transition. `start` content is the JSON object `{"work": …, "discovery_errors": […]}` with the same fields and values the Python preflight emitted — the migrated agent runner parses it unchanged. Field insertion order follows the Python dict order, so the serialized form differs from `json.dumps` only in separator whitespace. Skip and error contents use the Python message formats verbatim (`No labeled PR needs review or feedback handling`, `Waiting for organization-member review approvals on <repo>#<n> (<state>)`, `Review instance at task capacity (<active>/10)`, `; `-joined per-PR discovery errors). All GitHub traffic rides the run context's proxy route; the memory-server task listing is instance-scoped and fully paginated. Requires `review_label` and `bot_login` (the proxy identity must match `bot_login`).

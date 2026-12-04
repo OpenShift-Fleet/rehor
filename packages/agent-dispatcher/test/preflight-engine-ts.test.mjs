@@ -128,6 +128,37 @@ test("invalid configuration fails closed with stable messages before any executi
   assert.deepEqual(calls, []);
 });
 
+test("start results carry one dispatcher-verified account ID into runner context", async () => {
+  const { registry } = fakeRegistry({
+    "fabric-project-state": {
+      status: "start",
+      content: "coordinator start",
+      runnerContext: { verifiedJiraAccountId: "jira-account-123" },
+    },
+  });
+  const result = await runTsPreflight({
+    profile: profile({ preflights: ["fabric-project-state"] }),
+    wiring: wiring(),
+    registry,
+  });
+  assert.equal(result.action, "start");
+  assert.deepEqual(result.runnerContext, { verifiedJiraAccountId: "jira-account-123" });
+  assert.equal(result.prompt, "coordinator start");
+});
+
+test("runner context from a non-coordinator preflight fails closed", async () => {
+  const { registry } = fakeRegistry({
+    other: { status: "start", content: "other", runnerContext: { verifiedJiraAccountId: "jira-account-1" } },
+  });
+  const result = await runTsPreflight({
+    profile: profile({ preflights: ["other"] }),
+    wiring: wiring(),
+    registry,
+  });
+  assert.equal(result.action, "error");
+  assert.match(result.transcript, /Unexpected coordinator runner context source/);
+});
+
 test("error transcripts name the instance: profile and config repository", async () => {
   const { registry } = fakeRegistry({ "needs-params": { status: "skip", content: "" } });
   const repositoryUrl = "https://github.com/fleetshift/fleetshift-config.git";

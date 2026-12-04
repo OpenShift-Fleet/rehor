@@ -138,9 +138,10 @@ async function run(options = {}) {
           return jiraResponse({ issues: children.slice(1), isLast: true });
         }
         assert.equal(init.method, "GET");
-        if (pathname.endsWith("/rest/api/2/myself")) {
-          return jiraResponse({ accountId: "authenticated-bot" });
-        }
+        if (pathname.endsWith("/rest/api/2/myself"))
+          return options.myselfFailure
+            ? new Response("forbidden", { status: 403 })
+            : jiraResponse({ accountId: "authenticated-bot" });
         if (pathname.endsWith(`/issue/${control.key}/comment`)) {
           const startAt = Number(searchParams.get("startAt"));
           return jiraResponse(
@@ -175,6 +176,7 @@ async function run(options = {}) {
 
 function project(result) {
   assert.equal(result.status, "start", result.content);
+  assert.deepEqual(result.runnerContext, { verifiedJiraAccountId: "authenticated-bot" });
   const payload = JSON.parse(result.content);
   assert.equal(payload.implementation_label, implementationLabel);
   assert.equal(payload.projects.length, 1);
@@ -575,7 +577,7 @@ test("planner requests preempt coordination before any task or repository read",
   assert.equal((await run({ control: lagged, comments: [plannerCommand("12")] })).status, "skip");
 });
 
-test("planner receipt identity is always verified with Jira /myself", async () => {
+test("planner receipt identity uses the dispatcher-authenticated Jira account", async () => {
   const request = {
     id: "50",
     body: "PLANNER: /coord plan",
@@ -593,11 +595,19 @@ test("planner receipt identity is always verified with Jira /myself", async () =
     parent_key: parentKey,
     comment_id: "50",
   });
+  assert.deepEqual(result.runnerContext, { verifiedJiraAccountId: "authenticated-bot" });
   const acknowledged = await run({
     comments: [request, { ...receipt, author: { accountId: "authenticated-bot" } }],
   });
   assert.equal(JSON.parse(acknowledged.content).planner, undefined);
+  assert.deepEqual(acknowledged.runnerContext, { verifiedJiraAccountId: "authenticated-bot" });
   assert.doesNotMatch(acknowledged.content, /authenticated-bot|another-user/);
+});
+
+test("the preflight fails closed when dispatcher Jira identity cannot be verified", async () => {
+  const result = await run({ myselfFailure: true });
+  assert.equal(result.status, "error");
+  assert.match(result.content, /verify Jira bot account/);
 });
 
 test("planner plan reports the newest receipt and whether it covers current tickets", async () => {

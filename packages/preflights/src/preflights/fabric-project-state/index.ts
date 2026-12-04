@@ -223,7 +223,12 @@ export const fabricProjectState = definePreflight({
         const comments = issueComments(await reads.comments(controlKey), botId);
         operation = `route planner request for ${controlKey}`;
         const planner = pendingPlannerRequest(control, comments, controlLabel);
-        if (planner) return { status: "start", content: JSON.stringify({ planner }) };
+        if (planner)
+          return {
+            status: "start",
+            content: JSON.stringify({ planner }),
+            ...(botId ? { runnerContext: { verifiedJiraAccountId: botId } } : {}),
+          };
         controls.push({ control, comments });
       }
       const projects: RecordData[] = [];
@@ -392,6 +397,7 @@ export const fabricProjectState = definePreflight({
         return {
           status: "start",
           content: JSON.stringify({ projects, implementation_label: implementationLabel }),
+          ...(botId ? { runnerContext: { verifiedJiraAccountId: botId } } : {}),
         };
       return { status: "skip", content: `No changed ${project} control tickets` };
     } catch (error) {
