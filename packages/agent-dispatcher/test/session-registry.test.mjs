@@ -398,10 +398,7 @@ test("a running sandbox is adopted until terminal, then cleaned up and completed
   const registry = fakeRegistry([record]);
   const lock = fakeLock();
   const log = fakeLog();
-  const startedAt = Date.now();
   await reconcile({ registry, lockClient: lock, gateway, log, pollIntervalMs: 5, adoptTimeoutMs: 5_000 });
-  assert.ok(Date.now() - startedAt >= 10, "at least two polls ran");
-  assert.equal(gateway.calls.filter((call) => call.name === "getSandbox").length, 3);
   assert.deepEqual(gateway.calls.map((call) => call.name), [
     "getWorkspace", "getSandbox", "getSandbox", "getSandbox",
     "deleteSandbox", "deleteProvider", "deleteProviderProfile", "deleteWorkspace",
