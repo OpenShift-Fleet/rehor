@@ -78,11 +78,27 @@ export const GH_PR_STATUS_INPUT = z
     feedback_bot_authors: z.array(z.string().trim().min(1)).min(1).optional(),
     /** Reoffer unchanged CI/conflicts on tasks with recorded blockers after this interval. */
     blocked_retry_minutes: z.number().int().positive().optional(),
+    /**
+     * Confined opt-in (requires `blocked_retry_minutes`): pace the reoffer
+     * fingerprint on the stable structured blocker identity instead of the
+     * blocker prose, so reworded blockers stay paced. Exact per-blocker
+     * identity requires blockers recorded as `{code, detail}` entries;
+     * text-only entries degrade to a count (a same-count replacement then
+     * waits for the bounded retry interval). Default false keeps the
+     * historical prose fingerprint — production parity for every other
+     * instance; wired only by the Fabric pr-label instance today.
+     */
+    blocked_retry_stable_identity: z.boolean().default(false),
   })
   .refine(
     ({ review_bot_author, review_bot_markers }) =>
       (review_bot_author === undefined) === (review_bot_markers === undefined),
     { message: "review_bot_author and review_bot_markers must be supplied together" },
+  )
+  .refine(
+    ({ blocked_retry_stable_identity, blocked_retry_minutes }) =>
+      !blocked_retry_stable_identity || blocked_retry_minutes !== undefined,
+    { message: "blocked_retry_stable_identity requires blocked_retry_minutes" },
   );
 
 export type GhPrStatusParams = z.infer<typeof GH_PR_STATUS_INPUT>;
@@ -678,6 +694,7 @@ export const ghPrStatus = definePreflight({
             ctx.instanceId,
             "gh-pr-status",
             params.blocked_retry_minutes,
+            { stableBlockerIdentity: params.blocked_retry_stable_identity },
           ),
         },
       );
