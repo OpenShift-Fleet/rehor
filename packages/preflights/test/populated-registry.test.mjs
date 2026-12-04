@@ -115,7 +115,10 @@ test("gh-pr-status shorthand entries apply the documented default", () => {
   const result = validateConfig(["gh-pr-status"], registry);
   assert.equal(result.ok, true);
   assert.deepEqual(result.entries, [
-    { id: "gh-pr-status", params: { suppress_terminal_if_addressed: false, blocked_retry_stable_identity: false } },
+    {
+      id: "gh-pr-status",
+      params: { suppress_terminal_if_addressed: false, blocked_retry_stable_identity: false },
+    },
   ]);
 
   const explicit = validateConfig(

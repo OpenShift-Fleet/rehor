@@ -615,10 +615,7 @@ test("stable identity paces reworded blockers while transitions, codes, and new 
   };
   assert.equal((await run(reworded, pr)).status, "skip");
   // Reordering the same text blockers stays paced.
-  assert.equal(
-    (await run({ blockers: [...task.metadata.blockers].reverse() }, pr)).status,
-    "skip",
-  );
+  assert.equal((await run({ blockers: [...task.metadata.blockers].reverse() }, pr)).status, "skip");
   // A blocker transition — one resolved — wakes the task once, then paces.
   const oneLeft = { blockers: ["konflux build 401"] };
   assert.match((await run(oneLeft, pr)).content, /### CI FAILING/);
