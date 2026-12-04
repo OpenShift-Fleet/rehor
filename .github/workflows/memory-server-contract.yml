@@ -153,31 +153,27 @@ jobs:
       - run: npm ci --workspace @rehor/memory-server --include-workspace-root
       - run: npm exec -- nx run @rehor/memory-server:test --output-style=static
 
-      - name: Run health and metrics contract against TypeScript
+      - name: Run supported contract subset against TypeScript
         env:
           PGSQL_HOSTNAME: localhost
           PGSQL_PORT: '5432'
           PGSQL_USER: devbot_test
           PGSQL_PASSWORD: devbot_test
           PGSQL_DATABASE: devbot_contract
-          READONLY_API_KEY: unused-in-subset
+          MCP_STATELESS: '1'
+          READONLY_API_KEY: contract-test-key
         run: |
           node packages/memory-server/dist/main.js >"$RUNNER_TEMP/memory-server-ts.log" 2>&1 &
           server_pid=$!
           trap 'kill "$server_pid" 2>/dev/null || true; wait "$server_pid" || true' EXIT
 
-          deadline=$((SECONDS + 30))
-          until curl -fs --max-time 2 http://localhost:8080/health >/dev/null &&
-                curl -fs --max-time 2 http://localhost:9091/metrics >/dev/null; do
-            kill -0 "$server_pid"
-            if (( SECONDS >= deadline )); then
-              echo 'TypeScript memory server did not become healthy within 30 seconds.' >&2
-              exit 1
-            fi
-            sleep 1
-          done
           cd packages/memory-server
-          node --test --test-name-pattern="^main /health|^metrics" test/contract/http.test.mjs
+          node test/contract/wait-ready.mjs "$server_pid" 30 \
+            http://127.0.0.1:8080/health http://127.0.0.1:8081/health http://127.0.0.1:9091/metrics
+          # Deferred: tools/list golden, invalid tool argument, readonly right key, REST OpenAPI.
+          node --test --test-timeout=15000 \
+            --test-name-pattern=' /health is open$|^readonly task outcomes with (no|wrong) key$|^readonly /.* is hidden|^metrics|^MCP (negotiates|malformed envelope|stateless)' \
+            test/contract/http.test.mjs test/contract/mcp.test.mjs
 
       - name: Print TypeScript server log
         if: failure()

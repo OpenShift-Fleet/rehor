@@ -114,3 +114,24 @@ for (const [name, request, status] of [
     else assert.equal(typeof reply?.error?.code, "number");
   });
 }
+
+test("MCP stateless 2026-07-28 tools/list", {
+  skip: process.env.MCP_STATELESS !== "1",
+}, async () => {
+  const revision = "2026-07-28";
+  const stateless = new Client(
+    { name: "memory-server-contract", version: "0.0.0" },
+    { versionNegotiation: { mode: { pin: revision } }, supportedProtocolVersions: [revision] },
+  );
+  const statelessTransport = new StreamableHTTPClientTransport(url);
+  try {
+    await stateless.connect(statelessTransport);
+    const { tools } = await stateless.listTools();
+    assert.ok(Array.isArray(tools));
+    assert.equal(stateless.getServerVersion()?.name, "Bot Memory");
+    assert.equal(statelessTransport.protocolVersion, revision);
+    assert.equal(statelessTransport.sessionId, undefined);
+  } finally {
+    await stateless.close();
+  }
+});
