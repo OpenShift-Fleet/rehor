@@ -9,6 +9,7 @@ import { buildInputEnvelope, INPUT_ENVIRONMENT, INPUT_FILE_PATH, MAX_INPUT_BYTES
 import { createMemoryPolicy } from "./memory-policy.js";
 import { withProfileEgress, withPublicEgress } from "./egress-policy.js";
 import { resolveProfileGatewayUrl } from "./profile-gateway.js";
+import { connectRpcStatus, sessionErrorMessageLogValue } from "./logging.js";
 import { isNormalizedAbsolutePath, pathsOverlap, type RuntimeLayout } from "./runtime-layout.js";
 
 type Raw = Pick<OpenShellClient["raw"], "createWorkspace" | "getWorkspace" | "deleteWorkspace" | "listWorkspaceMembers" | "createSandbox" | "getSandbox" | "listSandboxes" | "deleteSandbox" | "execSandbox" | "importProviderProfiles" | "getProviderProfile" | "deleteProviderProfile" | "listProviderProfiles" | "getProvider" | "createProvider" | "deleteProvider" | "listProviders" | "getSandboxProviderStatus" | "getSandboxConfig">;
@@ -71,7 +72,14 @@ export type SandboxSessionResult = {
   runnerRequestId: string;
   writeRequestId: string;
   inputStatus?: "built" | "skipped" | "invalid" | "oversized";
-  errorCode?: "invalid_argument" | "not_found" | "permission_denied" | "unauthenticated" | "deadline_exceeded" | "unavailable" | "cancelled" | "readiness_timeout" | "other";
+  errorCode?: "invalid_argument" | "not_found" | "permission_denied" | "unauthenticated" | "deadline_exceeded" | "unavailable" | "cancelled" | "readiness_timeout" | "resource_exhausted" | "other";
+  /** Canonical Connect RPC status for a gateway error, preserved exactly even
+   * when the semantic errorCode falls back to "other". */
+  rpcStatus?: string;
+  /** Redacted, bounded gateway status message (Connect rawMessage). Never
+   * local error text, stacks, or response bodies; non-RPC failures keep the
+   * fallback classification without any message. */
+  errorMessage?: string;
   workspace: { name: string; requestId: string; state: ResourceState; id?: string };
   sandbox: { name: string; requestId: string; state: ResourceState; id?: string };
   profile: { name: string; state: ResourceState; version?: string };
@@ -137,9 +145,42 @@ function errorCode(error: unknown, signal?: AbortSignal): NonNullable<SandboxSes
   if (!(error instanceof ConnectError)) return "other";
   const codes: Record<number, NonNullable<SandboxSessionResult["errorCode"]>> = {
     [Code.InvalidArgument]: "invalid_argument", [Code.NotFound]: "not_found", [Code.PermissionDenied]: "permission_denied",
-    [Code.Unauthenticated]: "unauthenticated", [Code.DeadlineExceeded]: "deadline_exceeded", [Code.Unavailable]: "unavailable", [Code.Canceled]: "cancelled",
+    [Code.Unauthenticated]: "unauthenticated", [Code.DeadlineExceeded]: "deadline_exceeded", [Code.Unavailable]: "unavailable",
+    [Code.Canceled]: "cancelled", [Code.ResourceExhausted]: "resource_exhausted",
   };
   return codes[error.code] ?? "other";
+}
+
+/** Values this session knows to be credentials: secret-keyed environment
+ * entries and the sandbox-provider token minted for the run. Mirrors the bot
+ * logger's env-fragment redaction; the gateway must never echo any of them
+ * back through an RPC status message into lifecycle logs. */
+const SECRET_ENV_FRAGMENTS = /TOKEN|SECRET|KEY|PASSWORD|AUTH|CREDENTIAL/i;
+
+function redactKnownSecrets(message: string, values: readonly (string | undefined)[]): string {
+  let safe = message;
+  for (const value of values) {
+    if (typeof value === "string" && value.length >= 6) safe = safe.replaceAll(value, "[REDACTED]");
+  }
+  return safe;
+}
+
+/** Classify a session failure onto the record: the semantic errorCode, the
+ * canonical Connect status for every RPC error, and a redacted, bounded
+ * status message. Only Connect rawMessage is eligible — the SDK-prefixed
+ * form, stacks, headers, and response bodies are never used, and non-RPC
+ * failures (malformed responses, identity drift) keep no message. */
+function classifySessionError(
+  error: unknown,
+  record: SandboxSessionResult,
+  knownSecrets: readonly (string | undefined)[],
+  signal?: AbortSignal,
+): void {
+  record.errorCode ??= errorCode(error, signal);
+  if (!(error instanceof ConnectError)) return;
+  record.rpcStatus ??= connectRpcStatus(error.code);
+  const message = sessionErrorMessageLogValue(error.rawMessage);
+  record.errorMessage ??= message === undefined ? undefined : redactKnownSecrets(message, knownSecrets);
 }
 
 /** Absence requires explicit NotFound; empty/malformed responses are ambiguous. */
@@ -166,7 +207,8 @@ async function waitAbsent<T>(read: () => Promise<T | undefined>, matches: (value
 }
 
 /** Run one admitted session. Admission belongs to SessionDispatcher, not here.
- * No input or remote error text is logged. Cleanup ambiguity retains admission.
+ * No input or local error text is logged; gateway RPC status messages reach
+ * the record only in redacted, bounded form. Cleanup ambiguity retains admission.
  * Runner is invoked under constrained bootstrap policy, not a claim of complete
  * runtime compatibility: service policy mapping remains REHOR-215; input
  * consumption and filesystem/runtime validation remain REHOR-233. */
@@ -245,6 +287,13 @@ export class SandboxSession {
     options?: SandboxRunOptions,
   ): Promise<SandboxSessionResult> {
     const { workspace, sandbox, runId } = record;
+    // Known credential values — secret-keyed environment entries plus the
+    // provider token minted for this run — are redacted from any gateway
+    // status message before it can reach the session record.
+    const environmentSecrets = Object.entries(environment)
+      .filter(([key]) => SECRET_ENV_FRAGMENTS.test(key))
+      .map(([, value]) => value);
+    let mintedToken: string | undefined;
     const scope = { selection: { case: "workspace" as const, value: workspace.name } };
     const labels = { "rehor-session": "agent", "rehor-run-id": runId };
     const workspaceMatches = (meta: { id: string; name: string; labels: Record<string, string> } | undefined) =>
@@ -306,6 +355,7 @@ export class SandboxSession {
         signal?.throwIfAborted();
         const credential = await this.memory.credentialProvider.mint();
         if (!credential.token || !Number.isSafeInteger(credential.expiresAt) || credential.expiresAt <= Date.now() + 180_000) throw new Error();
+        mintedToken = credential.token;
         signal?.throwIfAborted();
         record.provider.state = "unknown";
         const created = (await this.raw.createProvider({ workspaceScope: scope, requestId: randomUUID(), provider: {
@@ -482,9 +532,10 @@ export class SandboxSession {
       record.stage = "complete";
     } catch (error) {
       // Includes RPC errors, malformed responses, timeouts and identity drift.
-      // Do not retain or expose their potentially sensitive messages.
+      // RPC status messages are kept only in redacted, bounded form; local
+      // error text is never retained or exposed.
       record.outcome = "unknown";
-      record.errorCode ??= errorCode(error, signal);
+      classifySessionError(error, record, [...environmentSecrets, mintedToken], signal);
     }
     if (workspace.state === "not-attempted" && sandbox.state === "not-attempted") {
       record.cleanup = "not-needed";
@@ -627,7 +678,8 @@ export class SandboxSession {
         // Never delete a resource unless its run-specific identity was verified.
         record.cleanup = "unknown";
         record.outcome = "unknown";
-        record.errorCode ??= cleanupSignal.aborted ? "deadline_exceeded" : errorCode(error);
+        if (cleanupSignal.aborted) record.errorCode ??= "deadline_exceeded";
+        else classifySessionError(error, record, [...environmentSecrets, mintedToken]);
       }
     }
     return snapshot(record);

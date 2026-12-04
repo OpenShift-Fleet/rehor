@@ -357,9 +357,14 @@ async function start(): Promise<void> {
               settled = record;
               if (isUnresolvedSession(record)) unresolvedSessionResult = true;
               if (record.outcome === "passed") running.success();
-              else running.failure("internal", { stage: record.stage, errorCode: record.errorCode });
+              else running.failure("internal", {
+                stage: record.stage, errorCode: record.errorCode, rpcStatus: record.rpcStatus, errorMessage: record.errorMessage,
+              });
               if (record.cleanup === "deleted") logger.log("sandbox.cleanup", "success", sessionIdentity);
-              else if (record.cleanup === "unknown") logger.log("sandbox.cleanup", "failure", { category: "internal", stage: record.stage, errorCode: record.errorCode, ...sessionIdentity });
+              else if (record.cleanup === "unknown") logger.log("sandbox.cleanup", "failure", {
+                category: "internal", stage: record.stage, errorCode: record.errorCode, rpcStatus: record.rpcStatus,
+                errorMessage: record.errorMessage, ...sessionIdentity,
+              });
               return record.completion;
             } catch {
               running.failure("internal");

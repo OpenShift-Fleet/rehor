@@ -35,7 +35,8 @@ function fixture(options = {}) {
   let providerStatusFailures = options.providerStatusFailures ?? 0;
   const raw = {
     async createWorkspace(request) {
-      const created = { metadata: { id: randomUUID(), name: request.name, labels: request.labels } };
+      if (options.workspaceCreateFailure) throw options.workspaceCreateFailure;
+      const created = { metadata: { id: options.malformedWorkspace ? "not-a-uuid" : randomUUID(), name: request.name, labels: request.labels } };
       if (options.delayedCreate === "workspace") {
         setTimeout(() => { workspace = created; }, 25);
         throw new ConnectError("private create error", Code.Unavailable);
@@ -1069,6 +1070,57 @@ test("ambiguous create recovered by deterministic name and owned identity; never
   assert.equal(result.errorCode, "unavailable");
   assert.equal(f.calls.filter((call) => call.name === "createSandbox").length, 1);
   assert.equal(f.calls.filter((call) => call.name === "execSandbox").length, 0);
+});
+
+test("workspace create rejection classifies resource exhaustion with the exact status and message", async () => {
+  // Production incident: the Gateway rejects workspace creates with Connect
+  // Code.ResourceExhausted and this fixed status message; the session record
+  // must carry the exact code and the verbatim message, not the "other"
+  // fallback that hid the quota exhaustion.
+  const incident = "caller has reached the durable mutation admission limit; unresolved requests require reconciliation";
+  const f = fixture({ workspaceCreateFailure: new ConnectError(incident, Code.ResourceExhausted) });
+  const result = await f.session.run(image, decision, {});
+  assert.equal(result.stage, "workspace");
+  assert.equal(result.errorCode, "resource_exhausted");
+  assert.equal(result.rpcStatus, "resource_exhausted");
+  assert.equal(result.errorMessage, incident);
+  // Record handling is unchanged: an uncertain create still reconciles and
+  // retains its admission semantics.
+  assert.equal(result.outcome, "unknown");
+  assert.equal(result.completion, "unknown");
+  assert.equal(result.cleanup, "unknown");
+});
+
+test("unmapped gateway codes keep the errorCode fallback but carry the canonical status", async () => {
+  const f = fixture({ workspaceCreateFailure: new ConnectError("workspace already exists", Code.AlreadyExists) });
+  const result = await f.session.run(image, decision, {});
+  assert.equal(result.errorCode, "other");
+  assert.equal(result.rpcStatus, "already_exists");
+  assert.equal(result.errorMessage, "workspace already exists");
+});
+
+test("gateway status messages are redacted before they reach the session record", async () => {
+  const f = fixture({
+    workspaceCreateFailure: new ConnectError(
+      `upstream rejected bearer ${token} at https://user:secretpw@gateway.example.test/v1?token=${token}`,
+      Code.ResourceExhausted,
+    ),
+  });
+  const result = await f.session.run(image, decision, { BOT_MEMORY_TOKEN: token });
+  assert.equal(result.errorCode, "resource_exhausted");
+  assert.ok(!result.errorMessage.includes(token), "credential value must not survive redaction");
+  assert.ok(!result.errorMessage.includes("secretpw"), "URL userinfo must not survive redaction");
+  assert.ok(result.errorMessage.includes("bearer [REDACTED]"));
+});
+
+test("non-RPC failures keep the fallback classification without any message", async () => {
+  const f = fixture({ malformedWorkspace: true });
+  const result = await f.session.run(image, decision, {});
+  assert.equal(result.stage, "workspace");
+  assert.equal(result.errorCode, "other");
+  assert.equal(result.rpcStatus, undefined);
+  assert.equal(result.errorMessage, undefined);
+  assert.equal(result.outcome, "unknown");
 });
 
 test("delayed workspace create stays unknown and retains its agent reservation", async () => {
