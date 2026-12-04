@@ -5,10 +5,12 @@
       "dashboard/**",
       "coordinator/**",
       "packages/preflights/**",
+      "packages/memory-server/**",
       "!**/node_modules",
       "!**/dist",
       "!dashboard/public",
-      "!packages/preflights/test/fixtures/project-state-parity"
+      "!packages/preflights/test/fixtures/project-state-parity",
+      "!packages/memory-server/test/contract/golden"
     ]
   },
   "formatter": {

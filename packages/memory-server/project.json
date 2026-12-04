@@ -1,0 +1,14 @@
+{
+  "name": "@rehor/memory-server",
+  "projectType": "application",
+  "targets": {
+    "contract": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "node --test --test-timeout=15000 test/contract/*.test.mjs",
+        "cwd": "packages/memory-server"
+      }
+    }
+  }
+}
