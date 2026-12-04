@@ -20,8 +20,6 @@ const components = JSON.parse(
 const ajv = addFormats(new Ajv({ allErrors: true, strictSchema: false }));
 const skip = {
   "/api/memories/search": "Requires the q query parameter.",
-  "/api/cycle-runs/by-task": "Python returns {items, total}; OpenAPI expects an array.",
-  "/api/bot-status": "Fresh Python DB returns null instance_id; OpenAPI expects a string.",
 };
 
 for (const [path, pathItem] of Object.entries(spec.paths)) {
