@@ -51,7 +51,6 @@ test("fabric-project-state validates the flattened coordinator inputs", () => {
     implementationLabel: "hcc-ai-platform-accessmanagement",
     project: "RHCLOUD",
     includeBacklog: true,
-    jiraBotAccountId: "configured-bot-account",
   };
   const result = validateConfig([{ id, with: params }], registry);
   assert.equal(result.ok, true);

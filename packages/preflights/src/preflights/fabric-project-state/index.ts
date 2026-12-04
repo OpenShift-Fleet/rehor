@@ -32,10 +32,6 @@ const input = z.strictObject({
   controlLabel: jqlValue,
   implementationLabel: jqlValue,
   teamFieldId: z.string().regex(/^customfield_\d+$/),
-  jiraBotAccountId: z
-    .string()
-    .trim()
-    .regex(/^[A-Za-z0-9:_-]{1,128}$/),
   // Retained for existing profiles; coordinator handoff no longer requires a sprint.
   includeBacklog: z.boolean().default(false),
 });
@@ -206,8 +202,8 @@ export const fabricProjectState = definePreflight({
         `project = "${project}" AND labels = "${controlLabel}" ORDER BY key ASC`,
         ["key"],
       );
-      operation = "load configured Jira bot account";
-      const botId = candidates.length > 0 ? params.jiraBotAccountId : undefined;
+      operation = "verify Jira bot account";
+      const botId = candidates.length > 0 ? await reads.botAccountId() : undefined;
       // Planner routing comes first: one unanswered PLANNER request ends the
       // scan before any memory read or project assessment, like the Python.
       const controls: { control: RecordData; comments: CommentRecord[] }[] = [];
@@ -227,7 +223,12 @@ export const fabricProjectState = definePreflight({
         const comments = issueComments(await reads.comments(controlKey), botId);
         operation = `route planner request for ${controlKey}`;
         const planner = pendingPlannerRequest(control, comments, controlLabel);
-        if (planner) return { status: "start", content: JSON.stringify({ planner }) };
+        if (planner)
+          return {
+            status: "start",
+            content: JSON.stringify({ planner }),
+            ...(botId ? { runnerContext: { verifiedJiraAccountId: botId } } : {}),
+          };
         controls.push({ control, comments });
       }
       const projects: RecordData[] = [];
@@ -396,6 +397,7 @@ export const fabricProjectState = definePreflight({
         return {
           status: "start",
           content: JSON.stringify({ projects, implementation_label: implementationLabel }),
+          ...(botId ? { runnerContext: { verifiedJiraAccountId: botId } } : {}),
         };
       return { status: "skip", content: `No changed ${project} control tickets` };
     } catch (error) {

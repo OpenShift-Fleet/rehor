@@ -138,6 +138,10 @@ async function run(options = {}) {
           return jiraResponse({ issues: children.slice(1), isLast: true });
         }
         assert.equal(init.method, "GET");
+        if (pathname.endsWith("/rest/api/2/myself"))
+          return options.myselfFailure
+            ? new Response("forbidden", { status: 403 })
+            : jiraResponse({ accountId: "authenticated-bot" });
         if (pathname.endsWith(`/issue/${control.key}/comment`)) {
           const startAt = Number(searchParams.get("startAt"));
           return jiraResponse(
@@ -165,7 +169,6 @@ async function run(options = {}) {
     teamFieldId,
     implementationLabel,
     includeBacklog: true,
-    jiraBotAccountId: "authenticated-bot",
     ...options.params,
   });
   return fabricProjectState.run(ctx, input);
@@ -173,6 +176,7 @@ async function run(options = {}) {
 
 function project(result) {
   assert.equal(result.status, "start", result.content);
+  assert.deepEqual(result.runnerContext, { verifiedJiraAccountId: "authenticated-bot" });
   const payload = JSON.parse(result.content);
   assert.equal(payload.implementation_label, implementationLabel);
   assert.equal(payload.projects.length, 1);
@@ -254,6 +258,8 @@ async function plannerRun(options = {}) {
           return jiraResponse({ issues: [], isLast: true });
         }
         assert.equal(init.method, "GET");
+        if (pathname.endsWith("/rest/api/2/myself"))
+          return jiraResponse({ accountId: "authenticated-bot" });
         if (pathname.endsWith("/issue/RHCLOUD-2")) return jiraResponse(first);
         if (pathname.endsWith("/issue/RHCLOUD-2/comment")) {
           // A label-lagged control is skipped before its comments are read,
@@ -274,7 +280,6 @@ async function plannerRun(options = {}) {
     teamFieldId,
     implementationLabel,
     includeBacklog: true,
-    jiraBotAccountId: "authenticated-bot",
   });
   const result = await fabricProjectState.run(ctx, input);
   return { result, memoryReads: memoryReads.count, unexpected };
@@ -572,7 +577,7 @@ test("planner requests preempt coordination before any task or repository read",
   assert.equal((await run({ control: lagged, comments: [plannerCommand("12")] })).status, "skip");
 });
 
-test("planner receipt identity uses the configured Jira bot account", async () => {
+test("planner receipt identity uses the dispatcher-authenticated Jira account", async () => {
   const request = {
     id: "50",
     body: "PLANNER: /coord plan",
@@ -590,11 +595,19 @@ test("planner receipt identity uses the configured Jira bot account", async () =
     parent_key: parentKey,
     comment_id: "50",
   });
+  assert.deepEqual(result.runnerContext, { verifiedJiraAccountId: "authenticated-bot" });
   const acknowledged = await run({
     comments: [request, { ...receipt, author: { accountId: "authenticated-bot" } }],
   });
   assert.equal(JSON.parse(acknowledged.content).planner, undefined);
+  assert.deepEqual(acknowledged.runnerContext, { verifiedJiraAccountId: "authenticated-bot" });
   assert.doesNotMatch(acknowledged.content, /authenticated-bot|another-user/);
+});
+
+test("the preflight fails closed when dispatcher Jira identity cannot be verified", async () => {
+  const result = await run({ myselfFailure: true });
+  assert.equal(result.status, "error");
+  assert.match(result.content, /verify Jira bot account/);
 });
 
 test("planner plan reports the newest receipt and whether it covers current tickets", async () => {

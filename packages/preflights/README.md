@@ -73,7 +73,7 @@ The registered ids — one registration line each in `createPopulatedRegistry` (
 | ------------ | -------------------------------------------------- | --------------------- | ------------------------------------------------------------------------------- |
 | fabric-konflux-bot-prs | Konflux bot PR consolidation candidates per repo | —           | `bot_author` (`"red-hat-konflux[bot]"`)                                          |
 | fabric-pr-label | labeled GitHub PRs awaiting the Jira claim step | —                  | `pr_label` (`"dev-bot"`), `gh_user_name` (`""`)                                  |
-| fabric-project-state | coordinator project snapshot (Jira scope + PR-only changes + planner routing) | `controlLabel`, `implementationLabel`, `teamFieldId`, `jiraBotAccountId` | `project` (`"RHCLOUD"`), `includeBacklog` (`false`)              |
+| fabric-project-state | coordinator project snapshot (Jira scope + PR-only changes + planner routing) | `controlLabel`, `implementationLabel`, `teamFieldId` | `project` (`"RHCLOUD"`), `includeBacklog` (`false`)              |
 | fabric-review-queue | one labeled PR needing review, resume, approval, or a feedback check | `review_label`, `bot_login` | —                                                              |
 | gh-pr-status | GitHub PR status of the active tasks               | —                     | `suppress_terminal_if_addressed` (`false`), `task_key_prefix` (—), `review_bot_author` + `review_bot_markers` (pair, —) |
 | gl-mr-status | GitLab MR status of the active tasks               | —                     | `suppress_terminal_if_addressed` (`false`)                                       |
@@ -88,10 +88,12 @@ The registered ids — one registration line each in `createPopulatedRegistry` (
 | renovate-discover | failing Renovate PRs not yet tracked          | —                     | `task_key_prefix` (`"renovate-fix:"`), `repo_keys` (—), `bot_logins` (`["renovate[bot]", "renovate", "app/renovate"]`), `max_active` (10) |
 | renovate-pr-status | Renovate workflow PR/CI/feedback status      | —                     | `task_key_prefix` (`"renovate-fix:"`)                                             |
 
-The Fabric project-state preflight receives `jiraBotAccountId` from the
-deployment's protected configuration. It uses that configured Jira `accountId`
-to identify comments authored by the Coordinator; it does not call Jira
-`/myself` to infer the identity.
+The Fabric project-state preflight uses the dispatcher's authenticated Jira
+route to read `/myself`. When it starts a Coordinator run, it places the
+verified `accountId` in the input envelope's `metadata.verifiedJiraAccountId`,
+separate from prompt text, so runner-side helpers can identify Coordinator
+comments without calling Jira REST from the sandbox. No deployment setting or
+Vault key is needed.
 
 ### `fabric-review-queue`
 

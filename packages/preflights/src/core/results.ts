@@ -26,10 +26,18 @@ interface PreflightResultMetadata {
   readonly logDiagnostic?: PreflightLogDiagnostic;
 }
 
+/** Dispatcher-verified identity passed to the runner outside prompt text. */
+export interface CoordinatorRunnerContext {
+  /** Jira accountId returned by the authenticated dispatcher-side `/myself`. */
+  readonly verifiedJiraAccountId: string;
+}
+
 /** The preflight found work; `content` is Markdown for the agent prompt. */
 export interface PreflightStartResult extends PreflightResultMetadata {
   readonly status: "start";
   readonly content: string;
+  /** Trusted, read-only values for runner helpers; never included in prompt text. */
+  readonly runnerContext?: CoordinatorRunnerContext;
 }
 
 /** The preflight found no work; `content` is the reason, never prompt material. */

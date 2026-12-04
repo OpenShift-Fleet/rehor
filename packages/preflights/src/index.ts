@@ -29,6 +29,7 @@ export type { Preflight, PreflightRegistry } from "./core/registry.js";
 export { createPreflightRegistry, definePreflight } from "./core/registry.js";
 
 export type {
+  CoordinatorRunnerContext,
   InvalidPreflightEntry,
   PreflightErrorResult,
   PreflightExecutionResult,
