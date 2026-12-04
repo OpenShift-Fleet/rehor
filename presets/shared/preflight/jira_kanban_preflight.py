@@ -229,9 +229,7 @@ def _fmt_candidate(c):
     # runners don't re-check Jira for the pickup label (401 in standalone
     # cycles made them decline verified work — RHCLOUD-53222/53224).
     if BOT_LABEL and BOT_LABEL in c["labels"]:
-        lines.append(
-            f"  pickup_label: {BOT_LABEL} (verified by preflight Jira search — no re-check needed)"
-        )
+        lines.append(f"  pickup_label: {BOT_LABEL} (verified by preflight Jira search — no re-check needed)")
     if c["repos"]:
         lines.append(f"  repos: {','.join(c['repos'])}")
     else:
