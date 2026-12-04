@@ -2,7 +2,6 @@ import { createHttpClient, isPreflightHttpError } from "../../shared/http.js";
 import type { ProjectReposMap } from "../../shared/repos.js";
 import type { ProxyWiring } from "../../shared/run-context.js";
 import {
-  jiraAccountId,
   keyOf,
   labels,
   parsePythonCompatibleJson,
@@ -90,12 +89,6 @@ export function createProjectReads(proxy: ProxyWiring) {
     if (issueKey(result) !== key || !record(result.fields))
       throw new Error(`Invalid Jira issue response for ${key}`);
     return result;
-  }
-
-  async function botAccountId() {
-    const account = jiraAccountId(await jira.getJson(`${ISSUE_API}/myself`));
-    if (!account) throw new Error("Jira returned no authenticated account ID");
-    return account;
   }
 
   async function comments(key: string) {
@@ -223,7 +216,7 @@ export function createProjectReads(proxy: ProxyWiring) {
     return tickets;
   }
 
-  return { search, issue, comments, prSnapshot, botAccountId };
+  return { search, issue, comments, prSnapshot };
 }
 
 export function readError(error: unknown): string {

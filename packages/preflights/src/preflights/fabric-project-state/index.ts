@@ -32,6 +32,7 @@ const input = z.strictObject({
   controlLabel: jqlValue,
   implementationLabel: jqlValue,
   teamFieldId: z.string().regex(/^customfield_\d+$/),
+  jiraBotAccountId: z.string().trim().regex(/^[A-Za-z0-9:_-]{1,128}$/),
   // Retained for existing profiles; coordinator handoff no longer requires a sprint.
   includeBacklog: z.boolean().default(false),
 });
@@ -202,8 +203,8 @@ export const fabricProjectState = definePreflight({
         `project = "${project}" AND labels = "${controlLabel}" ORDER BY key ASC`,
         ["key"],
       );
-      operation = "verify Jira bot account";
-      const botId = candidates.length > 0 ? await reads.botAccountId() : undefined;
+      operation = "load configured Jira bot account";
+      const botId = candidates.length > 0 ? params.jiraBotAccountId : undefined;
       // Planner routing comes first: one unanswered PLANNER request ends the
       // scan before any memory read or project assessment, like the Python.
       const controls: { control: RecordData; comments: CommentRecord[] }[] = [];

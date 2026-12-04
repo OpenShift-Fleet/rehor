@@ -138,9 +138,6 @@ async function run(options = {}) {
           return jiraResponse({ issues: children.slice(1), isLast: true });
         }
         assert.equal(init.method, "GET");
-        if (pathname.endsWith("/rest/api/2/myself")) {
-          return jiraResponse({ accountId: "authenticated-bot" });
-        }
         if (pathname.endsWith(`/issue/${control.key}/comment`)) {
           const startAt = Number(searchParams.get("startAt"));
           return jiraResponse(
@@ -168,6 +165,7 @@ async function run(options = {}) {
     teamFieldId,
     implementationLabel,
     includeBacklog: true,
+    jiraBotAccountId: "authenticated-bot",
     ...options.params,
   });
   return fabricProjectState.run(ctx, input);
@@ -256,8 +254,6 @@ async function plannerRun(options = {}) {
           return jiraResponse({ issues: [], isLast: true });
         }
         assert.equal(init.method, "GET");
-        if (pathname.endsWith("/rest/api/2/myself"))
-          return jiraResponse({ accountId: "authenticated-bot" });
         if (pathname.endsWith("/issue/RHCLOUD-2")) return jiraResponse(first);
         if (pathname.endsWith("/issue/RHCLOUD-2/comment")) {
           // A label-lagged control is skipped before its comments are read,
@@ -278,6 +274,7 @@ async function plannerRun(options = {}) {
     teamFieldId,
     implementationLabel,
     includeBacklog: true,
+    jiraBotAccountId: "authenticated-bot",
   });
   const result = await fabricProjectState.run(ctx, input);
   return { result, memoryReads: memoryReads.count, unexpected };
@@ -575,7 +572,7 @@ test("planner requests preempt coordination before any task or repository read",
   assert.equal((await run({ control: lagged, comments: [plannerCommand("12")] })).status, "skip");
 });
 
-test("planner receipt identity is always verified with Jira /myself", async () => {
+test("planner receipt identity uses the configured Jira bot account", async () => {
   const request = {
     id: "50",
     body: "PLANNER: /coord plan",
