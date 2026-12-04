@@ -124,3 +124,64 @@ jobs:
           if [ -f "$RUNNER_TEMP/memory-server.log" ]; then
             cat "$RUNNER_TEMP/memory-server.log"
           fi
+
+  contract-typescript:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: devbot_test
+          POSTGRES_PASSWORD: devbot_test
+          POSTGRES_DB: devbot_contract
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U devbot_test -d devbot_contract"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --workspace @rehor/memory-server --include-workspace-root
+      - run: npm exec -- nx run @rehor/memory-server:test --output-style=static
+
+      - name: Run health and metrics contract against TypeScript
+        env:
+          PGSQL_HOSTNAME: localhost
+          PGSQL_PORT: '5432'
+          PGSQL_USER: devbot_test
+          PGSQL_PASSWORD: devbot_test
+          PGSQL_DATABASE: devbot_contract
+          READONLY_API_KEY: unused-in-subset
+        run: |
+          node packages/memory-server/dist/main.js >"$RUNNER_TEMP/memory-server-ts.log" 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true; wait "$server_pid" || true' EXIT
+
+          deadline=$((SECONDS + 30))
+          until curl -fs --max-time 2 http://localhost:8080/health >/dev/null &&
+                curl -fs --max-time 2 http://localhost:9091/metrics >/dev/null; do
+            kill -0 "$server_pid"
+            if (( SECONDS >= deadline )); then
+              echo 'TypeScript memory server did not become healthy within 30 seconds.' >&2
+              exit 1
+            fi
+            sleep 1
+          done
+          cd packages/memory-server
+          node --test --test-name-pattern="^main /health|^metrics" test/contract/http.test.mjs
+
+      - name: Print TypeScript server log
+        if: failure()
+        run: |
+          if [ -f "$RUNNER_TEMP/memory-server-ts.log" ]; then
+            cat "$RUNNER_TEMP/memory-server-ts.log"
+          fi
