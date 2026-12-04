@@ -1,0 +1,34 @@
+# Memory server
+
+Build from the repository root with `npm exec -- nx run @rehor/memory-server:build`
+(Node 22+). Set `DATABASE_URL` or the `PGSQL_*` variables and run
+`node packages/memory-server/dist/main.js` (HTTP on 8080, metrics on 9091).
+Set `STATIC_DIR` to serve a local dashboard build. Run unit tests with
+`npm exec -- nx run @rehor/memory-server:test`.
+
+## Contract tests
+
+Black-box HTTP tests for a running memory server. CI runs the full suite
+against Python with an empty database and the `/health` and `/metrics` tests
+against TypeScript. The suite does not write server data.
+
+Start PostgreSQL with pgvector, export `DATABASE_URL` and `READONLY_API_KEY`,
+then start the Python server from `memory-server/`:
+
+```sh
+uv sync --frozen
+uv run --frozen python -m bot_memory_server.server
+```
+
+From the repository root (Node 22+):
+
+```sh
+npm install
+npm exec -- nx run @rehor/memory-server:contract
+```
+
+`READONLY_API_KEY` is required and must match the server. Optional endpoint
+overrides: `MEMORY_SERVER_URL` (`http://localhost:8080`),
+`MEMORY_SERVER_READONLY_URL` (`http://localhost:8081`), and
+`MEMORY_SERVER_METRICS_URL` (`http://localhost:9091`).
+Set `UPDATE_GOLDEN=1` to regenerate the tool list.

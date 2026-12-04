@@ -1,0 +1,771 @@
+[
+  {
+    "name": "bot_status_update",
+    "description": "Update the bot's current activity status. Call this at the start and end of each cycle,\nand when switching between tasks.\nstate: 'working', 'idle', 'error'.\nmessage: Human-readable description of what the bot is doing right now.\nexternal_key: The ticket/task being worked on (e.g. Jira key 'RHCLOUD-12345').\nrepo: The repo being worked in (if any).\nDo NOT pass an instance_id parameter: the bot instance identity is bound to the MCP connection.",
+    "inputSchema": {
+      "properties": {
+        "external_key": {
+          "type": "string",
+          "nullable": true,
+          "default": null
+        },
+        "message": {
+          "type": "string"
+        },
+        "repo": {
+          "type": "string",
+          "nullable": true,
+          "default": null
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "message",
+        "state"
+      ]
+    }
+  },
+  {
+    "name": "check_org_member",
+    "description": "Check if a GitHub user is a member of an org. Returns cached result if fresh (24h TTL).\nIf cache miss or stale, returns {cached: false} — caller should check via\n`gh api orgs/{org}/members/{username}` and then call store_org_member with the result.\nKnown bot accounts (sourcery-ai[bot], coderabbitai[bot], red-hat-konflux[bot]) are\nalways returned as trusted without checking.",
+    "inputSchema": {
+      "properties": {
+        "org": {
+          "type": "string"
+        },
+        "username": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "org",
+        "username"
+      ]
+    }
+  },
+  {
+    "name": "konflux_get_build_logs",
+    "description": "Fetch Konflux CI pipeline failure logs from KubeArchive.\n\nUse when a Konflux pipeline check fails on a PR. Provide the\ndetails_url from the GitHub check's detailsUrl field (the Konflux UI URL).\n\nReturns failed TaskRun details with step-level logs for diagnosis.",
+    "inputSchema": {
+      "properties": {
+        "details_url": {
+          "type": "string"
+        },
+        "tail_lines": {
+          "type": "integer",
+          "default": 100
+        }
+      },
+      "required": [
+        "details_url"
+      ]
+    }
+  },
+  {
+    "name": "memory_delete",
+    "description": "Delete a memory by ID.",
+    "inputSchema": {
+      "properties": {
+        "id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id"
+      ]
+    }
+  },
+  {
+    "name": "memory_list",
+    "description": "List recent memories, optionally filtered by category, repo, or tag.\nReturns {items, total, limit, offset}.",
+    "inputSchema": {
+      "properties": {
+        "category": {
+          "type": "string",
+          "nullable": true,
+          "default": null
+        },
+        "limit": {
+          "type": "integer",
+          "default": 20
+        },
+        "offset": {
+          "type": "integer",
+          "default": 0
+        },
+        "repo": {
+          "type": "string",
+          "nullable": true,
+          "default": null
+        },
+        "tag": {
+          "type": "string",
+          "nullable": true,
+          "default": null
+        }
+      },
+      "required": []
+    }
+  },
+  {
+    "name": "memory_search",
+    "description": "Semantic search over memories. Returns top matches with similarity scores. Filter by tag.",
+    "inputSchema": {
+      "properties": {
+        "category": {
+          "type": "string",
+          "nullable": true,
+          "default": null
+        },
+        "limit": {
+          "type": "integer",
+          "default": 5
+        },
+        "query": {
+          "type": "string"
+        },
+        "repo": {
+          "type": "string",
+          "nullable": true,
+          "default": null
+        },
+        "tag": {
+          "type": "string",
+          "nullable": true,
+          "default": null
+        }
+      },
+      "required": [
+        "query"
+      ]
+    }
+  },
+  {
+    "name": "memory_store",
+    "description": "Store a memory with auto-generated embedding.\nexternal_key: The external identifier (e.g. Jira key 'RHCLOUD-12345'). Optional.\nsource_type: Source system — 'jira', 'github', etc. Inferred as 'jira' if external_key looks like a Jira key.\nCategories: learning, review_feedback, codebase_pattern.\nTags: free-form labels like bug-fix, cve, css, patternfly, dependency-upgrade, ci, ui-change, testing.",
+    "inputSchema": {
+      "properties": {
+        "category": {
+          "type": "string"
+        },
+        "content": {
+          "type": "string"
+        },
+        "external_key": {
+          "type": "string",
+          "nullable": true,
+          "default": null
+        },
+        "metadata": {
+          "type": "object",
+          "nullable": true,
+          "default": null
+        },
+        "repo": {
+          "type": "string",
+          "nullable": true,
+          "default": null
+        },
+        "source_type": {
+          "type": "string",
+          "nullable": true,
+          "default": null
+        },
+        "tags": {
+          "type": "array",
+          "nullable": true,
+          "default": null,
+          "items": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "category",
+        "content",
+        "title"
+      ]
+    }
+  },
+  {
+    "name": "progress_load",
+    "description": "Load recent progress entries for a task across cycles.\nReturns the last N cycle progress summaries, most recent first.\nUse this at cycle start to understand what happened in prior cycles.\ntask_id: The DB task ID.\ninstance_id: Optional filter to a specific bot instance.\nlimit: Max entries to return (default 5).",
+    "inputSchema": {
+      "properties": {
+        "instance_id": {
+          "type": "string",
+          "nullable": true,
+          "default": null
+        },
+        "limit": {
+          "type": "integer",
+          "default": 5
+        },
+        "task_id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "task_id"
+      ]
+    }
+  },
+  {
+    "name": "progress_store",
+    "description": "Store a structured progress summary for the current cycle.\nCalled by the bot before a cycle ends to persist what happened.\ntask_id: The DB task ID (from task_add/task_get result). Use 0 or omit for idle/error cycles.\nexternal_key: Jira key or external identifier. If provided without task_id, resolves the task automatically.\nsource_type: Source type for external_key lookup (default 'jira').\ninstance_id: Bot instance name.\ncycle_type: One of 'task_work', 'triage_only', 'idle', 'error'.\nprogress: Structured JSON with keys like last_step, next_step, files_changed,\n    commits, key_decisions, blockers, notes.\nstarted_at/finished_at: ISO timestamps. If omitted, started_at defaults to NOW().\ntool_calls: Number of tool calls in this cycle.\ntokens_used: Total tokens consumed.",
+    "inputSchema": {
+      "properties": {
+        "cycle_type": {
+          "type": "string",
+          "default": "task_work"
+        },
+        "external_key": {
+          "type": "string",
+          "nullable": true,
+          "default": null
+        },
+        "finished_at": {
+          "type": "string",
+          "nullable": true,
+          "default": null
+        },
+        "instance_id": {
+          "type": "string"
+        },
+        "progress": {
+          "type": "object",
+          "nullable": true,
+          "default": null
+        },
+        "source_type": {
+          "type": "string",
+          "nullable": true,
+          "default": null
+        },
+        "started_at": {
+          "type": "string",
+          "nullable": true,
+          "default": null
+        },
+        "task_id": {
+          "type": "integer",
+          "nullable": true,
+          "default": null
+        },
+        "tokens_used": {
+          "type": "integer",
+          "nullable": true,
+          "default": null
+        },
+        "tool_calls": {
+          "type": "integer",
+          "nullable": true,
+          "default": null
+        }
+      },
+      "required": [
+        "instance_id"
+      ]
+    }
+  },
+  {
+    "name": "slack_notify",
+    "description": "Send a Slack notification. Deduplicates by external_key (48h cooldown per ticket, any event type).\n\nIn daily_digest mode, suppresses the notification (digest reads from tasks table directly).\n\nexternal_key: The external identifier (e.g. Jira key 'RHCLOUD-12345').\nsource_type: Source system — 'jira', 'github', etc.\nevent_type: 'pr_created', 'release_pending', 'needs_help', 'infra_error', 'review_reminder'.\nmessage: Human-readable message to post. Keep it concise (1-2 sentences + links).\nwebhook_url: Slack webhook URL. Defaults to SLACK_WEBHOOK_URL env var on the memory server.\ninstance_id: Bot instance identifier (optional, used for digest grouping).\nnotify_mode: 'immediate' (default) or 'daily_digest'. Passed by the caller from its env.\n\nReturns {\"sent\": true/false, \"reason\": \"...\"} or {\"suppressed\": true} in digest mode.",
+    "inputSchema": {
+      "properties": {
+        "event_type": {
+          "type": "string",
+          "default": ""
+        },
+        "external_key": {
+          "type": "string"
+        },
+        "instance_id": {
+          "type": "string",
+          "nullable": true,
+          "default": null
+        },
+        "message": {
+          "type": "string",
+          "default": ""
+        },
+        "notify_mode": {
+          "type": "string",
+          "default": "immediate"
+        },
+        "source_type": {
+          "type": "string",
+          "default": "jira"
+        },
+        "webhook_url": {
+          "type": "string",
+          "nullable": true,
+          "default": null
+        }
+      },
+      "required": [
+        "external_key"
+      ]
+    }
+  },
+  {
+    "name": "slack_send_digest",
+    "description": "Send a daily digest of open PRs from the tasks table.\n\nQueries tasks with status pr_open or pr_changes and formats a\nsnapshot summary. This is NOT event-based — it always reflects the\ncurrent state of open PRs.\n\nTiming and weekend checks are handled by the caller (bot runner).\nThis tool handles sent-today deduplication via digest_key in\nslack_notifications table.\n\ninstance_id: Filter tasks by bot instance (optional).\nwebhook_url: Slack webhook URL. Defaults to SLACK_WEBHOOK_URL env var.\ndigest_key: Deterministic key (e.g. digest-instance-2026-07-28) for\n    sent-today deduplication. If already in slack_notifications, skips.\n\nReturns {\"sent\": true/false, \"count\": N, \"reason\": \"...\"}.",
+    "inputSchema": {
+      "properties": {
+        "digest_key": {
+          "type": "string",
+          "nullable": true,
+          "default": null
+        },
+        "instance_id": {
+          "type": "string",
+          "nullable": true,
+          "default": null
+        },
+        "webhook_url": {
+          "type": "string",
+          "nullable": true,
+          "default": null
+        }
+      },
+      "required": []
+    }
+  },
+  {
+    "name": "store_org_member",
+    "description": "Store the result of a GitHub org membership check.\nCall this after checking `gh api orgs/{org}/members/{username}` (204 = member, 404 = not).",
+    "inputSchema": {
+      "properties": {
+        "is_member": {
+          "type": "boolean"
+        },
+        "org": {
+          "type": "string"
+        },
+        "username": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "is_member",
+        "org",
+        "username"
+      ]
+    }
+  },
+  {
+    "name": "task_add",
+    "description": "Add a new task. Fails if >= 10 active tasks exist for this instance.\nexternal_key: The external identifier (e.g. Jira key 'RHCLOUD-12345', GitHub issue URL, etc.).\nsource_type: Source system — 'jira', 'github', 'gitlab', 'manual'. Defaults to 'jira'.\ncategory: 'delivery' work contributes to delivery outcome metrics; 'monitoring' watch-duty and\n    'grooming' ticket assessment/preparation are counted separately and excluded.\ntitle: Ticket title. summary: short description of what the bot is doing/did.\nmetadata: structured progress data (e.g. last_step, files_changed).\ninstance_id: Bot instance name — used for multi-instance isolation.\nFor multi-repo tickets, include repos list and prs array in metadata:\n{\"repos\": [\"repo1\", \"repo2\"], \"prs\": [{\"repo\": \"repo1\", \"number\": 42, \"url\": \"...\", \"host\": \"github\"}]}\nFor related work items, include related_items:\n{\"related_items\": [{\"name\": \"Related item\", \"url\": \"https://example.test/item/1\", \"type\": \"related\"}]}",
+    "inputSchema": {
+      "properties": {
+        "branch": {
+          "type": "string"
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "delivery",
+            "monitoring",
+            "grooming"
+          ],
+          "default": "delivery"
+        },
+        "external_key": {
+          "type": "string"
+        },
+        "instance_id": {
+          "type": "string",
+          "nullable": true,
+          "default": null
+        },
+        "metadata": {
+          "type": "object",
+          "nullable": true,
+          "default": null
+        },
+        "repo": {
+          "type": "string"
+        },
+        "source_type": {
+          "type": "string",
+          "default": "jira"
+        },
+        "status": {
+          "type": "string",
+          "default": "in_progress"
+        },
+        "summary": {
+          "type": "string",
+          "nullable": true,
+          "default": null
+        },
+        "title": {
+          "type": "string",
+          "nullable": true,
+          "default": null
+        }
+      },
+      "required": [
+        "branch",
+        "external_key",
+        "repo"
+      ]
+    }
+  },
+  {
+    "name": "task_check_capacity",
+    "description": "Check if the bot can take on new work.\ninstance_id: Scope capacity check to this instance.",
+    "inputSchema": {
+      "properties": {
+        "instance_id": {
+          "type": "string",
+          "nullable": true,
+          "default": null
+        }
+      },
+      "required": []
+    }
+  },
+  {
+    "name": "task_document_create",
+    "description": "Store a durable JSON document on a task. Persists through archival; never auto-expired.\nFails if a document with the same name already exists — use task_document_update to change it.\nexternal_key: The external identifier (e.g. Jira key 'RHCLOUD-12345').\nname: Document name, unique per task (max 200 chars).\ndata: Arbitrary valid JSON — object, array, string, number, boolean or null.\n    Integers are exact (arbitrary precision); floats must be exactly representable\n    as IEEE 754 doubles — others (1e400, 1e-400, beyond-double-precision decimals)\n    are rejected at the transport boundary. Send precision-sensitive values as strings.\nsource_type: Source system — 'jira', 'github', 'gitlab', 'manual'. Defaults to 'jira'.\nNever store credentials, tokens or secrets in documents.",
+    "inputSchema": {
+      "properties": {
+        "data": {
+          "type": [
+            "array",
+            "boolean",
+            "integer",
+            "number",
+            "object",
+            "string"
+          ],
+          "nullable": true
+        },
+        "external_key": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "source_type": {
+          "type": "string",
+          "default": "jira"
+        }
+      },
+      "required": [
+        "data",
+        "external_key",
+        "name"
+      ]
+    }
+  },
+  {
+    "name": "task_document_delete",
+    "description": "Explicitly delete a task document. Not performed automatically on archival.\nOmit expected_revision/expected_id for plain delete; pass both from your last read to fail\ninstead of deleting data changed by a concurrent writer.\nexpected_revision guards the data version; expected_id guards the record generation —\ndelete + recreate of the same name starts a new record (new id, revision restarts at 1),\nwhich expected_revision alone cannot detect but expected_id rejects atomically.\nexternal_key: The external identifier (e.g. Jira key 'RHCLOUD-12345').\nname: Document name.\nsource_type: Source system — 'jira', 'github', 'gitlab', 'manual'. Defaults to 'jira'.\nexpected_revision: Optional revision you last read; delete fails on mismatch.\nexpected_id: Optional record id you last read; delete fails if the record was recreated.",
+    "inputSchema": {
+      "properties": {
+        "expected_id": {
+          "type": "integer",
+          "nullable": true,
+          "default": null
+        },
+        "expected_revision": {
+          "type": "integer",
+          "nullable": true,
+          "default": null
+        },
+        "external_key": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "source_type": {
+          "type": "string",
+          "default": "jira"
+        }
+      },
+      "required": [
+        "external_key",
+        "name"
+      ]
+    }
+  },
+  {
+    "name": "task_document_get",
+    "description": "Read one task document, including its full data content.\nexternal_key: The external identifier (e.g. Jira key 'RHCLOUD-12345').\nname: Document name.\nsource_type: Source system — 'jira', 'github', 'gitlab', 'manual'. Defaults to 'jira'.",
+    "inputSchema": {
+      "properties": {
+        "external_key": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "source_type": {
+          "type": "string",
+          "default": "jira"
+        }
+      },
+      "required": [
+        "external_key",
+        "name"
+      ]
+    }
+  },
+  {
+    "name": "task_document_list",
+    "description": "List document names and metadata for a task — no data content. Use task_document_get to read one.\nexternal_key: The external identifier (e.g. Jira key 'RHCLOUD-12345').\nsource_type: Source system — 'jira', 'github', 'gitlab', 'manual'. Defaults to 'jira'.",
+    "inputSchema": {
+      "properties": {
+        "external_key": {
+          "type": "string"
+        },
+        "source_type": {
+          "type": "string",
+          "default": "jira"
+        }
+      },
+      "required": [
+        "external_key"
+      ]
+    }
+  },
+  {
+    "name": "task_document_update",
+    "description": "Replace a task document's data wholesale (no merge). Revision increments on every update.\nOmit expected_revision/expected_id for plain last-writer-wins update; pass both from your\nlast read to fail instead of silently overwriting a concurrent writer's change.\nexpected_revision guards the data version; expected_id guards the record generation —\ndelete + recreate of the same name starts a new record (new id, revision restarts at 1),\nwhich expected_revision alone cannot detect but expected_id rejects atomically.\nexternal_key: The external identifier (e.g. Jira key 'RHCLOUD-12345').\nname: Document name.\ndata: Arbitrary valid JSON replacing the previous content.\n    Integers exact; floats must be exactly representable IEEE 754 doubles (others\n    rejected at the transport boundary); send precision-sensitive values as strings.\nsource_type: Source system — 'jira', 'github', 'gitlab', 'manual'. Defaults to 'jira'.\nexpected_revision: Optional revision you last read; update fails on mismatch.\nexpected_id: Optional record id you last read; update fails if the record was recreated.\nNever store credentials, tokens or secrets in documents.",
+    "inputSchema": {
+      "properties": {
+        "data": {
+          "type": [
+            "array",
+            "boolean",
+            "integer",
+            "number",
+            "object",
+            "string"
+          ],
+          "nullable": true
+        },
+        "expected_id": {
+          "type": "integer",
+          "nullable": true,
+          "default": null
+        },
+        "expected_revision": {
+          "type": "integer",
+          "nullable": true,
+          "default": null
+        },
+        "external_key": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "source_type": {
+          "type": "string",
+          "default": "jira"
+        }
+      },
+      "required": [
+        "data",
+        "external_key",
+        "name"
+      ]
+    }
+  },
+  {
+    "name": "task_get",
+    "description": "Get a single task by external_key + source_type.\nexternal_key: The external identifier (e.g. Jira key like 'RHCLOUD-12345', GitHub issue URL, etc.).",
+    "inputSchema": {
+      "properties": {
+        "external_key": {
+          "type": "string"
+        },
+        "source_type": {
+          "type": "string",
+          "default": "jira"
+        }
+      },
+      "required": [
+        "external_key"
+      ]
+    }
+  },
+  {
+    "name": "task_list",
+    "description": "List tasks, optionally filtered by status and instance_id. Archived tasks are excluded by default.\ninstance_id: Filter to tasks owned by this bot instance. Omit to see all.",
+    "inputSchema": {
+      "properties": {
+        "include_archived": {
+          "type": "boolean",
+          "default": false
+        },
+        "instance_id": {
+          "type": "string",
+          "nullable": true,
+          "default": null
+        },
+        "status": {
+          "type": "string",
+          "nullable": true,
+          "default": null
+        }
+      },
+      "required": []
+    }
+  },
+  {
+    "name": "task_outcome_report",
+    "description": "Record evidence before archival; reports are append-only.\nSet correction=true to append a corrected report to an already archived task.\nEach evidence item uses the same fields: source, reference, resolution\n(accepted/rejected/unknown), disposition, reason, optional authorType and kind (state/comment;\ndefault state). LLM fills resolution/reason\nfrom source evidence; do not send a final task decision. Human/workflow comments are authoritative;\nagent/automation comments (kind=comment) are ignored. State evidence remains authoritative\nregardless of authorType.\nA staged report does not archive the task; call task_remove afterward. Manual dashboard archive\nremains unreported.\nGrooming acceptance needs evidence of assessment, labels/repository mappings, points, and sprint\npreparation as applicable. Task existence or done status does not prove acceptance. Repeated\nno-new-ticket checks need separate no-op adjudication before accepted evidence is reported.\nexternal_key: The external identifier (e.g. Jira key 'RHCLOUD-12345').",
+    "inputSchema": {
+      "properties": {
+        "artifacts": {
+          "type": "array",
+          "items": "object"
+        },
+        "attempt": {
+          "type": "integer",
+          "nullable": true,
+          "default": null
+        },
+        "correction": {
+          "type": "boolean",
+          "default": false
+        },
+        "evidence": {
+          "type": "array",
+          "items": "object"
+        },
+        "external_key": {
+          "type": "string"
+        },
+        "notes": {
+          "type": "string",
+          "nullable": true
+        },
+        "reported_by": {
+          "type": "string",
+          "enum": [
+            "agent",
+            "workflow",
+            "migration"
+          ],
+          "default": "agent"
+        },
+        "reporting_cycle_id": {
+          "type": "integer",
+          "nullable": true,
+          "default": null
+        },
+        "run_id": {
+          "type": "string",
+          "nullable": true,
+          "default": null
+        },
+        "source_type": {
+          "type": "string",
+          "default": "jira"
+        },
+        "verified_at": {
+          "type": "string",
+          "nullable": true,
+          "default": null
+        },
+        "workflow": {
+          "type": "string",
+          "nullable": true,
+          "default": null
+        }
+      },
+      "required": [
+        "artifacts",
+        "evidence",
+        "external_key",
+        "notes"
+      ]
+    }
+  },
+  {
+    "name": "task_remove",
+    "description": "Archive a task only after task_outcome_report has staged its required outcome.\nRepeated archive attempts preserve the selected valid report and lifecycle timestamps.\nSet correction=true on task_outcome_report to correct an archived report.\nexternal_key: The external identifier (e.g. Jira key 'RHCLOUD-12345').",
+    "inputSchema": {
+      "properties": {
+        "external_key": {
+          "type": "string"
+        },
+        "source_type": {
+          "type": "string",
+          "default": "jira"
+        }
+      },
+      "required": [
+        "external_key"
+      ]
+    }
+  },
+  {
+    "name": "task_update",
+    "description": "Update fields on an existing task. Lookup by external_key + source_type.\nexternal_key: The external identifier (e.g. Jira key 'RHCLOUD-12345').\nsummary: human-readable description of current state/what was done.\ncategory: 'delivery', 'monitoring', or 'grooming'. Monitoring and grooming are excluded from\n    delivery outcome metrics. Category-only updates preserve reports and lifecycle.\nmetadata: structured progress data (e.g. last_step, files_changed, commits, repos, prs).\n    Merged with existing metadata.\n    Changed values invalidate staged outcomes except last_step, next_step and status_before_pause.\n    Status changes invalidate outcomes except completion to done and identical status writes.\nFor multi-repo tickets, use metadata.prs to track all PRs/MRs:\n{\"prs\": [{\"repo\": \"repo1\", \"number\": 42, \"url\": \"...\", \"host\": \"github\"}]}\nFor related work items, use metadata.related_items:\n{\"related_items\": [{\"name\": \"Related item\", \"url\": \"https://example.test/item/1\", \"type\": \"related\"}]}",
+    "inputSchema": {
+      "properties": {
+        "category": {
+          "type": "string",
+          "nullable": true,
+          "enum": [
+            "delivery",
+            "monitoring",
+            "grooming"
+          ],
+          "default": null
+        },
+        "external_key": {
+          "type": "string"
+        },
+        "last_addressed": {
+          "type": "string",
+          "nullable": true,
+          "default": null
+        },
+        "metadata": {
+          "type": "object",
+          "nullable": true,
+          "default": null
+        },
+        "paused_reason": {
+          "type": "string",
+          "nullable": true,
+          "default": null
+        },
+        "source_type": {
+          "type": "string",
+          "default": "jira"
+        },
+        "status": {
+          "type": "string",
+          "nullable": true,
+          "default": null
+        },
+        "summary": {
+          "type": "string",
+          "nullable": true,
+          "default": null
+        },
+        "title": {
+          "type": "string",
+          "nullable": true,
+          "default": null
+        }
+      },
+      "required": [
+        "external_key"
+      ]
+    }
+  }
+]

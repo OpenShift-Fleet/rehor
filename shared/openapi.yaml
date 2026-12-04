@@ -597,9 +597,14 @@ paths:
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/TaskCycleGroup'
+                type: object
+                required: [items, total]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/TaskCycleGroup'
+                  total: { type: integer }
 
   /api/cycle-runs/{id}/transcript:
     get:
@@ -1427,7 +1432,7 @@ components:
         source_type: { type: string, nullable: true }
         source_url: { type: string, nullable: true }
         repo: { type: string, nullable: true }
-        instance_id: { type: string }
+        instance_id: { type: string, nullable: true }
         updated_at: { type: string }
         cycle_start: { type: string, nullable: true }
 
