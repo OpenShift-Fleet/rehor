@@ -14,6 +14,7 @@ sys.path.insert(0, str(SKILLS_DIR))
 from jira_kanban_preflight import (
     JIRA_COMMENT_LIMIT,
     _comments_may_be_truncated,
+    _fmt_candidate,
     _has_new_jira_feedback,
     _parse_statuses,
     main,
@@ -495,6 +496,56 @@ def test_bot_label_in_investigation_query(env_vars, monkeypatch):
     assert len(captured_jqls) == 1
     assert "labels = hcc-ai-lightspeed-core" in captured_jqls[0]
     assert "labels = needs-investigation" in captured_jqls[0]
+
+
+# --- _fmt_candidate pickup label (RHCLOUD-53222/53224 wasted cycles) ---
+
+
+def _mock_candidate(labels):
+    return {
+        "key": "LCORE-53222",
+        "summary": "Fix the thing",
+        "status": "New",
+        "priority": "High",
+        "type": "Task",
+        "labels": labels,
+        "repos": [],
+        "description": "",
+        "comments": [],
+        "links": [],
+    }
+
+
+def test_fmt_candidate_shows_verified_pickup_label(env_vars):
+    """Pickup label + unrelated tags: label echoed as verified, not in labels."""
+    out = _fmt_candidate(_mock_candidate(["hcc-ai-lightspeed-core", "Security", "team:platform"]))
+    assert "pickup_label: hcc-ai-lightspeed-core (verified by preflight Jira search" in out
+    assert "labels: Security,team:platform" in out
+    assert "labels: hcc-ai-lightspeed-core" not in out
+
+
+def test_fmt_candidate_without_pickup_label_omits_line(env_vars):
+    """Negative: candidate without BOT_LABEL gets no pickup_label line."""
+    out = _fmt_candidate(_mock_candidate(["Security"]))
+    assert "pickup_label" not in out
+    assert "labels: Security" in out
+
+
+def test_candidate_pickup_label_reaches_start_output(env_vars, monkeypatch, capsys):
+    """End-to-end: main() start output carries the verified pickup label."""
+    tasks = _mock_tasks()
+    candidates = [_mock_candidate(["hcc-ai-lightspeed-core", "Security"])]
+    monkeypatch.setattr("jira_kanban_preflight.get_tasks", lambda: tasks)
+    monkeypatch.setattr("jira_kanban_preflight.get_capacity", lambda: (0, 10))
+    monkeypatch.setattr("jira_kanban_preflight.load_project_repos", lambda: {})
+    monkeypatch.setattr("jira_kanban_preflight.build_repo_lookup", lambda x: {})
+    monkeypatch.setattr("jira_kanban_preflight._get_candidates", lambda rl: candidates)
+    monkeypatch.setattr("jira_kanban_preflight.jira_cleanup", lambda: None)
+
+    main()
+    out = json.loads(capsys.readouterr().out.strip())
+    assert out["status"] == "start"
+    assert "pickup_label: hcc-ai-lightspeed-core (verified by preflight Jira search" in out["content"]
 
 
 # --- _comments_may_be_truncated ---

@@ -85,6 +85,45 @@ test("candidates without repo labels still start (unlike sprint)", async () => {
   assert.match(result.content, /agent determines repo from ticket content/);
 });
 
+// --- pickup label display (RHCLOUD-53222/53224 wasted cycles) ---
+
+test("candidate with the bot label shows a verified pickup_label line", async () => {
+  const ctx = createTestContext({
+    tasks: [],
+    search: async () => [
+      candidateIssue("LCORE-20", {
+        summary: "Labeled kanban work",
+        labels: ["hcc-ai-lightspeed-core", "Security"],
+        description: "Do it",
+      }),
+    ],
+  });
+  const result = await runKanban(ctx);
+  assert.equal(result.status, "start");
+  assert.match(
+    result.content,
+    /pickup_label: hcc-ai-lightspeed-core \(verified by preflight Jira search/,
+  );
+  assert.match(result.content, /labels: Security/);
+  assert.doesNotMatch(result.content, /labels: hcc-ai-lightspeed-core/);
+});
+
+test("candidate without the bot label shows no pickup_label line", async () => {
+  const ctx = createTestContext({
+    tasks: [],
+    search: async () => [
+      candidateIssue("LCORE-21", {
+        summary: "Unlabeled kanban work",
+        labels: ["Security"],
+        description: "Do it",
+      }),
+    ],
+  });
+  const result = await runKanban(ctx);
+  assert.equal(result.status, "start");
+  assert.doesNotMatch(result.content, /pickup_label/);
+});
+
 test("active task with feedback returns start", async () => {
   const ctx = createTestContext({
     tasks: [

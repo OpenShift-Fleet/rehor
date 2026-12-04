@@ -81,7 +81,11 @@ export function formatCandidates(
 }
 
 export interface CandidateFormatOptions {
-  /** The bot's own label — excluded from the `labels:` line. */
+  /**
+   * The bot's own label — excluded from the `labels:` line and echoed back
+   * as the verified `pickup_label:` line when the candidate carries it
+   * (the JQL gate guarantees it; runners must not re-check Jira for it).
+   */
   readonly botLabel: string;
   /** Line content after `repos:` when a candidate has no matching repos. */
   readonly noRepoNote: string;
@@ -93,6 +97,11 @@ export function fmtCandidate(candidate: JiraCandidate, options: CandidateFormatO
     `${candidate.key} [${candidate.status}] priority=${candidate.priority} type=${candidate.type}`,
     `  title: ${candidate.summary}`,
   ];
+  if (options.botLabel !== "" && candidate.labels.includes(options.botLabel)) {
+    lines.push(
+      `  pickup_label: ${options.botLabel} (verified by preflight Jira search — no re-check needed)`,
+    );
+  }
   if (candidate.repos.length > 0) {
     lines.push(`  repos: ${candidate.repos.join(",")}`);
   } else {
