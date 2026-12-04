@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { SandboxPhase } from "@nvidia/openshell-sdk/raw";
-import { createSessionRegistryClient, reconcileOpenSessions } from "../dist/session-registry.js";
+import { createSessionRegistryClient, finalizeSessionRecord, reconcileOpenSessions } from "../dist/session-registry.js";
 
 // Minimal fake fetch routing by path; handlers are either fixed response
 // shapes or functions of the captured request.
@@ -154,6 +154,77 @@ test("registry client maps failures to false and empty, never throwing", async (
   });
   assert.equal(await failingMint.register({ runId: "r", agentId: "a", holder: "h" }), false);
   assert.deepEqual(await failingMint.listOpen(), []);
+});
+
+// ---- finalizeSessionRecord --------------------------------------------------
+
+test("final record update succeeds on the first attempt without retry", async () => {
+  const { requests, fetchImpl } = harness({
+    "/api/session-registry/update": { status: 200, body: { updated: true } },
+  });
+  assert.equal(
+    await finalizeSessionRecord({
+      registry: client(fetchImpl),
+      runId: "run-1",
+      detail: { outcome: "passed", cleanup: "deleted", completion: "gone" },
+      delayMs: 0,
+    }),
+    true,
+  );
+  assert.equal(requests.length, 1);
+  assert.deepEqual(requests[0].body, {
+    run_id: "run-1",
+    state: "completed",
+    detail: { outcome: "passed", cleanup: "deleted", completion: "gone" },
+  });
+});
+
+test("final record update without detail patches the state only", async () => {
+  const { requests, fetchImpl } = harness({
+    "/api/session-registry/update": { status: 200, body: { updated: true } },
+  });
+  assert.equal(await finalizeSessionRecord({ registry: client(fetchImpl), runId: "run-1", delayMs: 0 }), true);
+  assert.deepEqual(requests[0].body, { run_id: "run-1", state: "completed" });
+});
+
+test("transient finalization failure recovers on retry with a fresh bearer", async () => {
+  // A credential or memory hiccup fails the first settlement attempt; the
+  // idempotent state patch succeeds on retry.
+  let updateCalls = 0;
+  const { requests, fetchImpl } = harness({
+    "/api/session-registry/update": () => (updateCalls++ === 0 ? { status: 500, body: {} } : { status: 200, body: { updated: true } }),
+  });
+  assert.equal(
+    await finalizeSessionRecord({
+      registry: client(fetchImpl),
+      runId: "run-1",
+      detail: { outcome: "failed" },
+      delayMs: 0,
+    }),
+    true,
+  );
+  assert.equal(requests.length, 2);
+  for (const request of requests) {
+    assert.deepEqual(request.body, { run_id: "run-1", state: "completed", detail: { outcome: "failed" } });
+    assert.equal(request.headers.authorization, "Bearer synthetic-bearer");
+  }
+});
+
+test("persistent finalization failure is bounded and reported as false", async () => {
+  const { requests, fetchImpl } = harness({
+    "/api/session-registry/update": { status: 500, body: {} },
+  });
+  assert.equal(
+    await finalizeSessionRecord({
+      registry: client(fetchImpl),
+      runId: "run-1",
+      attempts: 3,
+      delayMs: 0,
+    }),
+    false,
+  );
+  assert.equal(requests.length, 3);
+  for (const request of requests) assert.deepEqual(request.body, { run_id: "run-1", state: "completed" });
 });
 
 // ---- reconcileOpenSessions -------------------------------------------------
