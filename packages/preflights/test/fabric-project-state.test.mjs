@@ -183,7 +183,7 @@ function project(result) {
   return payload.projects[0];
 }
 
-const plannerCommand = (id, body = "PLANNER: /coord plan focus on rollout") => ({
+const plannerCommand = (id, body = "/coord plan focus on rollout") => ({
   id,
   body,
   created: "2026-11-23",
@@ -379,6 +379,10 @@ test("ticket blockers do not suppress unrelated ready work; orphan control has i
   const orphan = ticket(2, { ...control.fields, parent: null });
   const report = project(await run({ control: orphan }));
   assert.equal(report.error, "Control ticket has no parent issue");
+  assert.deepEqual(
+    report.new_comments.map(({ id }) => id),
+    [approval.id],
+  );
   assert.equal(
     (await run({ control: orphan, tasks: [task(report.snapshot_hash)] })).status,
     "skip",
@@ -551,7 +555,9 @@ test("planner requests preempt coordination before any task or repository read",
   // An answered command (receipt marker quotes the command comment id) and a
   // route that is not the first line both fall through to coordination.
   const answered = project(
-    await run({ comments: [plannerCommand("12"), plannerReceiptComment("13", "12")] }),
+    await run({
+      comments: [plannerCommand("12", "PLANNER: /coord plan"), plannerReceiptComment("13", "12")],
+    }),
   );
   assert.equal(answered.control_key, "RHCLOUD-2");
   assert.deepEqual(answered.new_comments, []);
@@ -561,7 +567,7 @@ test("planner requests preempt coordination before any task or repository read",
       comments: [
         {
           id: "12",
-          body: "context\nPLANNER: /coord plan",
+          body: "Could you explain how this works?\n/coord plan",
           created: "",
           author: { accountId: "human-user" },
         },
@@ -569,6 +575,10 @@ test("planner requests preempt coordination before any task or repository read",
     }),
   );
   assert.equal(notFirstLine.control_key, "RHCLOUD-2");
+  assert.deepEqual(
+    notFirstLine.new_comments.map(({ id }) => id),
+    ["12"],
+  );
 
   // A control whose label already fell out of the search index cannot route
   // a planner request; it is simply not enrolled.
@@ -721,9 +731,17 @@ test("planner plan reports the newest receipt and whether it covers current tick
   });
 });
 
-test("planner receipts wake the coordinator while unrouted chatter does not", async () => {
+test("plain questions and planner receipts wake the coordinator", async () => {
   const base = project(await run());
-  const plain = { id: "12", body: "plain human note", created: "2026-11-21" };
+  const plain = { id: "12", body: "What can the Coordinator do?", created: "2026-11-21" };
+  const question = project(
+    await run({
+      comments: [approval, ownComment, { ...plain, author: { accountId: "human-user" } }],
+      tasks: [task(base.snapshot_hash)],
+    }),
+  );
+  assert.deepEqual(question.new_comments, [plain]);
+  assert.notEqual(question.snapshot_hash, base.snapshot_hash);
   assert.equal(
     (
       await run({

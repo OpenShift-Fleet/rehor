@@ -309,12 +309,12 @@ export function isOwnComment(comment: CommentRecord): boolean {
 
 // PLANNER_COMMAND mirrors Python's re.IGNORECASE; the character classes stay
 // literal space/tab so other whitespace cannot smuggle in a route.
-const PLANNER_COMMAND = /^planner:[ \t]*\/coord[ \t]+plan(?:[ \t]+(.+))?$/i;
+const PLANNER_COMMAND = /^(?:planner:[ \t]*)?\/coord[ \t]+plan(?:[ \t]+(.+))?$/i;
 const PLANNER_RECEIPT_HEADING = "planner: planner update -";
 // Python's receipt marker is case-sensitive (no re.IGNORECASE on this one).
 const PLANNER_RECEIPT_LINE = /^Planner request comment: ([1-9][0-9]*)$/;
 
-/** project_coordinator.planner_focus: only a first-line PLANNER route requests a plan. */
+/** A first-line /coord plan command requests a plan. */
 export function plannerFocus(comment: CommentRecord): string | null {
   if (comment.botAuthor === true || (comment.botAuthor === false && !comment.authorId)) return null;
   const lines = pySplitlines(comment.body.trim());
@@ -357,14 +357,11 @@ export function plannerCoordination(comment: CommentRecord): RecordData | null {
   }
 }
 
-/** project_coordinator.is_coordination_feedback: user comments routed to this bot. */
+/** The Coordinator handles user comments by default. */
 export function isCoordinationFeedback(comment: CommentRecord): boolean {
-  const lines = pySplitlines(comment.body.trim());
-  const routed =
-    lines.length > 0 && lines[0].trim().toLowerCase().startsWith(COORDINATOR_ROLE_PREFIX);
-  if (comment.botAuthor !== undefined) return routed && !comment.botAuthor && !!comment.authorId;
   return (
-    routed &&
+    !!comment.authorId &&
+    !!comment.body.trim() &&
     !isOwnComment(comment) &&
     plannerFocus(comment) === null &&
     plannerReceipt(comment) === null
@@ -402,8 +399,7 @@ export function fingerprint(
       parent: parentKey(control),
       team: teamId(control, teamFieldId),
       labels: sorted(labels(control).filter((label) => !COORD_STATES.has(label))),
-      // Ignore planner traffic, coordinator reports, and unprefixed user
-      // comments: only coordination feedback and a new planner receipt wake.
+      // User feedback and the newest planner receipt wake the Coordinator.
       comments: comments.filter(isCoordinationFeedback).map(({ id, body }) => ({ id, body })),
       latest_planner_receipt: latestPlannerReceipt(comments),
     },
