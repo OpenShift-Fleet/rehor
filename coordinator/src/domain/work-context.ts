@@ -43,6 +43,9 @@ const NO_WORK_PATTERNS = [
 export class WorkContextTracker {
   private readonly context: TerminalWorkContext = {};
   private readonly startedTools = new Set<string>();
+  /** Tool name resolved from the started event, keyed by tool use id. Some
+   * adapters (e.g. Claude) emit completed tool events without a tool name. */
+  private readonly startedToolNames = new Map<string, string>();
 
   constructor(run: RehorRun) {
     if (!run.task || !isOpenCodeRuntime(run.runtimeId)) return;
@@ -64,14 +67,18 @@ export class WorkContextTracker {
 
     if (payload.state === "started") {
       extractToolContext(name, input, this.context);
+      if (name) this.startedToolNames.set(id, name);
       this.startedTools.add(id);
       return;
     }
     if (payload.state !== "completed" || (payload.codeMode === true && payload.isError === true))
       return;
 
-    if (!this.startedTools.has(id)) extractToolContext(name, input, this.context);
-    const tool = botMemoryToolName(name);
+    // Completed events from nameless adapters keep the started event's tool
+    // name so task-bearing result gating still applies.
+    const resolvedName = name || this.startedToolNames.get(id) || "";
+    if (!this.startedTools.has(id)) extractToolContext(resolvedName, input, this.context);
+    const tool = botMemoryToolName(resolvedName);
     if (tool !== undefined && TASK_RESULT_TOOLS.has(tool)) {
       extractTaskResult(payload.content, this.context);
     }

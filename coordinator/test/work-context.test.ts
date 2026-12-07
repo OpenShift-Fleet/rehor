@@ -237,6 +237,48 @@ describe("task result correlation", () => {
     ).toMatchObject({ taskId: 8 });
   });
 
+  it("gates nameless completed events on the started tool's name", () => {
+    const run = parseRehorRun({ ...fixture, task: null });
+    const factory = createEventFactory(run, "work-context");
+    const tracker = new WorkContextTracker(run);
+    // Claude emits completed tool events without a name; only the started
+    // event identifies the tool, so the task-bearing gate must follow it.
+    tracker.observe(
+      factory("tool", {
+        toolUseId: "nameless-task",
+        name: "mcp__bot-memory__task_update",
+        state: "started",
+        input: { external_key: "ACTIVE" },
+      }),
+    );
+    tracker.observe(
+      factory("tool", {
+        toolUseId: "nameless-task",
+        state: "completed",
+        content: '{"id":8,"external_key":"ACTIVE"}',
+      }),
+    );
+    // A non-task-bearing tool's result must stay inert even when nameless.
+    tracker.observe(
+      factory("tool", {
+        toolUseId: "nameless-jira",
+        name: "mcp__mcp-atlassian__jira_get_issue",
+        state: "started",
+        input: { key: "ACTIVE" },
+      }),
+    );
+    tracker.observe(
+      factory("tool", {
+        toolUseId: "nameless-jira",
+        state: "completed",
+        content: '{"id":777,"external_key":"ACTIVE"}',
+      }),
+    );
+    expect(
+      tracker.enrichTerminal(factory("terminal", { state: "completed" })).payload.context,
+    ).toMatchObject({ taskId: 8, externalKey: "ACTIVE" });
+  });
+
   it("keeps extracting resolved task ids from progress_store results", () => {
     const run = parseRehorRun({ ...fixture, task: null });
     const factory = createEventFactory(run, "work-context");
