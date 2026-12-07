@@ -197,8 +197,16 @@ describe("ClaudeAgentRuntime", () => {
       state: "completed",
       resultText: "Opened PR for REHOR-140",
       turns: 3,
-      context: { taskId: 42, summary: "Opened PR for REHOR-140" },
+      context: { summary: "Opened PR for REHOR-140" },
     });
+    // The jira_get_issue result carries the Jira issue's numeric id, not a
+    // bot-memory task id: results from non-task-bearing tools must never
+    // select the cycle's task.
+    const finalPayload = events.at(-1)?.payload;
+    expect(finalPayload).toBeDefined();
+    expect((finalPayload as { context?: Record<string, unknown> }).context).not.toHaveProperty(
+      "taskId",
+    );
     expect(result.capabilities?.runtimeVersion).toBe("0.3.270");
     expect(costs).toHaveLength(1);
     expect(costs[0]).toMatchObject({

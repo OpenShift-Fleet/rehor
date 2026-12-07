@@ -8,6 +8,7 @@ import uuid
 from datetime import date as date_type
 from datetime import datetime
 
+from asyncpg import ForeignKeyViolationError
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
@@ -1115,6 +1116,30 @@ async def api_cycle_runs_add(request: Request) -> JSONResponse:
     if isinstance(progress, str):
         progress = json.loads(progress)
 
+    # A supplied task_id that matches no tasks row must not lose the whole
+    # record (and its transcript) to a foreign-key failure: drop the link,
+    # keep the supplied id for forensics, and let the external_key fallback
+    # below restore a valid association when possible.
+    supplied_task_id = None
+    if task_id is not None:
+        task_row_id = await pool.fetchval("SELECT id FROM tasks WHERE id = $1", task_id)
+        if task_row_id is None:
+            supplied_task_id = task_id
+            task_id = None
+            logger.warning(
+                "cycle-runs POST from instance %s supplied task_id %s matching no task; "
+                "storing cycle run without that task link",
+                body.get("instance_id"),
+                supplied_task_id,
+            )
+            if isinstance(progress, dict):
+                progress = {**progress, "supplied_task_id": supplied_task_id}
+
+    # Identity fallback is deliberately Jira-only: task identity is
+    # (external_key, source_type) and the POST payload carries no source_type,
+    # so a non-Jira key (github, scheduled, renovate-fix:…) cannot be resolved
+    # uniquely from trusted identifiers. Such runs stay unlinked; the mismatch
+    # is still surfaced via progress.supplied_task_id when a task_id was given.
     if not task_id and progress:
         ext_key = progress.get("external_key")
         if ext_key:
@@ -1142,73 +1167,97 @@ async def api_cycle_runs_add(request: Request) -> JSONResponse:
     # for this instance that has no transcript yet (created by progress_store
     # during the same cycle). If no transcript is available, still merge the
     # metadata so we don't create a duplicate cycle_run.
-    row = None
-    if instance_id_val:
-        row = await pool.fetchrow(
-            f"""
-            UPDATE cycle_runs
-            SET transcript = COALESCE($1, transcript),
-                finished_at = COALESCE($2, finished_at, NOW()),
-                tool_calls = COALESCE(NULLIF($3, 0), tool_calls),
-                tokens_used = COALESCE(NULLIF($4, 0), tokens_used),
-                task_id = COALESCE(task_id, $5),
-                input_prompt = COALESCE($7, input_prompt),
-                started_at = CASE
-                    WHEN $8::timestamptz IS NULL THEN started_at
-                    WHEN started_at IS NULL THEN $8
-                    WHEN $8 < started_at THEN $8
-                    ELSE started_at
-                END,
-                cycle_type = CASE
-                    WHEN $9::text IS NULL THEN cycle_type
-                    WHEN $9::text = 'error' THEN 'error'
-                    ELSE COALESCE(cycle_type, $9)
-                END,
-                progress = COALESCE(progress, '{{}}'::jsonb)
-                           || COALESCE($10::jsonb, '{{}}'::jsonb)
-            WHERE id = (
-                SELECT id FROM cycle_runs
-                WHERE instance_id = $6
-                  AND transcript IS NULL
-                  AND created_at > NOW() - INTERVAL '2 hours'
-                ORDER BY created_at DESC
-                LIMIT 1
+    async def store_cycle_run(task_id_value):
+        row = None
+        if instance_id_val:
+            row = await pool.fetchrow(
+                f"""
+                UPDATE cycle_runs
+                SET transcript = COALESCE($1, transcript),
+                    finished_at = COALESCE($2, finished_at, NOW()),
+                    tool_calls = COALESCE(NULLIF($3, 0), tool_calls),
+                    tokens_used = COALESCE(NULLIF($4, 0), tokens_used),
+                    task_id = COALESCE(task_id, $5),
+                    input_prompt = COALESCE($7, input_prompt),
+                    started_at = CASE
+                        WHEN $8::timestamptz IS NULL THEN started_at
+                        WHEN started_at IS NULL THEN $8
+                        WHEN $8 < started_at THEN $8
+                        ELSE started_at
+                    END,
+                    cycle_type = CASE
+                        WHEN $9::text IS NULL THEN cycle_type
+                        WHEN $9::text = 'error' THEN 'error'
+                        ELSE COALESCE(cycle_type, $9)
+                    END,
+                    progress = COALESCE(progress, '{{}}'::jsonb)
+                               || COALESCE($10::jsonb, '{{}}'::jsonb)
+                WHERE id = (
+                    SELECT id FROM cycle_runs
+                    WHERE instance_id = $6
+                      AND transcript IS NULL
+                      AND created_at > NOW() - INTERVAL '2 hours'
+                    ORDER BY created_at DESC
+                    LIMIT 1
+                )
+                RETURNING {_CYCLE_RUN_LIST_COLUMNS}
+                """,
+                transcript_bytes,
+                parsed_finished,
+                body.get("tool_calls"),
+                body.get("tokens_used"),
+                task_id_value,
+                instance_id_val,
+                input_prompt,
+                parsed_started,
+                body.get("cycle_type"),
+                json.dumps(progress) if progress is not None else None,
             )
-            RETURNING {_CYCLE_RUN_LIST_COLUMNS}
-            """,
-            transcript_bytes,
-            parsed_finished,
-            body.get("tool_calls"),
-            body.get("tokens_used"),
-            task_id,
-            instance_id_val,
-            input_prompt,
-            parsed_started,
-            body.get("cycle_type"),
-            json.dumps(progress) if progress is not None else None,
-        )
 
-    if row is None:
-        row = await pool.fetchrow(
-            f"""
-            INSERT INTO cycle_runs (task_id, cycle_type, instance_id, started_at, finished_at,
-                                    tool_calls, tokens_used, progress, transcript, input_prompt)
-            VALUES ($1, $2, $3, COALESCE($4, NOW()), $5, $6, $7, $8, $9, $10)
-            RETURNING {_CYCLE_RUN_LIST_COLUMNS}
-            """,
-            task_id,
-            body.get("cycle_type", "task_work"),
+        if row is None:
+            row = await pool.fetchrow(
+                f"""
+                INSERT INTO cycle_runs (task_id, cycle_type, instance_id, started_at, finished_at,
+                                        tool_calls, tokens_used, progress, transcript, input_prompt)
+                VALUES ($1, $2, $3, COALESCE($4, NOW()), $5, $6, $7, $8, $9, $10)
+                RETURNING {_CYCLE_RUN_LIST_COLUMNS}
+                """,
+                task_id_value,
+                body.get("cycle_type", "task_work"),
+                instance_id_val,
+                parsed_started,
+                parsed_finished,
+                body.get("tool_calls"),
+                body.get("tokens_used"),
+                json.dumps(progress or {}),
+                transcript_bytes,
+                input_prompt,
+            )
+        return row
+
+    try:
+        row = await store_cycle_run(task_id)
+    except ForeignKeyViolationError:
+        # Lost race: the referenced task row disappeared between the
+        # existence check above and this write (cycle_runs.task_id is ON
+        # DELETE SET NULL, so only a fresh reference can violate the FK).
+        # Retry once without the link so the record and transcript survive.
+        if supplied_task_id is None:
+            supplied_task_id = task_id
+        task_id = None
+        logger.warning(
+            "cycle-runs POST from instance %s lost task %s to deletion while storing; "
+            "storing cycle run without task link",
             instance_id_val,
-            parsed_started,
-            parsed_finished,
-            body.get("tool_calls"),
-            body.get("tokens_used"),
-            json.dumps(progress or {}),
-            transcript_bytes,
-            input_prompt,
+            supplied_task_id,
         )
+        if isinstance(progress, dict) and "supplied_task_id" not in progress:
+            progress = {**progress, "supplied_task_id": supplied_task_id}
+        row = await store_cycle_run(None)
     result = _cycle_run(row)
     result["has_transcript"] = transcript_bytes is not None
+    if supplied_task_id is not None:
+        result["supplied_task_id"] = supplied_task_id
     await bus.publish(
         Event(
             "cycle_run_added",
