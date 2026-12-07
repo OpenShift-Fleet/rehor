@@ -1,0 +1,68 @@
+import { readFile } from "node:fs/promises";
+import pg from "pg";
+import { registerTypes } from "pgvector/pg";
+import { createLogger } from "./log.js";
+import { isoFraction } from "./time.js";
+
+const schemaPath = new URL("../../../memory-server/bot_memory_server/schema.sql", import.meta.url);
+const logger = createLogger("bot_memory_server.db");
+const { types } = pg;
+
+function parseTimestamp(value: string): string {
+  return value
+    .replace(
+      / (\d{2}:\d{2}:\d{2})(?:\.(\d+))?/,
+      (_, time: string, digits = "") => `T${time}${isoFraction(digits)}`,
+    )
+    .replace(/(T.*[+-]\d{2})$/, "$1:00");
+}
+
+function parseBigint(value: string): number {
+  const number = Number(value);
+  if (!Number.isSafeInteger(number))
+    throw new RangeError("Postgres int8 exceeds JS safe integer range");
+  return number;
+}
+
+// Leave numeric as text; handlers choose when to convert it.
+const parsers = new Map<number, (value: string) => unknown>([
+  [types.builtins.TIMESTAMPTZ, parseTimestamp],
+  [types.builtins.TIMESTAMP, parseTimestamp],
+  [types.builtins.DATE, (value) => value],
+  [types.builtins.INT8, parseBigint],
+]);
+
+export const databaseTypes: pg.CustomTypesConfig = {
+  getTypeParser(oid, format = "text") {
+    return (format === "text" ? parsers.get(oid) : undefined) ?? types.getTypeParser(oid, format);
+  },
+};
+
+export async function initPool(connectionString: string): Promise<pg.Pool> {
+  const schema = await readFile(schemaPath, "utf8");
+  const client = new pg.Client({ connectionString });
+  try {
+    await client.connect();
+    await client.query(schema);
+  } finally {
+    await client.end();
+  }
+
+  const pool = new pg.Pool({
+    connectionString,
+    max: 10,
+    types: databaseTypes,
+    async onConnect(client) {
+      await client.query("SET TIME ZONE 'UTC'; SET DateStyle TO 'ISO, YMD'");
+      await registerTypes(client);
+    },
+  });
+  pool.on("error", (error) => logger.error("Idle database connection failed", error));
+  try {
+    (await pool.connect()).release();
+    return pool;
+  } catch (error) {
+    await pool.end();
+    throw error;
+  }
+}

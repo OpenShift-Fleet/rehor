@@ -1,7 +1,16 @@
-# Memory server contract tests
+# Memory server
 
-Black-box HTTP tests for a running memory server. CI runs them against the
-Python server with an empty database. The suite does not write server data.
+Build from the repository root with `npm exec -- nx run @rehor/memory-server:build`
+(Node 22+). Set `DATABASE_URL` or the `PGSQL_*` variables and run
+`node packages/memory-server/dist/main.js` (HTTP on 8080, metrics on 9091).
+Set `STATIC_DIR` to serve a local dashboard build. Run unit tests with
+`npm exec -- nx run @rehor/memory-server:test`.
+
+## Contract tests
+
+Black-box HTTP tests for a running memory server. CI runs the full suite
+against Python with an empty database and the `/health` and `/metrics` tests
+against TypeScript. The suite does not write server data.
 
 Start PostgreSQL with pgvector, export `DATABASE_URL` and `READONLY_API_KEY`,
 then start the Python server from `memory-server/`:
