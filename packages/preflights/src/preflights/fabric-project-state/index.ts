@@ -202,8 +202,7 @@ export const fabricProjectState = definePreflight({
         `project = "${project}" AND labels = "${controlLabel}" ORDER BY key ASC`,
         ["key"],
       );
-      operation = "verify Jira bot account";
-      const botId = candidates.length > 0 ? await reads.botAccountId() : undefined;
+      let botId: string | undefined;
       // Planner routing comes first: one unanswered PLANNER request ends the
       // scan before any memory read or project assessment, like the Python.
       const controls: { control: RecordData; comments: CommentRecord[] }[] = [];
@@ -216,10 +215,18 @@ export const fabricProjectState = definePreflight({
           "labels",
           teamFieldId,
         ]);
-        // The search index can lag a removed label. Do not enroll that issue
-        // and do not fetch its comments: a failing comments read on a stale
-        // candidate must not block the remaining controls.
-        if (!labels(control).includes(controlLabel)) continue;
+        // Recheck the live issue before fetching comments. Closed controls
+        // can keep their labels and Jira search can return stale candidates.
+        if (
+          !labels(control).includes(controlLabel) ||
+          COMPLETE.has(statusName(control).toLowerCase())
+        )
+          continue;
+        if (!botId) {
+          operation = "verify Jira bot account";
+          botId = await reads.botAccountId();
+        }
+        operation = `read Jira comments for ${controlKey}`;
         const comments = issueComments(await reads.comments(controlKey), botId);
         operation = `route planner request for ${controlKey}`;
         const planner = pendingPlannerRequest(control, comments, controlLabel);
@@ -283,13 +290,22 @@ export const fabricProjectState = definePreflight({
           teamFieldId,
         ]);
         for (const issue of siblings) requireFields(issue, [teamFieldId]);
+        const closedControlKeys = new Set<string>();
         const children = siblings.filter((issue) => {
           if (!team || keyOf(issue) === controlKey || teamId(issue, teamFieldId) !== team)
             return false;
           const actualParent = parentKey(issue);
           if (!actualParent)
             throw new Error(`Missing parent field on Jira search result ${issueKey(issue)}`);
-          return actualParent === parent;
+          if (actualParent !== parent) return false;
+          if (
+            labels(issue).includes(controlLabel) &&
+            COMPLETE.has(statusName(issue).toLowerCase())
+          ) {
+            closedControlKeys.add(issueKey(issue));
+            return false;
+          }
+          return true;
         });
         for (const child of children) {
           requireFields(child, [
@@ -325,18 +341,22 @@ export const fabricProjectState = definePreflight({
         );
         const plan_snapshot = planSnapshot(children, teamFieldId, implementationLabel);
         const plan_snapshot_hash = planDigest(plan_snapshot);
-        const ticket_changes = planChanges(
-          metadata?.plan_snapshot,
-          plan_snapshot,
-          implementationLabel,
-        );
+        const previousPlanSnapshot = record(metadata?.plan_snapshot);
+        // A legacy snapshot may have treated a closed control as work. Its
+        // absence should not show up as a removed implementation ticket.
+        const previousScope =
+          previousPlanSnapshot && closedControlKeys.size
+            ? Object.fromEntries(
+                Object.entries(previousPlanSnapshot).filter(([key]) => !closedControlKeys.has(key)),
+              )
+            : previousPlanSnapshot;
+        const ticket_changes = planChanges(previousScope, plan_snapshot, implementationLabel);
         const plan_approval_pending = pyTruthy(metadata?.pending_plan_approval);
         const approved = metadata?.approved_plan_snapshot_hash;
         if (approved != null && typeof approved !== "string")
           throw new Error(`Invalid approved plan hash on task for ${controlKey}`);
         let approvedHash = approved ?? null;
         let legacy_snapshot_migrated = false;
-        const previousPlanSnapshot = record(metadata?.plan_snapshot);
         const has_ticket_delta = [
           ticket_changes.added,
           ticket_changes.removed,
