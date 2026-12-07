@@ -12,7 +12,8 @@ export function fakeMemory({ tasks = [], memories = [] } = {}) {
   const calls = { deletedMemories: [], archivedTasks: [] };
   return {
     calls,
-    getTasks: async () => tasks,
+    getTasks: async () => tasks.filter((task) => task?.status !== "paused"),
+    getAllTasks: async () => tasks,
     getCapacity: async () => ({ active: 0, max: 10 }),
     getTaskByKey: async () => undefined,
     getActiveTasks: async () => [],

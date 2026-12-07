@@ -9,6 +9,7 @@ import {
   cleanIssueEntries,
   createTestContext,
   jsonResponse,
+  pausedTask,
   tenCleanActiveTasks,
 } from "./jira-fixtures.mjs";
 
@@ -647,4 +648,235 @@ test("jira preflight without a wired jira client returns an error result", async
   const result = await runSprint(ctx);
   assert.equal(result.status, "error");
   assert.match(result.content, /jira client not wired/);
+});
+
+// --- paused tasks never start from preflight (REHOR-289, Framework 90677/90681) ---
+//
+// Sanitized Framework incident shape: the sprint candidate search re-offers
+// a Jira ticket that stays New while the bot's task for it is paused, so
+// identical prompts launch repeat sessions that only recheck the same
+// unchanged prerequisites. Maintainer design: paused tasks must not show
+// in new work at all and never emit a start signal — the shared getTasks
+// listing excludes them, and splitPausedCandidates checks unmatched
+// candidate keys with the all-status getTaskByKey lookup so a paused
+// task's ticket is neither offered nor registered as a new task. The only
+// wake path is a human unpause in the dashboard.
+
+const pausedWorkTask = (overrides = {}) =>
+  pausedTask({
+    external_key: "TEST-P",
+    repo: "my-repo",
+    last_addressed: "2026-12-04T09:27:00Z",
+    paused_reason: "psimon: waiting for chrome.locale deployment",
+    metadata: { blockers: ["chrome.locale not deployed to the test environment"] },
+    ...overrides,
+  });
+
+const pausedWorkCandidate = (fields = {}) =>
+  candidateIssue("TEST-P", {
+    summary: "Adopt the shared useChromeLocale() hook",
+    labels: ["hcc-ai-test", "repo:my-repo"],
+    description: "Do not start until the prerequisites are deployed.",
+    ...fields,
+  });
+
+const unrelatedCandidate = () =>
+  candidateIssue("TEST-U", {
+    summary: "Unrelated eligible work",
+    labels: ["hcc-ai-test", "repo:other-repo"],
+    description: "Independent work",
+  });
+
+const exclusionContext = (instanceId, tasks, search) =>
+  createTestContext({
+    instanceId,
+    tasks,
+    repos: {
+      "my-repo": { upstream: "https://github.com/org/my-repo" },
+      "other-repo": { upstream: "https://github.com/org/other-repo" },
+    },
+    search,
+  });
+
+test("paused-only candidates: preflight skips — no offer, no launch", async () => {
+  const run = () =>
+    runSprint(
+      exclusionContext("framework-paused-exclusion-only", [pausedWorkTask()], async () => [
+        pausedWorkCandidate(),
+      ]),
+    );
+  // Every cycle skips — exclusion by design, not a retry window.
+  for (const _cycle of [1, 2, 3]) {
+    const result = await run();
+    assert.equal(result.status, "skip");
+    assert.doesNotMatch(result.content, /New Work Candidates/);
+    assert.doesNotMatch(result.content, /Top pick/);
+    assert.match(result.content, /No eligible work candidates in sprint\/backlog/);
+    assert.match(result.content, /1 paused candidate\(s\) excluded by design.*TEST-P/s);
+  }
+});
+
+test("paused-only candidates stay excluded even after the blocked-retry window expires", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-04T09:31:00Z") });
+  const run = () =>
+    runSprint(
+      exclusionContext("framework-paused-exclusion-window", [pausedWorkTask()], async () => [
+        pausedWorkCandidate(),
+      ]),
+      { blocked_retry_minutes: 120 },
+    );
+  assert.equal((await run()).status, "skip");
+  // Window expiry must NOT re-offer a paused candidate: the veto is not
+  // the #720 pacing.
+  t.mock.timers.tick(120 * 60_000);
+  const afterWindow = await run();
+  assert.equal(afterWindow.status, "skip");
+  assert.match(afterWindow.content, /1 paused candidate\(s\) excluded by design/);
+});
+
+test("paused and active candidates: only the active candidate is offered and starts", async () => {
+  const result = await runSprint(
+    exclusionContext("framework-paused-exclusion-mixed", [pausedWorkTask()], async () => [
+      pausedWorkCandidate(),
+      unrelatedCandidate(),
+    ]),
+  );
+  assert.equal(result.status, "start");
+  assert.match(result.content, /### New Work Candidates \(1\)/);
+  assert.match(result.content, /-> Top pick: TEST-U repos=other-repo/);
+  // The paused candidate's body is gone from the candidate section.
+  assert.doesNotMatch(result.content, /Adopt the shared useChromeLocale/);
+  assert.match(result.content, /1 paused candidate\(s\) excluded by design.*TEST-P/s);
+});
+
+test("a task unpaused in the dashboard is offered again — the only wake path", async () => {
+  const ctx = (tasks) =>
+    exclusionContext("framework-paused-exclusion-wake", tasks, async () => [pausedWorkCandidate()]);
+  assert.equal((await runSprint(ctx([pausedWorkTask()]))).status, "skip");
+  // The human unpause lands in the dashboard: the task is active again
+  // (pr_open with an open PR) and the same ticket is offered as normal
+  // new work — no trace of the exclusion.
+  const revived = await runSprint(
+    ctx([
+      activeTask({
+        external_key: "TEST-P",
+        repo: "my-repo",
+        status: "pr_open",
+        last_addressed: "2026-12-07T09:00:00Z",
+        metadata: { prs: [{ repo: "my-repo", number: 7, host: "github" }] },
+      }),
+    ]),
+  );
+  assert.equal(revived.status, "start");
+  assert.match(revived.content, /### New Work Candidates \(1\)/);
+  assert.match(revived.content, /-> Top pick: TEST-P repos=my-repo/);
+  assert.doesNotMatch(revived.content, /excluded by design/);
+});
+
+test("fresh human feedback on a paused task does not surface or start it", async () => {
+  const human = {
+    author: { displayName: "Petr Simon" },
+    created: "2026-12-04T09:40:00Z",
+    body: "you can start",
+  };
+  const run = (withParams) =>
+    runSprint(
+      exclusionContext("framework-paused-exclusion-feedback", [pausedWorkTask()], async () => [
+        pausedWorkCandidate({ comment: { comments: [human] } }),
+      ]),
+      withParams,
+    );
+  // Without the retry option and with it: the fresh comment never becomes
+  // an offer — the paced-offer wake path is gone under exclusion.
+  for (const withParams of [{}, { blocked_retry_minutes: 120 }]) {
+    const result = await run(withParams);
+    assert.equal(result.status, "skip");
+    assert.doesNotMatch(result.content, /New Work Candidates/);
+    assert.doesNotMatch(result.content, /you can start/);
+    assert.match(result.content, /1 paused candidate\(s\) excluded by design/);
+  }
+});
+
+test("paused task with fresh Jira feedback never starts through active-task triage", async () => {
+  // The veto is decision-level, not just candidate-list filtering: even a
+  // paused task whose ticket carries fresh human feedback (the strongest
+  // non-candidate start trigger) is not triaged, not offered, not started.
+  const human = {
+    author: { displayName: "Petr Simon" },
+    created: "2026-12-07T10:00:00Z",
+    body: "the registry version is published now",
+  };
+  const result = await runSprint(
+    createTestContext({
+      instanceId: "framework-paused-exclusion-triage-veto",
+      tasks: [pausedWorkTask()],
+      issues: { "TEST-P": { ...cleanJiraEntry, comments: [human] } },
+      search: async () => [],
+    }),
+    { blocked_retry_minutes: 120 },
+  );
+  assert.equal(result.status, "skip");
+  assert.doesNotMatch(result.content, /JIRA FEEDBACK/);
+  assert.doesNotMatch(result.content, /INTERRUPTED/);
+  assert.doesNotMatch(result.content, /registry version is published/);
+});
+
+test("active blocked-task resume pacing (#720) is unchanged by the paused veto", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-04T09:31:00Z") });
+  const blocked = activeTask({
+    external_key: "TEST-A",
+    last_addressed: null,
+    metadata: { blockers: ["Xvfb missing"] },
+  });
+  const run = () =>
+    runSprint(
+      createTestContext({
+        instanceId: "framework-paused-exclusion-720",
+        tasks: [blocked, pausedWorkTask()],
+        issues: { "TEST-A": { ...cleanJiraEntry, comments: [] } },
+        repos: { "my-repo": { upstream: "https://github.com/org/my-repo" } },
+        search: async () => [pausedWorkCandidate()],
+      }),
+      { blocked_retry_minutes: 120 },
+    );
+  // First cycle: the active blocked resume starts through INTERRUPTED;
+  // the paused candidate is never offered alongside it.
+  const first = await run();
+  assert.equal(first.status, "start");
+  assert.match(first.content, /### INTERRUPTED/);
+  // Second cycle: the unchanged blocked resume is paced (#720) and the
+  // paused candidate stays excluded — no start from either path.
+  const second = await run();
+  assert.equal(second.status, "skip");
+  assert.doesNotMatch(second.content, /INTERRUPTED/);
+  assert.match(second.content, /1 paused candidate\(s\) excluded by design/);
+  // Window expiry reoffers the active blocked resume — pacing, not veto.
+  t.mock.timers.tick(120 * 60_000);
+  assert.match((await run()).content, /### INTERRUPTED/);
+});
+
+test("at capacity, paused tasks are excluded from investigation candidates", async () => {
+  const result = await runSprint(
+    createTestContext({
+      instanceId: "framework-paused-exclusion-capacity",
+      tasks: [...tenCleanActiveTasks(), pausedWorkTask()],
+      issues: cleanIssueEntries(),
+      search: async () => [pausedWorkCandidate({ labels: ["hcc-ai-test", "needs-investigation"] })],
+    }),
+  );
+  assert.equal(result.status, "skip");
+  assert.match(result.content, /At capacity \(10\/10\), no investigation tickets/);
+  assert.match(result.content, /1 paused candidate\(s\) excluded by design/);
+});
+
+test("a paused candidate without repo labels is filtered from the candidate list entirely", async () => {
+  const result = await runSprint(
+    exclusionContext("framework-paused-exclusion-no-repo", [pausedWorkTask()], async () => [
+      pausedWorkCandidate({ labels: ["hcc-ai-test"] }),
+    ]),
+  );
+  assert.equal(result.status, "skip");
+  // Not listed as merely lacking a repo: label — excluded outright.
+  assert.doesNotMatch(result.content, /lack repo: labels/);
+  assert.match(result.content, /1 paused candidate\(s\) excluded by design/);
 });

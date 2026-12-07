@@ -4,8 +4,10 @@ import { createPreflightRunContext } from "../dist/index.js";
  * Fixture wiring for the jira preflight tests: a run context whose
  * memory-server and jira clients run against injectable fetch fakes — zero
  * network. The memory fake answers every /api/tasks query with the same
- * non-archived task list (the real server applies only the first
- * exclude_status), so capacity is derived from the task list like production.
+ * task list (the real server applies only the first exclude_status; the
+ * shared client filters paused tasks client-side, so getTasks is
+ * paused-free while getTaskByKey still resolves paused rows), and capacity
+ * is derived from the task list like production.
  */
 
 export const jsonResponse = (value, status = 200) =>

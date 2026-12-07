@@ -45,11 +45,13 @@ import {
  *   (`ctx.jenkins`) instead of the `triage-jenkins` skill subprocess; the
  *   build-detail fetch and the report links use the client's configured
  *   instance endpoints (the Python hardcoded its `JENKINS_URLS` constants).
- * - Tracked tasks come from the memory client's task listing filtered to
- *   `source_type === "scheduled"` (the Python `/api/tasks` query with
- *   `limit=100`). The engine listing caps at the newest 50 tasks, so a
- *   scheduled task pushed past the newest 50 by newer rows is invisible
- *   here — same client contract every preflight shares.
+ * - Tracked tasks come from the memory client's all-status instance
+ *   listing (`getAllTasks`) filtered to `source_type === "scheduled"` and
+ *   non-archived rows (the Python `/api/tasks` query with `limit=100`).
+ *   The all-status read keeps paused tasks tracked (REHOR-289): the
+ *   shared `getTasks` listing excludes paused tasks, but this dedup map
+ *   must still see them so a paused task's job is neither re-offered as
+ *   NEW nor lost from recovered-job cleanup.
  * - Stored signatures come from `memory.listMemories("watchduty")` filtered
  *   to `watchduty:jenkins:<job>` tags, hashed with the same 12-char md5
  *   prefix.
@@ -315,15 +317,20 @@ export async function runObsintJenkinsStatus(
 
 /**
  * The Python `fetch_tracked_tasks`: `{repo: external_key}` for scheduled
- * tasks. The engine listing excludes archived tasks and caps at the newest
- * 50 (the Python capped at 100) — the shared client contract.
+ * tasks, read from the all-status instance listing (`getAllTasks`) so
+ * paused tasks stay tracked (REHOR-289): the shared `getTasks` listing
+ * excludes paused tasks, but a paused scheduled task must still keep its
+ * failing job out of NEW and keep its recovered job in cleanup — the
+ * dedup lookup has to see every status. Archived tasks are filtered
+ * client-side to keep the previous `getTasks` semantics.
  */
 async function fetchTrackedScheduledTasks(
   memory: MemoryServerClient,
 ): Promise<Map<string, string>> {
-  const tasks = await memory.getTasks();
+  const tasks = await memory.getAllTasks();
   const tracked = new Map<string, string>();
   for (const task of tasks) {
+    if (task?.status === "archived") continue;
     const repo = task.repo;
     const externalKey = task.external_key;
     if (typeof repo === "string" && repo !== "" && task.source_type === "scheduled") {

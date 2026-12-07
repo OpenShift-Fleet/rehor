@@ -153,9 +153,12 @@ test("a cached general task listing cannot stand in for an active status scan", 
     { state: createRunState() },
   );
 
-  assert.deepEqual(await client.getTasks(), [done, paused]);
+  // The general listing is paused-free (REHOR-289: the shared client
+  // filters paused tasks client-side) and must not be reused for the
+  // per-status active scan, which sees the older active task.
+  assert.deepEqual(await client.getTasks(), [done]);
   assert.deepEqual(await client.getActiveTasks(), [active]);
-  assert.deepEqual(await client.getTasks(), [done, paused]);
+  assert.deepEqual(await client.getTasks(), [done]);
 });
 
 for (const [status, options, ErrorType] of [

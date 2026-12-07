@@ -66,6 +66,69 @@ test("memory client queries active tasks with the Python helper's URL", async ()
   assert.equal(calls[0].url, "http://memory:8080/api/tasks?exclude_status=archived&limit=50");
 });
 
+// --- paused exclusion from the agent-facing listing (REHOR-289) ---
+
+test("getTasks filters paused tasks client-side after the fetch", async () => {
+  // The server applies only the first exclude_status value, so paused is
+  // filtered client-side: the query still sends exclude_status=archived
+  // alone, and paused rows never reach the listing (or its state cache).
+  const items = [
+    { external_key: "REHOR-1", status: "in_progress" },
+    { external_key: "REHOR-2", status: "paused", paused_reason: "waiting on humans" },
+    { external_key: "REHOR-3", status: "done" },
+  ];
+  const state = new Map();
+  const { fetch, calls } = recordingFetch(() => jsonResponse({ items }));
+  const client = createMemoryServerClient({
+    baseUrl: "http://memory:8080",
+    fetch,
+    state: {
+      get: (key) => state.get(key),
+      set: (key, value) => state.set(key, value),
+    },
+  });
+  const tasks = await client.getTasks();
+  assert.deepEqual(tasks, [
+    { external_key: "REHOR-1", status: "in_progress" },
+    { external_key: "REHOR-3", status: "done" },
+  ]);
+  assert.equal(calls[0].url, "http://memory:8080/api/tasks?exclude_status=archived&limit=50");
+  // The cached listing is the filtered one — later getTasks callers in
+  // the same run never see the paused task either.
+  assert.deepEqual(await client.getTasks(), tasks);
+  assert.deepEqual(state.get("tasks"), tasks);
+});
+
+test("getTaskByKey still resolves paused tasks — the all-status dedup lookup", async () => {
+  const items = [
+    { external_key: "REHOR-1", status: "in_progress" },
+    { external_key: "REHOR-2", status: "paused", paused_reason: "waiting on humans" },
+  ];
+  const { fetch } = recordingFetch(() => jsonResponse({ items }));
+  const client = createMemoryServerClient({ baseUrl: "http://memory:8080", fetch });
+  // Existence/dedup checks must see paused tasks so the key is never
+  // re-registered as a duplicate.
+  assert.deepEqual(await client.getTaskByKey("REHOR-2"), items[1]);
+  assert.equal(await client.getTaskByKey("REHOR-404"), undefined);
+});
+
+test("getActiveTasks stays paused-free and unchanged", async () => {
+  const items = [{ external_key: "REHOR-2", status: "paused", paused_reason: "x" }];
+  // The per-status queries are trusted server-side; the fake honors the
+  // status filter like the real endpoint does.
+  const { fetch } = recordingFetch(({ url }) => {
+    const status = new URL(url).searchParams.get("status");
+    const filtered = status === null ? items : items.filter((task) => task.status === status);
+    return jsonResponse({ items: filtered, total: filtered.length });
+  });
+  const client = createMemoryServerClient({
+    baseUrl: "http://memory:8080",
+    instanceId: "test-instance",
+    fetch,
+  });
+  assert.deepEqual(await client.getActiveTasks(), []);
+});
+
 test("memory client appends instance_id when an instance is configured", async () => {
   const { fetch, calls } = recordingFetch(() => jsonResponse({ items: [] }));
   const client = createMemoryServerClient({

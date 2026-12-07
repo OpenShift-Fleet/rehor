@@ -12,7 +12,9 @@ import {
   createCandidateAccumulator,
   fmtCandidate,
   formatCandidates,
+  pausedExclusionNote,
   quotedStatusList,
+  splitPausedCandidates,
 } from "../jira-common/candidates.js";
 import { executionErrorResult, JIRA_CLIENT_NOT_WIRED } from "../jira-common/errors.js";
 import {
@@ -26,7 +28,11 @@ import {
  * jira-kanban — the port of `jira_kanban_preflight.py`. Same triage of
  * active tasks as jira-sprint, with a project/status-based kanban candidate
  * search instead of sprint queries. Returns start only when there is
- * genuinely actionable work (same decision table as jira-sprint).
+ * genuinely actionable work (same decision table as jira-sprint). Paused
+ * tasks never appear as new work and never emit a start signal (REHOR-289):
+ * the shared getTasks listing excludes them, and splitPausedCandidates
+ * withholds a paused task's ticket from the candidate listings; the only
+ * wake path is a human unpause in the dashboard.
  */
 
 const jiraKanbanInput = z.strictObject({
@@ -85,8 +91,12 @@ export async function runJiraKanbanPreflight(
 
   const tasks = await ctx.memory.getTasks();
   const capacity = await ctx.memory.getCapacity();
-  const active = tasks.filter((task) => ACTIVE_TASK_STATUSES.includes(task.status ?? ""));
-  const paused = tasks.filter((task) => task.status === "paused");
+  // The shared getTasks listing excludes paused tasks (REHOR-289); the
+  // explicit status veto keeps the triage paused-free even if that ever
+  // changes. The dashboard unpause is the only wake path.
+  const active = tasks.filter(
+    (task) => ACTIVE_TASK_STATUSES.includes(task.status ?? "") && task.status !== "paused",
+  );
   const done = tasks.filter((task) => task.status === "done");
 
   const lines: string[] = [
@@ -142,41 +152,53 @@ export async function runJiraKanbanPreflight(
   if (done.length > 0) {
     lines.push(`done pending archival: ${done.map((task) => task.external_key ?? "?").join(",")}`);
   }
-  if (paused.length > 0) {
-    const parts = paused.map(
-      (task) => `${task.external_key ?? "?"}:${String(task.paused_reason ?? "")}`,
-    );
-    lines.push(`paused: ${parts.join(" | ")}`);
-  }
   lines.push("");
 
   const repoLookup = buildRepoLookup(ctx.repos);
 
+  // Paused-task veto over the candidate paths (REHOR-289, same contract
+  // as jira-sprint): the shared getTasks listing no longer contains
+  // paused tasks, so a candidate matching one finds no task there —
+  // splitPausedCandidates checks the unmatched keys with the all-status
+  // getTaskByKey lookup and withholds the paused ones before any start
+  // decision. Remaining eligible work proceeds normally; the preflight
+  // skips when paused tasks are the only candidates.
+  const lookupTask = (externalKey: string) => ctx.memory.getTaskByKey(externalKey);
+
   if (capacity.active >= capacity.max) {
-    const candidates = await getKanbanInvestigationCandidates(jira, params, repoLookup);
-    if (candidates.length === 0) {
+    const { eligible, excludedKeys } = await splitPausedCandidates(
+      await getKanbanInvestigationCandidates(jira, params, repoLookup),
+      tasks,
+      lookupTask,
+    );
+    const note = pausedExclusionNote(excludedKeys);
+    if (eligible.length === 0) {
       lines.push(`At capacity (${capacity.active}/${capacity.max}), no investigation tickets`);
+      if (note !== undefined) lines.push(note);
       ctx.state.set("jira", { feedback: 0, interrupted: 0 });
       return { status: "skip", content: lines.join("\n") };
     }
     lines.push(`### Investigation Candidates (at capacity ${capacity.active}/${capacity.max})`);
     lines.push("");
-    for (const candidate of candidates) {
+    for (const candidate of eligible) {
       lines.push(fmtCandidate(candidate, kanbanFormat(params.label)));
       lines.push("");
     }
+    if (note !== undefined) lines.push(note);
     ctx.state.set("jira", { feedback: 0, interrupted: 0 });
     return { status: "start", content: lines.join("\n") };
   }
 
-  const candidates = await getKanbanCandidates(
-    jira,
-    params,
-    repoLookup,
-    resolveBotJiraEmail(params.email, ctx),
+  const { eligible, excludedKeys } = await splitPausedCandidates(
+    await getKanbanCandidates(jira, params, repoLookup, resolveBotJiraEmail(params.email, ctx)),
+    tasks,
+    lookupTask,
   );
+  const pausedNote = pausedExclusionNote(excludedKeys);
+  const candidates = eligible;
   if (candidates.length === 0) {
     lines.push("No eligible work candidates in kanban backlog");
+    if (pausedNote !== undefined) lines.push(pausedNote);
     ctx.state.set("jira", { feedback: 0, interrupted: 0 });
     return { status: "skip", content: lines.join("\n") };
   }
@@ -192,6 +214,7 @@ export async function runJiraKanbanPreflight(
   if (candidates[0].repos.length > 0) {
     lines.push(`   repos=${candidates[0].repos.join(",")}`);
   }
+  if (pausedNote !== undefined) lines.push(pausedNote);
 
   ctx.state.set("jira", { feedback: 0, interrupted: 0 });
   return { status: "start", content: lines.join("\n") };
