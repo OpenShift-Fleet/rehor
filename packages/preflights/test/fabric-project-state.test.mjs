@@ -389,6 +389,46 @@ test("ticket blockers do not suppress unrelated ready work; orphan control has i
   );
 });
 
+test("closed controls do not route work, add gaps, or appear in plan changes", async () => {
+  const previous = ticket(4, { labels: [controlLabel] });
+  const finishedWork = ticket(5, { status: { name: "Closed" } });
+  const ready = ticket(6);
+  const earlier = project(await run({ children: [previous, finishedWork, ready] }));
+  assert.ok(earlier.gaps.includes("Parent has multiple same-Team control tickets"));
+  assert.ok(earlier.plan_snapshot[previous.key]);
+
+  for (const name of ["Closed", "Done", "Resolved", "Release Pending"]) {
+    const closed = { ...previous, fields: { ...previous.fields, status: { name } } };
+    const result = project(
+      await run({
+        children: [closed, finishedWork, ready],
+        tasks: [
+          task(earlier.snapshot_hash, {
+            metadata: {
+              snapshot_hash: earlier.snapshot_hash,
+              plan_snapshot: earlier.plan_snapshot,
+            },
+          }),
+        ],
+      }),
+    );
+    assert.deepEqual(result.gaps, []);
+    assert.deepEqual(result.ready, [{ key: ready.key, repo_candidates: ["demo"] }]);
+    assert.deepEqual(Object.keys(result.plan_snapshot), [finishedWork.key, ready.key]);
+    assert.deepEqual(result.ticket_changes.removed, []);
+    assert.equal(result.plan_change_required, false);
+  }
+
+  const closedControl = { ...control, fields: { ...control.fields, status: { name: "Closed" } } };
+  const skipped = await run({
+    control: closedControl,
+    myselfFailure: true,
+    truncateComments: true,
+    memoryFailure: true,
+  });
+  assert.equal(skipped.status, "skip");
+});
+
 test("plan changes and pending approvals are reported against stored plan metadata", async () => {
   const first = project(await run({ children: [ticket(4)] }));
   const changedTicket = ticket(4, {
