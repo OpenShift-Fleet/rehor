@@ -202,7 +202,9 @@ describe("ClaudeAgentRuntime", () => {
     // The jira_get_issue result carries the Jira issue's numeric id, not a
     // bot-memory task id: results from non-task-bearing tools must never
     // select the cycle's task.
-    expect((events.at(-1)?.payload as { context?: Record<string, unknown> }).context).not.toHaveProperty(
+    const finalPayload = events.at(-1)?.payload;
+    expect(finalPayload).toBeDefined();
+    expect((finalPayload as { context?: Record<string, unknown> }).context).not.toHaveProperty(
       "taskId",
     );
     expect(result.capabilities?.runtimeVersion).toBe("0.3.270");
