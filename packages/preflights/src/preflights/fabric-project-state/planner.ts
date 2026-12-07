@@ -1,6 +1,6 @@
 // Planner-owned plan routing for the Fabric project coordinator preflight,
 // ported from project_coordinator.py at Fabric d62cc55 (planner-owned
-// coordinator plans). The preflight answers one `PLANNER: /coord plan`
+// coordinator plans). The preflight routes one `/coord plan`
 // control-ticket comment per run and short-circuits the scan with a planner
 // route before any memory read or project assessment.
 //
@@ -249,7 +249,7 @@ export function currentPlannerPlan(
 }
 
 /**
- * project_coordinator.pending_planner_request: the oldest PLANNER-routed
+ * project_coordinator.pending_planner_request: the oldest /coord plan
  * comment without a matching receipt wins. Key and comment-id shapes are
  * validated before routing so a malformed key fails closed like the Python's
  * planner_request_path instead of emitting an unusable route.
