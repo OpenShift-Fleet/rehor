@@ -43,6 +43,24 @@ const repoLabels = (items: string[]) => items.filter((label) => label.startsWith
 const repoNames = (items: string[]) => new Set(repoLabels(items).map((label) => label.slice(5)));
 const baseFields = ["summary", "description", "status"];
 
+function newCoordinationComments(
+  controlKey: string,
+  comments: readonly CommentRecord[],
+  processed: unknown,
+) {
+  if (
+    processed != null &&
+    (!Array.isArray(processed) || processed.some((value) => typeof value !== "string"))
+  ) {
+    throw new Error(`Invalid processed comment IDs on task for ${controlKey}`);
+  }
+  const processedIds = new Set(Array.isArray(processed) ? processed : []);
+  return comments
+    .filter(isCoordinationFeedback)
+    .filter(({ id }) => !processedIds.has(id))
+    .map(({ id, body, created }) => ({ id, body, created }));
+}
+
 function requireFields(issue: RecordData, names: readonly string[]): void {
   const fields = record(issue.fields);
   for (const name of names) {
@@ -204,7 +222,7 @@ export const fabricProjectState = definePreflight({
       );
       operation = "verify Jira bot account";
       const botId = candidates.length > 0 ? await reads.botAccountId() : undefined;
-      // Planner routing comes first: one unanswered PLANNER request ends the
+      // Planner routing comes first: one unanswered /coord plan ends the
       // scan before any memory read or project assessment, like the Python.
       const controls: { control: RecordData; comments: CommentRecord[] }[] = [];
       for (const candidate of candidates) {
@@ -260,6 +278,11 @@ export const fabricProjectState = definePreflight({
               ...identity,
               snapshot_hash,
               error: "Control ticket has no parent issue",
+              new_comments: newCoordinationComments(
+                controlKey,
+                comments,
+                metadata?.processed_comment_ids,
+              ),
             });
           continue;
         }
@@ -359,15 +382,6 @@ export const fabricProjectState = definePreflight({
         const plan_change_required =
           plan_approval_pending || approved_plan_snapshot_changed || has_ticket_delta;
         if (previous !== snapshot_hash || !assessment.state) {
-          const processed = metadata?.processed_comment_ids;
-          if (
-            processed !== undefined &&
-            processed !== null &&
-            (!Array.isArray(processed) || processed.some((value) => typeof value !== "string"))
-          ) {
-            throw new Error(`Invalid processed comment IDs on task for ${controlKey}`);
-          }
-          const processedIds = new Set(Array.isArray(processed) ? processed : []);
           projects.push({
             ...identity,
             parent_key: parent,
@@ -383,10 +397,11 @@ export const fabricProjectState = definePreflight({
             plan_change_required,
             plan_approval_pending,
             first_run: !previous,
-            new_comments: comments
-              .filter(isCoordinationFeedback)
-              .filter(({ id }) => !processedIds.has(id))
-              .map(({ id, body, created }) => ({ id, body, created })),
+            new_comments: newCoordinationComments(
+              controlKey,
+              comments,
+              metadata?.processed_comment_ids,
+            ),
             open_pull_requests: pullRequests,
             github_pr_errors: {},
             ...assessment,
