@@ -6,6 +6,20 @@ Build from the repository root with `npm exec -- nx run @rehor/memory-server:bui
 Set `STATIC_DIR` to serve a local dashboard build. Run unit tests with
 `npm exec -- nx run @rehor/memory-server:test`.
 
+## Embeddings
+
+Run `npm exec -- nx run @rehor/memory-server:fetch-model` before unit tests to
+exercise Python parity. The fetch script verifies the pinned model files in
+`packages/memory-server/model`. Set `MODEL_DIR` to an absolute path to override
+that directory for both the fetch and the offline runtime. Parity skips locally
+if the directory is absent; CI requires it.
+
+To regenerate the Python reference vectors, run from `memory-server/`:
+
+```sh
+uv run --frozen python ../packages/memory-server/scripts/generate-embedding-golden.py
+```
+
 ## Contract tests
 
 Black-box HTTP tests for a running memory server. CI runs the full suite
