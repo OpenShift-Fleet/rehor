@@ -795,6 +795,9 @@ def mcp_with_tools(mock_pool_for_tools):
 async def test_progress_store(mock_pool_for_tools, mcp_with_tools):
     store_fn = await _get_tool_fn(mcp_with_tools, "progress_store")
 
+    # First checkin of a cycle: UPDATE finds no transcript-less row → INSERT
+    mock_pool_for_tools.fetchrow = AsyncMock(side_effect=[None, _fake_cycle_run_row(id=1, task_id=42)])
+
     result = await store_fn(
         task_id=42,
         instance_id="test-instance",
@@ -806,14 +809,41 @@ async def test_progress_store(mock_pool_for_tools, mcp_with_tools):
 
     assert result["id"] == 1
     assert result["task_id"] == 42
-    mock_pool_for_tools.fetchrow.assert_called_once()
+    assert mock_pool_for_tools.fetchrow.call_count == 2
+    update_query = mock_pool_for_tools.fetchrow.call_args_list[0][0][0]
+    assert "UPDATE cycle_runs" in update_query
+    assert "transcript IS NULL" in update_query
+    insert_query = mock_pool_for_tools.fetchrow.call_args_list[1][0][0]
+    assert "INSERT INTO cycle_runs" in insert_query
+
+
+@pytest.mark.asyncio
+async def test_progress_store_updates_existing_checkin_row(mock_pool_for_tools, mcp_with_tools):
+    """A repeat checkin within a cycle updates the existing transcript-less
+    row instead of inserting a duplicate (idempotency)."""
+    mock_pool_for_tools.fetchrow = AsyncMock(
+        return_value=_fake_cycle_run_row(id=7, task_id=42, progress=json.dumps({"last_step": "step2"}))
+    )
+
+    store_fn = await _get_tool_fn(mcp_with_tools, "progress_store")
+
+    result = await store_fn(
+        task_id=42,
+        instance_id="test-instance",
+        progress={"last_step": "step2"},
+    )
+
+    assert result["id"] == 7
+    # Only the UPDATE ran — no INSERT for a repeat checkin
+    assert mock_pool_for_tools.fetchrow.call_count == 1
     query = mock_pool_for_tools.fetchrow.call_args[0][0]
-    assert "INSERT INTO cycle_runs" in query
+    assert "UPDATE cycle_runs" in query
+    assert "INSERT INTO cycle_runs" not in query
 
 
 @pytest.mark.asyncio
 async def test_progress_store_null_task(mock_pool_for_tools, mcp_with_tools):
-    mock_pool_for_tools.fetchrow = AsyncMock(side_effect=lambda q, *a: _fake_cycle_run_row(id=3, task_id=None))
+    mock_pool_for_tools.fetchrow = AsyncMock(side_effect=[None, _fake_cycle_run_row(id=3, task_id=None)])
 
     store_fn = await _get_tool_fn(mcp_with_tools, "progress_store")
 
@@ -833,10 +863,12 @@ async def test_progress_store_external_key_resolution(mcp_with_tools):
     """progress_store resolves task_id from external_key when task_id is not provided."""
     pool = MagicMock()
     # First call: lookup task by external_key → returns id=99
-    # Second call: INSERT → returns cycle_run row
+    # Second call: UPDATE finds no transcript-less row → None
+    # Third call: INSERT → returns cycle_run row
     pool.fetchrow = AsyncMock(
         side_effect=[
             {"id": 99},  # task lookup result
+            None,  # UPDATE finds no existing checkin row
             _fake_cycle_run_row(id=5, task_id=99),  # INSERT result
         ]
     )
@@ -849,12 +881,16 @@ async def test_progress_store_external_key_resolution(mcp_with_tools):
         )
 
     assert result["task_id"] == 99
-    assert pool.fetchrow.call_count == 2
+    assert pool.fetchrow.call_count == 3
     # First call should be the task lookup
     lookup_query = pool.fetchrow.call_args_list[0][0][0]
     assert "external_key" in lookup_query
-    # Second call is the INSERT with resolved task_id=99
-    insert_args = pool.fetchrow.call_args_list[1][0]
+    # Second call is the idempotency UPDATE scoped to the instance
+    update_args = pool.fetchrow.call_args_list[1][0]
+    assert "UPDATE cycle_runs" in update_args[0]
+    assert update_args[7] == "test"  # instance_id ($7 in UPDATE)
+    # Third call is the INSERT with resolved task_id=99
+    insert_args = pool.fetchrow.call_args_list[2][0]
     assert "INSERT INTO cycle_runs" in insert_args[0]
     assert insert_args[1] == 99  # resolved_task_id
 
@@ -891,3 +927,178 @@ async def test_progress_load_limit_capped(mock_pool_for_tools, mcp_with_tools):
 
     call_args = mock_pool_for_tools.fetch.call_args[0]
     assert call_args[2] == 50  # capped at 50
+
+
+# --- Real-database coverage for progress_store cycle idempotency (REHOR-289) ---
+# Mid-run checkins used to INSERT a fresh row each; only the last one merged
+# with the completion POST, orphaning every earlier null-progress twin.
+
+
+async def _progress_store_fn():
+    from bot_memory_server.tools.cycles import register_cycle_tools
+    from fastmcp import FastMCP
+
+    mcp = FastMCP(name="test")
+    register_cycle_tools(mcp)
+    return await _get_tool_fn(mcp, "progress_store")
+
+
+@pytest.mark.asyncio
+@requires_real_database
+async def test_progress_store_checkins_idempotent_within_cycle_through_real_database(db):
+    """Two checkins within one cycle collapse into a single row: the second
+    call's progress wins on overlapping keys, earlier keys survive, and the
+    original started_at is kept."""
+    await db.execute(SCHEMA_PATH.read_text())
+    store_fn = await _progress_store_fn()
+
+    with patch("bot_memory_server.tools.cycles.get_pool", return_value=db):
+        first = await store_fn(
+            instance_id="idem-instance",
+            progress={"last_step": "step1", "notes": "early"},
+            tool_calls=3,
+        )
+        second = await store_fn(
+            instance_id="idem-instance",
+            progress={"last_step": "step2"},
+            tool_calls=7,
+        )
+
+    assert second["id"] == first["id"]
+    rows = await db.fetch("SELECT * FROM cycle_runs WHERE instance_id = $1", "idem-instance")
+    assert len(rows) == 1
+    row = rows[0]
+    progress = json.loads(row["progress"])
+    assert progress["last_step"] == "step2"  # second checkin wins
+    assert progress["notes"] == "early"  # earlier keys survive
+    assert row["tool_calls"] == 7
+    assert row["started_at"] == datetime.fromisoformat(first["started_at"])
+
+
+@pytest.mark.asyncio
+@requires_real_database
+async def test_completion_post_merges_into_single_checkin_row_through_real_database(db):
+    """After mid-run checkins, the completion POST attaches transcript, counts
+    and finished_at to the single checkin row instead of duplicating it."""
+    await db.execute(SCHEMA_PATH.read_text())
+    store_fn = await _progress_store_fn()
+
+    with patch("bot_memory_server.tools.cycles.get_pool", return_value=db):
+        await store_fn(instance_id="idem-complete", progress={"last_step": "mid"})
+        await store_fn(instance_id="idem-complete", progress={"last_step": "pr_opened"})
+
+    transcript_bytes = b'{"role": "assistant", "content": "completion"}\n'
+    body = {
+        "cycle_type": "task_work",
+        "instance_id": "idem-complete",
+        "tool_calls": 87,
+        "tokens_used": 150000,
+        "finished_at": datetime.now(UTC).isoformat(),
+        "progress": {"summary": "done"},
+        "transcript_b64": base64.b64encode(transcript_bytes).decode(),
+    }
+
+    with patch("bot_memory_server.api.get_pool", return_value=db):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            resp = await client.post("/api/cycle-runs", json=body)
+
+    assert resp.status_code == 201
+    rows = await db.fetch("SELECT * FROM cycle_runs WHERE instance_id = $1", "idem-complete")
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["transcript"] == transcript_bytes
+    assert row["tool_calls"] == 87
+    assert row["tokens_used"] == 150000
+    assert row["finished_at"] is not None
+    progress = json.loads(row["progress"])
+    assert progress["last_step"] == "pr_opened"
+    assert progress["summary"] == "done"
+
+
+@pytest.mark.asyncio
+@requires_real_database
+async def test_progress_store_first_checkin_inserts_through_real_database(db):
+    """With no transcript-less row for the instance, the first checkin INSERTs."""
+    await db.execute(SCHEMA_PATH.read_text())
+    store_fn = await _progress_store_fn()
+
+    with patch("bot_memory_server.tools.cycles.get_pool", return_value=db):
+        result = await store_fn(
+            instance_id="idem-fresh",
+            progress={"last_step": "started"},
+        )
+
+    rows = await db.fetch("SELECT * FROM cycle_runs WHERE instance_id = $1", "idem-fresh")
+    assert len(rows) == 1
+    assert rows[0]["id"] == result["id"]
+    assert json.loads(rows[0]["progress"])["last_step"] == "started"
+    assert rows[0]["started_at"] is not None
+
+
+@pytest.mark.asyncio
+@requires_real_database
+async def test_progress_store_new_cycle_after_transcript_attached_through_real_database(db):
+    """A completed cycle (transcript attached) is not touched by a later
+    progress_store call: the next cycle gets a fresh row."""
+    await db.execute(SCHEMA_PATH.read_text())
+    done_id = await db.fetchval(
+        """
+        INSERT INTO cycle_runs (cycle_type, instance_id, transcript, tool_calls, progress)
+        VALUES ('task_work', 'idem-next', 'old-transcript-bytes', 12, '{"last_step": "done"}')
+        RETURNING id
+        """
+    )
+    store_fn = await _progress_store_fn()
+
+    with patch("bot_memory_server.tools.cycles.get_pool", return_value=db):
+        result = await store_fn(
+            instance_id="idem-next",
+            progress={"last_step": "fresh-cycle"},
+        )
+
+    rows = await db.fetch("SELECT * FROM cycle_runs WHERE instance_id = $1 ORDER BY id", "idem-next")
+    assert len(rows) == 2
+    assert result["id"] != done_id
+    # The completed row is untouched
+    done = rows[0]
+    assert done["id"] == done_id
+    assert done["transcript"] == b"old-transcript-bytes"
+    assert done["tool_calls"] == 12
+    assert json.loads(done["progress"])["last_step"] == "done"
+    # The new cycle row is fresh
+    fresh = rows[1]
+    assert fresh["id"] == result["id"]
+    assert fresh["transcript"] is None
+    assert json.loads(fresh["progress"])["last_step"] == "fresh-cycle"
+
+
+@pytest.mark.asyncio
+@requires_real_database
+async def test_progress_store_later_checkin_resolves_task_id_through_real_database(db):
+    """A checkin that resolves the task (external_key created mid-cycle)
+    links the existing checkin row; an unresolved call keeps the row's task_id."""
+    await db.execute(SCHEMA_PATH.read_text())
+    store_fn = await _progress_store_fn()
+
+    with patch("bot_memory_server.tools.cycles.get_pool", return_value=db):
+        first = await store_fn(instance_id="idem-task", progress={"last_step": "started"})
+        # The task is created after the cycle began (task_add mid-cycle)
+        task = await db.fetchrow(
+            """
+            INSERT INTO tasks (external_key, source_type, status, repo, branch, metadata)
+            VALUES ('RHCLOUD-IDEM', 'jira', 'in_progress', 'org/repo', 'bot/x', '{}')
+            RETURNING id
+            """
+        )
+        second = await store_fn(
+            instance_id="idem-task",
+            external_key="RHCLOUD-IDEM",
+            progress={"last_step": "later"},
+        )
+        # A final checkin without identity must not unlink the row
+        third = await store_fn(instance_id="idem-task", progress={"last_step": "final"})
+
+    assert second["id"] == first["id"] == third["id"]
+    rows = await db.fetch("SELECT * FROM cycle_runs WHERE instance_id = $1", "idem-task")
+    assert len(rows) == 1
+    assert rows[0]["task_id"] == task["id"]

@@ -76,22 +76,68 @@ def register_cycle_tools(mcp: FastMCP):
         parsed_started = datetime.fromisoformat(started_at) if started_at else None
         parsed_finished = datetime.fromisoformat(finished_at) if finished_at else None
 
-        row = await pool.fetchrow(
-            f"""
-            INSERT INTO cycle_runs (task_id, cycle_type, instance_id, started_at, finished_at,
-                                    tool_calls, tokens_used, progress)
-            VALUES ($1, $2, $3, COALESCE($4, NOW()), $5, $6, $7, $8)
-            RETURNING {_CYCLE_RUN_COLUMNS}
-            """,
-            resolved_task_id,
-            cycle_type,
-            instance_id,
-            parsed_started,
-            parsed_finished,
-            tool_calls,
-            tokens_used,
-            json.dumps(progress or {}),
-        )
+        # Mid-cycle checkins must be idempotent: the bot's presets prescribe a
+        # progress_store call before each work step, and each INSERT used to
+        # orphan a null-progress twin because the completion POST
+        # (api_cycle_runs_add) merges only the most recent transcript-less row.
+        # Update that same row here — the most recent row for this instance
+        # with no transcript, created within the last 2 hours, matching the
+        # completion POST's merge conditions exactly — so repeated checkins
+        # refresh one row instead of stacking orphans. The transcript IS NULL
+        # condition separates cycles: the completion POST attaches the
+        # transcript (or at least merges), closing the row for matching.
+        row = None
+        if instance_id:
+            row = await pool.fetchrow(
+                f"""
+                UPDATE cycle_runs
+                SET task_id = COALESCE($1, task_id),
+                    cycle_type = CASE
+                        WHEN $2::text = 'error' THEN 'error'
+                        ELSE COALESCE(cycle_type, $2)
+                    END,
+                    finished_at = COALESCE($3, finished_at),
+                    tool_calls = COALESCE($4, tool_calls),
+                    tokens_used = COALESCE($5, tokens_used),
+                    progress = COALESCE(progress, '{{}}'::jsonb)
+                               || COALESCE($6::jsonb, '{{}}'::jsonb)
+                WHERE id = (
+                    SELECT id FROM cycle_runs
+                    WHERE instance_id = $7
+                      AND transcript IS NULL
+                      AND created_at > NOW() - INTERVAL '2 hours'
+                    ORDER BY created_at DESC
+                    LIMIT 1
+                )
+                RETURNING {_CYCLE_RUN_COLUMNS}
+                """,
+                resolved_task_id,
+                cycle_type,
+                parsed_finished,
+                tool_calls,
+                tokens_used,
+                json.dumps(progress) if progress is not None else None,
+                instance_id,
+            )
+        if row is None:
+            # First checkin of a cycle (or no instance scoping): create the row
+            # the completion POST will merge into.
+            row = await pool.fetchrow(
+                f"""
+                INSERT INTO cycle_runs (task_id, cycle_type, instance_id, started_at, finished_at,
+                                        tool_calls, tokens_used, progress)
+                VALUES ($1, $2, $3, COALESCE($4, NOW()), $5, $6, $7, $8)
+                RETURNING {_CYCLE_RUN_COLUMNS}
+                """,
+                resolved_task_id,
+                cycle_type,
+                instance_id,
+                parsed_started,
+                parsed_finished,
+                tool_calls,
+                tokens_used,
+                json.dumps(progress or {}),
+            )
         result = _row_to_cycle_run(row)
         await bus.publish(
             Event(
