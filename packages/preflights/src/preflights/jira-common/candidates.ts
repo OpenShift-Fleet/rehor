@@ -1,4 +1,5 @@
 import type { JiraClient, JiraComment, JiraIssue } from "../../shared/jira.js";
+import { findTaskByKey, type MemoryTask } from "../../shared/memory-server.js";
 import { matchRepoLabels } from "../../shared/repos.js";
 import { appendIssueLinks, isRecord, nameOrString, pyTruthy } from "./shapes.js";
 
@@ -38,6 +39,61 @@ export interface JiraCandidate {
   readonly description: string;
   readonly comments: readonly JiraComment[];
   readonly links: readonly unknown[];
+}
+
+/**
+ * The result of splitting a candidate list against this instance's paused
+ * tasks — see {@link splitPausedCandidates}.
+ */
+export interface PausedCandidateSplit {
+  /** Candidates that may be offered as new work. */
+  readonly eligible: readonly JiraCandidate[];
+  /** Keys of candidates withheld because their task is paused. */
+  readonly excludedKeys: readonly string[];
+}
+
+/**
+ * Split candidates into eligible new work and paused-task exclusions
+ * (REHOR-289, maintainer design): paused tasks must not show in new work
+ * at all — a paused task's Jira ticket keeps its not-started status, so
+ * the candidate search would re-offer it every cycle. The shared
+ * `getTasks` listing already excludes paused tasks, so a paused candidate
+ * finds no task there; this split distinguishes "unknown key" from
+ * "paused key" with the all-status `getTaskByKey` lookup, so a paused
+ * task's ticket is neither offered nor registered as a new task. Keys
+ * with a non-paused task in the listing keep their existing handling;
+ * archived and unknown keys stay eligible exactly as before. The lookup
+ * fails closed — an unreachable memory server must never be mistaken for
+ * "no paused task".
+ */
+export async function splitPausedCandidates(
+  candidates: readonly JiraCandidate[],
+  tasks: readonly MemoryTask[],
+  lookupTask: (externalKey: string) => Promise<MemoryTask | undefined>,
+): Promise<PausedCandidateSplit> {
+  const eligible: JiraCandidate[] = [];
+  const excludedKeys: string[] = [];
+  for (const candidate of candidates) {
+    if (findTaskByKey(tasks, candidate.key) === undefined) {
+      const existing = await lookupTask(candidate.key);
+      if (existing?.status === "paused") {
+        excludedKeys.push(candidate.key);
+        continue;
+      }
+    }
+    eligible.push(candidate);
+  }
+  return { eligible, excludedKeys };
+}
+
+/**
+ * The prompt note naming the excluded paused candidates — the only trace
+ * of a paused task in a candidate listing (the tasks themselves are fully
+ * gone from preflight output).
+ */
+export function pausedExclusionNote(excludedKeys: readonly string[]): string | undefined {
+  if (excludedKeys.length === 0) return undefined;
+  return `-> ${excludedKeys.length} paused candidate(s) excluded by design — paused tasks never start from preflight; unpause in the dashboard to revive: ${excludedKeys.join(",")}`;
 }
 
 /**

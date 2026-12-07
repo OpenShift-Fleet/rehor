@@ -13,7 +13,9 @@ import {
   createCandidateAccumulator,
   fmtCandidate,
   formatCandidates,
+  pausedExclusionNote,
   quotedStatusList,
+  splitPausedCandidates,
 } from "../jira-common/candidates.js";
 import { executionErrorResult, JIRA_CLIENT_NOT_WIRED } from "../jira-common/errors.js";
 import {
@@ -33,6 +35,17 @@ import {
  *   - no active tasks + new candidates → start
  *   - no active tasks + no candidates → skip
  *   - active tasks, all Jira-clean, no capacity or no candidates → skip
+ *
+ * Paused tasks never emit a start signal (REHOR-289, maintainer design):
+ * paused state is an absolute veto on start. The shared `getTasks`
+ * listing excludes paused tasks natively, and candidates are checked
+ * against the all-status `getTaskByKey` lookup (`splitPausedCandidates`)
+ * so a paused task's ticket — which keeps its not-started Jira status
+ * and would be re-offered every cycle — is neither offered nor
+ * registered as a new task. There is no fresh-feedback exception and no
+ * fail-open fallback. The only wake path is a human unpause in the
+ * dashboard: once the task is active again, the search offers it like
+ * any other candidate.
  */
 
 /** Statuses that count as not started for candidate search. */
@@ -81,8 +94,14 @@ export async function runJiraSprintPreflight(
 
   const tasks = await ctx.memory.getTasks();
   const capacity = await ctx.memory.getCapacity();
-  const active = tasks.filter((task) => ACTIVE_TASK_STATUSES.includes(task.status ?? ""));
-  const paused = tasks.filter((task) => task.status === "paused");
+  // Decision-level veto, defense-in-depth (REHOR-289): the shared
+  // getTasks listing already excludes paused tasks, and this filter
+  // keeps the active-task triage paused-free even if that ever changes —
+  // no feedback, interrupted, or blocked-retry path can emit a start for
+  // a paused task. The dashboard unpause is the only wake path.
+  const active = tasks.filter(
+    (task) => ACTIVE_TASK_STATUSES.includes(task.status ?? "") && task.status !== "paused",
+  );
   const done = tasks.filter((task) => task.status === "done");
 
   const lines: string[] = [
@@ -145,41 +164,52 @@ export async function runJiraSprintPreflight(
   if (done.length > 0) {
     lines.push(`done pending archival: ${done.map((task) => task.external_key ?? "?").join(",")}`);
   }
-  if (paused.length > 0) {
-    const parts = paused.map(
-      (task) => `${task.external_key ?? "?"}:${String(task.paused_reason ?? "")}`,
-    );
-    lines.push(`paused: ${parts.join(" | ")}`);
-  }
   lines.push("");
 
   const repoLookup = buildRepoLookup(ctx.repos);
 
+  // Paused-task veto over the candidate paths (REHOR-289): the shared
+  // getTasks listing no longer contains paused tasks, so a candidate
+  // matching one finds no task there — splitPausedCandidates checks the
+  // unmatched keys with the all-status getTaskByKey lookup and withholds
+  // the paused ones before any start decision (no paced offer, no
+  // fresh-feedback exception, no fail-open fallback). Remaining eligible
+  // work proceeds normally; the preflight skips when paused tasks are
+  // the only candidates.
+  const lookupTask = (externalKey: string) => ctx.memory.getTaskByKey(externalKey);
+
   if (capacity.active >= capacity.max) {
-    const candidates = await getInvestigationCandidates(jira, params.label, repoLookup);
-    if (candidates.length === 0) {
+    const { eligible, excludedKeys } = await splitPausedCandidates(
+      await getInvestigationCandidates(jira, params.label, repoLookup),
+      tasks,
+      lookupTask,
+    );
+    const note = pausedExclusionNote(excludedKeys);
+    if (eligible.length === 0) {
       lines.push(`At capacity (${capacity.active}/${capacity.max}), no investigation tickets`);
+      if (note !== undefined) lines.push(note);
       ctx.state.set("jira", { feedback: 0, interrupted: 0 });
       return { status: "skip", content: lines.join("\n") };
     }
     lines.push(`### Investigation Candidates (at capacity ${capacity.active}/${capacity.max})`);
     lines.push("");
-    for (const candidate of candidates) {
+    for (const candidate of eligible) {
       lines.push(fmtCandidate(candidate, sprintFormat(params.label)));
       lines.push("");
     }
+    if (note !== undefined) lines.push(note);
     ctx.state.set("jira", { feedback: 0, interrupted: 0 });
     return { status: "start", content: lines.join("\n") };
   }
 
-  const candidates = await getSprintCandidates(
-    jira,
-    params,
-    repoLookup,
-    resolveBotJiraEmail(params.email, ctx),
+  const { eligible, excludedKeys } = await splitPausedCandidates(
+    await getSprintCandidates(jira, params, repoLookup, resolveBotJiraEmail(params.email, ctx)),
+    tasks,
+    lookupTask,
   );
-  const withRepos = candidates.filter((candidate) => candidate.repos.length > 0);
-  const withoutRepos = candidates.filter((candidate) => candidate.repos.length === 0);
+  const pausedNote = pausedExclusionNote(excludedKeys);
+  const withRepos = eligible.filter((candidate) => candidate.repos.length > 0);
+  const withoutRepos = eligible.filter((candidate) => candidate.repos.length === 0);
 
   if (withRepos.length === 0) {
     if (withoutRepos.length > 0) {
@@ -190,6 +220,7 @@ export async function runJiraSprintPreflight(
     } else {
       lines.push("No eligible work candidates in sprint/backlog");
     }
+    if (pausedNote !== undefined) lines.push(pausedNote);
     ctx.state.set("jira", { feedback: 0, interrupted: 0 });
     return { status: "skip", content: lines.join("\n") };
   }
@@ -202,6 +233,7 @@ export async function runJiraSprintPreflight(
   }
   lines.push(`-> ${withRepos.length} with matching repos, ${withoutRepos.length} without`);
   lines.push(`-> Top pick: ${withRepos[0].key} repos=${withRepos[0].repos.join(",")}`);
+  if (pausedNote !== undefined) lines.push(pausedNote);
 
   ctx.state.set("jira", { feedback: 0, interrupted: 0 });
   return { status: "start", content: lines.join("\n") };

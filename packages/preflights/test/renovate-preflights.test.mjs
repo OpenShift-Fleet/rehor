@@ -243,25 +243,33 @@ test("discovery skips drafts, clean PRs, non-Renovate authors, and conflicted PR
   );
 });
 
-test("tracked active and blocked-paused tasks stay out of AUTO-FIX", async () => {
+test("tracked active and paused tasks stay out of AUTO-FIX", async () => {
+  // REHOR-289: paused tasks are gone from the shared getTasks listing,
+  // so discovery distinguishes them with the all-status getTaskByKey
+  // lookup — a paused task's PR stays tracked (never re-offered, never
+  // re-registered) regardless of its paused_reason.
   const result = await runDiscover({
     tasks: [
       task(7, "pr_open"),
       task(8, "paused", { paused_reason: "blocked: peer conflict" }),
-      task(9, "paused", { paused_reason: "Paused via dashboard" }),
+      task(9, "paused", { paused_reason: "transient: npm registry timeout" }),
+      task(10, "paused", { paused_reason: "Paused via dashboard" }),
     ],
-    listings: { "org/demo": [openPr(7), openPr(8), openPr(9)] },
+    listings: {
+      "org/demo": [openPr(7), openPr(8), openPr(9), openPr(10)],
+    },
     details: {
       7: prData({ statusCheckRollup: [check("lint")] }),
       8: prData({ statusCheckRollup: [check("lint")] }),
       9: prData({ statusCheckRollup: [check("lint")] }),
+      10: prData({ statusCheckRollup: [check("lint")] }),
     },
   });
   assert.equal(result.status, "skip");
-  assert.match(result.content, /3 failing PR\(s\) already tracked/);
+  assert.match(result.content, /4 failing PR\(s\) already tracked/);
 });
 
-test("paused transient failures and done tasks re-enter AUTO-FIX with resume status", async () => {
+test("done tasks re-enter AUTO-FIX with resume status; paused tasks do not", async () => {
   const result = await runDiscover({
     tasks: [
       task(7, "paused", { paused_reason: "transient: npm registry timeout" }),
@@ -274,14 +282,16 @@ test("paused transient failures and done tasks re-enter AUTO-FIX with resume sta
     },
   });
   assert.equal(result.status, "start");
-  assert.match(
-    result.content,
-    /PR org\/demo#7 \[ci_fail:lint\] resume:paused \(transient: npm registry timeout\)/,
-  );
+  // The paused transient failure no longer auto-retries (REHOR-289): its
+  // PR is tracked, and only the human dashboard unpause revives it.
+  assert.doesNotMatch(result.content, /resume:paused/);
+  assert.match(result.content, /### AUTO-FIX \(1\)/);
   assert.match(result.content, /PR org\/demo#8 \[ci_fail:lint\] resume:done/);
+  assert.match(result.content, /Already tracked \(see GH PR Status below\) \(1\)/);
+  assert.match(result.content, /PR org\/demo#7/);
 });
 
-test("new work is withheld at capacity but paused retries proceed", async () => {
+test("new work is withheld at capacity and paused tasks no longer bypass it", async () => {
   const full = Array.from({ length: 10 }, (_, i) => task(100 + i, "pr_open"));
   const blocked = await runDiscover({
     tasks: full,
@@ -291,7 +301,9 @@ test("new work is withheld at capacity but paused retries proceed", async () => 
   assert.equal(blocked.status, "skip");
   assert.match(blocked.content, /at capacity \(10\/10\)/);
 
-  const withRetry = await runDiscover({
+  // A paused task's PR is tracked, not a free resume: capacity still
+  // withholds the remaining new work.
+  const withPaused = await runDiscover({
     tasks: [...full, task(8, "paused", { paused_reason: "transient: registry" })],
     listings: { "org/demo": [openPr(7), openPr(8)] },
     details: {
@@ -299,8 +311,9 @@ test("new work is withheld at capacity but paused retries proceed", async () => 
       8: prData({ statusCheckRollup: [check("lint")] }),
     },
   });
-  assert.equal(withRetry.status, "start");
-  assert.match(withRetry.content, /#8 .*resume:paused/);
+  assert.equal(withPaused.status, "skip");
+  assert.match(withPaused.content, /at capacity \(10\/10\)/);
+  assert.doesNotMatch(withPaused.content, /resume:paused/);
 });
 
 test("no repos and no failing PRs skip without a session", async () => {
@@ -454,8 +467,12 @@ test("Renovate MERGED wins for lifecycle even after fix-PR handoff", async () =>
   assert.match(result.content, /state=MERGED/);
 });
 
-test("paused tasks with new feedback are promoted; quiet and terminal pauses are not", async () => {
-  const promoted = await runStatus({
+test("paused tasks are invisible to the status preflight — no BLOCKED FEEDBACK start", async () => {
+  // REHOR-289: the Python wrapper's paused-task promotion (`###
+  // BLOCKED FEEDBACK`) is gone — the shared getTasks listing excludes
+  // paused tasks, so even fresh human feedback on a paused task emits no
+  // start; the only wake path is a human unpause in the dashboard.
+  const result = await runStatus({
     tasks: [
       task(7, "paused", {
         paused_reason: "blocked: human decision",
@@ -465,33 +482,9 @@ test("paused tasks with new feedback are promoted; quiet and terminal pauses are
     details: { 7: prData() },
     comments: { 7: [comment("The blocker is resolved, please retry")] },
   });
-  assert.equal(promoted.status, "start");
-  assert.match(promoted.content, /### BLOCKED FEEDBACK \(1\)/);
-  assert.match(promoted.content, /renovate-fix:demo#7 \[paused\]/);
-
-  const quiet = await runStatus({
-    tasks: [
-      task(8, "paused", {
-        paused_reason: "blocked: waiting",
-        last_addressed: "2026-07-01T10:00:00Z",
-      }),
-    ],
-    details: { 8: prData() },
-    comments: { 8: [comment("old note", "2026-06-01T10:00:00Z")] },
-  });
-  assert.equal(quiet.status, "skip");
-
-  const terminal = await runStatus({
-    tasks: [
-      task(9, "paused", {
-        paused_reason: "blocked: waiting",
-        last_addressed: "2026-07-01T10:00:00Z",
-      }),
-    ],
-    details: { 9: prData({ state: "MERGED" }) },
-    comments: { 9: [comment("new note")] },
-  });
-  assert.equal(terminal.status, "skip");
+  assert.equal(result.status, "skip");
+  assert.doesNotMatch(result.content, /BLOCKED FEEDBACK/);
+  assert.doesNotMatch(result.content, /renovate-fix:demo#7/);
 });
 
 test("a quiet cycle produces no start from either preflight and shares the task fetch", async () => {

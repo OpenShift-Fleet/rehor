@@ -40,8 +40,10 @@ export interface TaskCapacity {
 /**
  * Options for {@link MemoryServerClient.getTaskByKey} — the exact,
  * deterministic key lookup the daily/weekly pacing gates need (unlike
- * {@link MemoryServerClient.getTasks}, which excludes archived tasks and
- * caps at the newest 50).
+ * {@link MemoryServerClient.getTasks}, which excludes archived and paused
+ * tasks and caps at the newest 50). This is also the paused-aware lookup
+ * existence/dedup checks use: a paused task's key must still resolve, so
+ * it is never re-registered as a duplicate.
  */
 export interface TaskKeyLookupOptions {
   /**
@@ -108,6 +110,16 @@ export interface MemoryServerClientConfig {
 }
 
 export interface MemoryServerClient {
+  /**
+   * The agent-facing task listing every preflight shares: the instance's
+   * tasks with archived AND paused excluded (REHOR-289 — paused tasks are
+   * gone from preflight output by design and return only through the
+   * actual unpause action/endpoint, never via preflight re-offering; the
+   * server applies only the first `exclude_status` value, so paused is
+   * filtered client-side after the fetch). Single page, newest 50.
+   * Existence/dedup checks that must still see paused tasks use
+   * {@link getTaskByKey}; terminal records come from {@link getAllTasks}.
+   */
   getTasks(): Promise<readonly MemoryTask[]>;
   /** Fully paginated, instance-scoped task listing, including terminal records. */
   getAllTasks(): Promise<readonly MemoryTask[]>;
@@ -363,7 +375,16 @@ export function createMemoryServerClient(config: MemoryServerClientConfig): Memo
     } catch (error) {
       throw authReject(error);
     }
-    const items = Array.isArray(data?.items) ? [...data.items] : [];
+    // The server applies only the first `exclude_status` value (see
+    // fetchCapacity), so `exclude_status=archived,paused` would not work
+    // server-side — paused tasks are filtered client-side after the
+    // fetch, exactly like the capacity fetch filters active statuses.
+    // Paused tasks are gone from the agent-facing listing by design
+    // (REHOR-289): they leave it only through the actual unpause
+    // action/endpoint, never via preflight re-offering.
+    const items = (Array.isArray(data?.items) ? [...data.items] : []).filter(
+      (task) => task?.status !== "paused",
+    );
     state?.set("tasks", items);
     return items;
   }
