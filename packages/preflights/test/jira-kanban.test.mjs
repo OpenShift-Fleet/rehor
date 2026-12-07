@@ -6,6 +6,7 @@ import {
   candidateIssue,
   cleanIssueEntries,
   createTestContext,
+  pausedTask,
   tenCleanActiveTasks,
 } from "./jira-fixtures.mjs";
 
@@ -458,4 +459,55 @@ test("investigation query filters by label and needs-investigation", async () =>
   assert.match(jqls[0], /labels = hcc-ai-lightspeed-core/);
   assert.match(jqls[0], /labels = needs-investigation/);
   assert.match(jqls[0], /project = LCORE/);
+});
+
+// --- paused tasks never appear as new work (REHOR-289) ---
+
+test("kanban renders no paused: line and a paused task's candidate is excluded", async () => {
+  const ctx = createTestContext({
+    tasks: [pausedTask({ external_key: "LCORE-P", repo: "my-repo", paused_reason: "waiting" })],
+    search: async () => [
+      candidateIssue("LCORE-P", { summary: "Paused task's ticket", labels: ["Security"] }),
+    ],
+  });
+  const result = await runKanban(ctx);
+  assert.equal(result.status, "skip");
+  // No paused: listing — paused tasks are fully gone from preflight
+  // output; only the exclusion note names the withheld key.
+  assert.doesNotMatch(result.content, /paused:/);
+  assert.doesNotMatch(result.content, /Paused task's ticket/);
+  assert.match(result.content, /No eligible work candidates in kanban backlog/);
+  assert.match(result.content, /1 paused candidate\(s\) excluded by design.*LCORE-P/s);
+});
+
+test("only the non-paused kanban candidate is offered and starts", async () => {
+  const ctx = createTestContext({
+    tasks: [pausedTask({ external_key: "LCORE-P", repo: "my-repo" })],
+    search: async () => [
+      candidateIssue("LCORE-P", { summary: "Paused task's ticket", labels: ["Security"] }),
+      candidateIssue("LCORE-U", { summary: "Fresh work", labels: ["Security"] }),
+    ],
+  });
+  const result = await runKanban(ctx);
+  assert.equal(result.status, "start");
+  assert.match(result.content, /### New Work Candidates \(1\)/);
+  assert.match(result.content, /-> Top pick: LCORE-U/);
+  assert.doesNotMatch(result.content, /Paused task's ticket/);
+});
+
+test("at capacity, paused tasks are excluded from kanban investigation candidates", async () => {
+  const ctx = createTestContext({
+    tasks: [...tenCleanActiveTasks(), pausedTask({ external_key: "LCORE-P", repo: "my-repo" })],
+    issues: cleanIssueEntries(),
+    search: async () => [
+      candidateIssue("LCORE-P", {
+        summary: "Paused task's ticket",
+        labels: ["Security", "needs-investigation"],
+      }),
+    ],
+  });
+  const result = await runKanban(ctx);
+  assert.equal(result.status, "skip");
+  assert.match(result.content, /At capacity \(10\/10\), no investigation tickets/);
+  assert.match(result.content, /1 paused candidate\(s\) excluded by design/);
 });

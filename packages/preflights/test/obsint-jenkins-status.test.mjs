@@ -103,7 +103,7 @@ test("partial snapshots analyze observed failures without cleaning up unavailabl
       tasks: [task("job-a"), task("missing-job")],
       memories: [note("job-a", "result:FAILURE"), note("missing-job", "old failure")],
     });
-    memory.getTasks = async () => {
+    memory.getAllTasks = async () => {
       throw new Error("historical tasks unavailable");
     };
     const slack = fakeSlack();
@@ -589,7 +589,7 @@ test("healthy-cycle cleanup warns when archiving fails", async () => {
 });
 
 test("tracking lookup failures surface as errors rather than new failures", async () => {
-  for (const method of ["getTasks", "listMemories"]) {
+  for (const method of ["getAllTasks", "listMemories"]) {
     const memory = trackedFailure();
     memory[method] = async () => {
       throw new Error(`${method} unavailable`);

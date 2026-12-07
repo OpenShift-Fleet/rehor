@@ -15,9 +15,12 @@ import { enrichGh, hasNewFeedback } from "../gh-pr-status/index.js";
  *
  * The workflow tracks each Renovate PR as a task keyed
  * `renovate-fix:<repo-key>#<number>` (the prefix is configurable on both
- * registered preflights). Discovery owns new/paused-retry work; the status
- * preflight owns active work plus paused tasks that received new human
- * feedback. Once a task records `metadata.fix_pr`, CI, conflicts, and
+ * registered preflights). Discovery owns new work; the status preflight
+ * owns active work. Paused tasks are invisible to both (the shared
+ * `getTasks` listing excludes them, REHOR-289): a paused task's PR stays
+ * tracked and is offered to no one until a human unpause revives it, and
+ * discovery's all-status key lookup keeps it from being re-registered as
+ * a duplicate. Once a task records `metadata.fix_pr`, CI, conflicts, and
  * comments move to that fix PR while the Renovate PR remains the
  * MERGED/CLOSED lifecycle signal.
  */
@@ -46,10 +49,8 @@ export interface RenovateDiscoveryEntry {
   readonly issues: readonly string[];
   readonly issue_str: string;
   readonly task_key: string;
-  /** Existing terminal/paused status the agent should resume instead of re-add. */
+  /** Existing terminal status the agent should resume instead of re-add. */
   readonly existing_status?: string;
-  /** The paused reason carried for `resume:paused` entries. */
-  readonly existing_paused_reason?: string;
 }
 
 /** Discovery result plus the per-class fetch bookkeeping. */
@@ -70,6 +71,15 @@ export interface RenovateDiscoveryOptions {
   readonly botLogins: readonly string[];
   /** Restrict the scan to these project-repos keys; unset scans every repo. */
   readonly repoKeys?: readonly string[];
+  /**
+   * All-status exact key lookup (`getTaskByKey`) — the paused-key check
+   * (REHOR-289). The shared `getTasks` listing excludes paused tasks, so
+   * a candidate PR whose task is paused finds no state there; this lookup
+   * distinguishes "unknown key" from "paused key" so a paused task's PR
+   * stays tracked (never re-offered, never re-registered) until a human
+   * unpause revives it.
+   */
+  readonly lookupTask: (externalKey: string) => Promise<MemoryTask | undefined>;
 }
 
 /** The deterministic task key of one Renovate PR. */
@@ -113,13 +123,14 @@ export function isAutoRetryable(task: MemoryTask): boolean {
 
 /**
  * Per-task state of the workflow's own tasks, keyed by external key.
- * `tracked` means the status preflight already covers the task: it is
- * active, or paused waiting for human action. Paused tasks eligible for
- * automatic retry stay untracked, so they re-enter AUTO-FIX.
+ * `tracked` means the status preflight already covers the task (active).
+ * Terminal statuses stay untracked so their PRs re-enter AUTO-FIX with a
+ * resume marker; paused tasks never appear here at all — the shared
+ * getTasks listing excludes them (REHOR-289), and discovery's all-status
+ * key lookup keeps their PRs tracked instead.
  */
 export interface RenovateTaskState {
   readonly status: string;
-  readonly pausedReason: string;
   readonly tracked: boolean;
 }
 
@@ -134,9 +145,8 @@ export function renovateTaskStates(
     if (!key.startsWith(taskKeyPrefix)) continue;
     const status = task.status;
     if (typeof status !== "string" || status === "") continue;
-    const tracked =
-      ACTIVE_TASK_STATUSES.includes(status) || (status === "paused" && !isAutoRetryable(task));
-    states.set(key, { status, pausedReason: task.paused_reason ?? "", tracked });
+    const tracked = ACTIVE_TASK_STATUSES.includes(status);
+    states.set(key, { status, tracked });
   }
   return states;
 }
@@ -144,13 +154,7 @@ export function renovateTaskStates(
 /** Format one AUTO-FIX entry — the Python `format_pr_line` output. */
 export function formatPrLine(entry: RenovateDiscoveryEntry): string {
   const existingStatus = entry.existing_status;
-  let statusNote = " new";
-  if (existingStatus !== undefined) {
-    statusNote = ` resume:${existingStatus}`;
-    if (entry.existing_paused_reason) {
-      statusNote += ` (${entry.existing_paused_reason})`;
-    }
-  }
+  const statusNote = existingStatus === undefined ? " new" : ` resume:${existingStatus}`;
   return [
     `  PR ${entry.upstream}#${entry.number} [${entry.issue_str}]${statusNote}`,
     `  title: ${entry.title}`,
@@ -240,11 +244,21 @@ export async function discoverFailingRenovatePrs(
         alreadyTracked.push(entry);
         continue;
       }
+      if (state === undefined) {
+        // REHOR-289 paused-key check: the shared getTasks listing no
+        // longer contains paused tasks. A paused task's PR stays tracked
+        // — offered to no one, re-registered by no one — until a human
+        // unpause revives it.
+        const existing = await options.lookupTask(taskKey);
+        if (existing?.status === "paused") {
+          alreadyTracked.push(entry);
+          continue;
+        }
+      }
       if (state !== undefined) {
         const resumed: RenovateDiscoveryEntry = {
           ...entry,
           existing_status: state.status,
-          ...(state.pausedReason !== "" ? { existing_paused_reason: state.pausedReason } : {}),
         };
         autoFix.push(resumed);
       } else {
@@ -475,36 +489,4 @@ export function metadataRecord(task: MemoryTask): Record<string, unknown> {
   return typeof metadata === "object" && metadata !== null && !Array.isArray(metadata)
     ? (metadata as Record<string, unknown>)
     : {};
-}
-
-/**
- * Paused Renovate tasks with human feedback newer than `last_addressed` —
- * the Python wrapper's `### BLOCKED FEEDBACK` selection. Terminal Renovate
- * PRs are excluded (the close/archive priority owns them). Fix-PR handoff is
- * applied so the feedback surfaced is the one the agent can act on.
- */
-export async function collectPausedRenovateFeedback(
-  tasks: readonly MemoryTask[],
-  github: GitHubClient,
-  repos: ProjectReposMap,
-  taskKeyPrefix: string,
-): Promise<EnrichedGhTask[]> {
-  const selected: EnrichedGhTask[] = [];
-  for (const task of tasks) {
-    if (task.status !== "paused") continue;
-    const key = task.external_key ?? "";
-    if (!key.startsWith(taskKeyPrefix)) continue;
-    const trackers: GhFetchTrackers = {
-      items: new FetchTracker(),
-      comments: new FetchTracker(),
-    };
-    const enriched = await enrichGh(task, github, repos, trackers);
-    const handedOff = await applyFixPrHandoff(enriched, github, repos);
-    if (handedOff === null || !hasNewFeedback(handedOff)) continue;
-    if (handedOff.issues.includes("merged") || handedOff.issues.includes("closed")) {
-      continue;
-    }
-    selected.push(handedOff);
-  }
-  return selected;
 }
