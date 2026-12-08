@@ -256,8 +256,8 @@ export function publicLedger(ledger: unknown, label = "Ledger"): unknown[] {
     }
     const decision = humanDecision(record.human_decision, `${field}.human_decision`);
     if (decision !== null) publicEntry.human_decision = decision;
-    const evidence = statusEvidence(record.status_evidence, `${field}.status_evidence`);
-    if (evidence !== null) publicEntry.status_evidence = evidence;
+    const statusEvidenceEntry = statusEvidence(record.status_evidence, `${field}.status_evidence`);
+    if (statusEvidenceEntry !== null) publicEntry.status_evidence = statusEvidenceEntry;
     for (const key of ["first_flagged_sha", "last_checked_sha"] as const) {
       if (key in record) publicEntry[key] = shaValue(record[key], `${field}.${key}`);
     }

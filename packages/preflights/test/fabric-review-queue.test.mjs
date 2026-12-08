@@ -277,6 +277,60 @@ test("comment ledger IDs are accepted and ID errors are distinct and task-scoped
   });
 });
 
+test("informational participant-feedback ledger records restore independently of findings", async () => {
+  const addressed = (id) => ({
+    id,
+    status: "addressed",
+    severity: "not recorded",
+    source_dimensions: [],
+  });
+  const feedback = (id, status, commentId, disposition) => ({
+    id,
+    status,
+    severity: "suggestion",
+    source_dimensions: ["participant-feedback"],
+    category: "participant_feedback",
+    source: "issue",
+    source_author: "review-bot",
+    source_comment_key: `issue:${commentId}`,
+    source_comment_url: `https://github.com/${repo}/pull/1#issuecomment-${commentId}`,
+    source_comment_updated_at: time,
+    claim: "Request to run a separate reviewer.",
+    disposition,
+  });
+  const result = await run({
+    task: tracked,
+    reviewBody: ledgerBody({
+      findings: [
+        addressed("F1"),
+        addressed("F2"),
+        feedback("C1", "informational", 123, "informational"),
+        feedback("C2", "superseded", 124, "follow-up"),
+      ],
+    }),
+  });
+
+  assert.equal(result.status, "start");
+  assertRestoreReference(JSON.parse(result.content).work, { reviewId: 42 });
+
+  const invalidFinding = await run({
+    task: tracked,
+    reviewBody: ledgerBody({
+      findings: [addressed("F1"), addressed("F2"), {
+        id: "F3",
+        status: "informational",
+        severity: "suggestion",
+        source_dimensions: [],
+      }],
+    }),
+  });
+  assert.equal(invalidFinding.status, "error");
+  assert.equal(
+    invalidFinding.content,
+    taskErrorContent("ledger[2].status is invalid for a code finding"),
+  );
+});
+
 test("partial PR HTTP failure is retained when another candidate starts", async () => {
   const second = { ...tracked, external_key: `review-only:github:${repo}#2` };
   const result = await run({ tasks: [second], numbers: [1, 2], failPullNumbers: [1] });
