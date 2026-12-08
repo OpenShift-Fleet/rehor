@@ -1,6 +1,10 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { PreflightExecutionError, renderExecutionDiagnostic, type PreflightExecutionDiagnostic } from "../../core/execution-diagnostic.js";
+import {
+  type PreflightExecutionDiagnostic,
+  PreflightExecutionError,
+  renderExecutionDiagnostic,
+} from "../../core/execution-diagnostic.js";
 import { definePreflight } from "../../core/registry.js";
 import type { PreflightExecutionResult } from "../../core/results.js";
 import { PreflightHttpError } from "../../shared/http.js";
@@ -180,14 +184,26 @@ function executionDiagnostic(
   pullRequest?: { repository: string; number: number },
 ): PreflightExecutionDiagnostic {
   let detail: PreflightExecutionDiagnostic;
-  if (error instanceof LedgerFindingIdError) detail = { code: "ledger-finding-id", index: error.index };
+  if (error instanceof LedgerFindingIdError)
+    detail = { code: "ledger-finding-id", index: error.index };
   else if (error instanceof LedgerError) detail = { code: "ledger-invalid" };
-  else if (error instanceof PreflightExecutionError && renderExecutionDiagnostic(error.diagnostic)) detail = error.diagnostic;
-  else if (error instanceof QueueHttpError && Number.isInteger(error.status) && error.status >= 100 && error.status <= 599)
+  else if (error instanceof PreflightExecutionError && renderExecutionDiagnostic(error.diagnostic))
+    detail = error.diagnostic;
+  else if (
+    error instanceof QueueHttpError &&
+    Number.isInteger(error.status) &&
+    error.status >= 100 &&
+    error.status <= 599
+  )
     detail = { code: "github-http", status: error.status };
   else if (error instanceof PreflightHttpError)
-    detail = error.status !== null && Number.isInteger(error.status) && error.status >= 100 && error.status <= 599
-      ? { code: "memory-http", status: error.status } : { code: "memory-network" };
+    detail =
+      error.status !== null &&
+      Number.isInteger(error.status) &&
+      error.status >= 100 &&
+      error.status <= 599
+        ? { code: "memory-http", status: error.status }
+        : { code: "memory-network" };
   else detail = { code: fallback };
   const contextual = pullRequest ? { ...detail, pullRequest } : detail;
   return renderExecutionDiagnostic(contextual) ? contextual : detail;
@@ -644,7 +660,11 @@ async function decision(
   return "approved";
 }
 
-type RestoreResult = "ready" | "missing" | "older-draft" | { pendingBlocker: string; diagnostic?: PreflightExecutionDiagnostic };
+type RestoreResult =
+  | "ready"
+  | "missing"
+  | "older-draft"
+  | { pendingBlocker: string; diagnostic?: PreflightExecutionDiagnostic };
 
 /**
  * Restore the prior review state for a start, Python `restore_prior_ledger`.
@@ -675,7 +695,13 @@ async function restoration(
       prepared = pendingLedger(pending, work);
     } catch (error) {
       if (!(error instanceof LedgerError)) throw error;
-      return { pendingBlocker: error.message, diagnostic: executionDiagnostic(error, "queue-restore", { repository: work.repo, number: work.number }) };
+      return {
+        pendingBlocker: error.message,
+        diagnostic: executionDiagnostic(error, "queue-restore", {
+          repository: work.repo,
+          number: work.number,
+        }),
+      };
     }
     if (meta.review_id === undefined || meta.review_id === null) {
       return { pendingBlocker: "Pending publication has no tracked review ID" };
@@ -911,7 +937,11 @@ export const fabricReviewQueue = definePreflight({
       }
       return await select(ctx, params, github, repos);
     } catch (error) {
-      return { status: "error", content: errorMessage(error), logDiagnostic: executionDiagnostic(error, "queue-failed") };
+      return {
+        status: "error",
+        content: errorMessage(error),
+        logDiagnostic: executionDiagnostic(error, "queue-failed"),
+      };
     }
   },
 });
@@ -941,9 +971,17 @@ async function select(
   let activeCount = [...owned.values()].filter((task) => ACTIVE.has(task.status ?? "")).length;
   const errors: string[] = [];
   let logDiagnostic: PreflightExecutionDiagnostic | undefined;
-  const recordDiagnostic = (error: unknown, fallback: PreflightExecutionDiagnostic["code"], repo?: string, number?: number) => {
-    logDiagnostic ??= executionDiagnostic(error, fallback,
-      repo !== undefined && number !== undefined ? { repository: repo, number } : undefined);
+  const recordDiagnostic = (
+    error: unknown,
+    fallback: PreflightExecutionDiagnostic["code"],
+    repo?: string,
+    number?: number,
+  ) => {
+    logDiagnostic ??= executionDiagnostic(
+      error,
+      fallback,
+      repo !== undefined && number !== undefined ? { repository: repo, number } : undefined,
+    );
   };
   const attachDiagnostics = (result: PreflightExecutionResult): PreflightExecutionResult =>
     logDiagnostic ? { ...result, logDiagnostic } : result;
@@ -1170,7 +1208,10 @@ async function select(
         return { status: "start", content: JSON.stringify({ work, discovery_errors: errors }) };
       } catch (error) {
         // The hard failure determines this result and outranks earlier partial errors.
-        logDiagnostic = executionDiagnostic(error, "queue-restore", { repository: work.repo, number: work.number });
+        logDiagnostic = executionDiagnostic(error, "queue-restore", {
+          repository: work.repo,
+          number: work.number,
+        });
         return { status: "error", content: `${work.repo}#${work.number}: ${errorMessage(error)}` };
       }
     }

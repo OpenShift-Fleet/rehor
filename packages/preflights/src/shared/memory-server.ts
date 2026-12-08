@@ -609,7 +609,8 @@ export function createMemoryServerClient(config: MemoryServerClientConfig): Memo
 
   return {
     async getAllTasks() {
-      if (!config.instanceId) throw new PreflightExecutionError({ code: "memory-instance-missing" });
+      if (!config.instanceId)
+        throw new PreflightExecutionError({ code: "memory-instance-missing" });
       const tasks: MemoryTask[] = [];
       for (let page = 0; page < TASK_LOOKUP_MAX_PAGES; page += 1) {
         let data: TasksResponse;

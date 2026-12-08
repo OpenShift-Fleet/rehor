@@ -13,9 +13,6 @@
 
 // --- core contract ---
 
-export { knownExecutionDiagnostic, normalizeExecutionDiagnostic, PreflightExecutionError, renderExecutionDiagnostic } from "./core/execution-diagnostic.js";
-export type { PreflightExecutionDiagnostic, RenderedExecutionDiagnostic } from "./core/execution-diagnostic.js";
-export { httpExecutionDiagnostic } from "./shared/http.js";
 export type { WorkflowDefaultsValidationResult } from "./core/defaults.js";
 export { requiredInputNames, validateWorkflowDefaults, workflowDefaults } from "./core/defaults.js";
 export type { LiteralValue, PreflightEntry } from "./core/entry.js";
@@ -25,12 +22,19 @@ export {
   preflightEntrySchema,
   shorthandEntrySchema,
 } from "./core/entry.js";
-
+export type {
+  PreflightExecutionDiagnostic,
+  RenderedExecutionDiagnostic,
+} from "./core/execution-diagnostic.js";
+export {
+  knownExecutionDiagnostic,
+  normalizeExecutionDiagnostic,
+  PreflightExecutionError,
+  renderExecutionDiagnostic,
+} from "./core/execution-diagnostic.js";
 export type { PreflightDefinition } from "./core/preflight.js";
-
 export type { Preflight, PreflightRegistry } from "./core/registry.js";
 export { createPreflightRegistry, definePreflight } from "./core/registry.js";
-
 export type {
   CoordinatorRunnerContext,
   InvalidPreflightEntry,
@@ -41,7 +45,6 @@ export type {
   PreflightStartResult,
 } from "./core/results.js";
 export { isPreflightLogDiagnostic } from "./core/results.js";
-
 export type {
   ConfigValidationResult,
   DeferredParameterIssue,
@@ -54,6 +57,7 @@ export {
   validateConfig,
   validateResolvedParams,
 } from "./core/validate.js";
+export { httpExecutionDiagnostic } from "./shared/http.js";
 
 // --- run context (the one shared type re-exported; dispatcher-facing) ---
 

@@ -430,7 +430,11 @@ export const glMrStatus: Preflight = definePreflight({
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const diagnostic = httpExecutionDiagnostic(error);
-      return { status: "error", content: `gl-mr-status: ${message}`, ...(diagnostic ? { logDiagnostic: diagnostic } : {}) };
+      return {
+        status: "error",
+        content: `gl-mr-status: ${message}`,
+        ...(diagnostic ? { logDiagnostic: diagnostic } : {}),
+      };
     }
   },
 });

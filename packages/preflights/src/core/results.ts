@@ -1,4 +1,7 @@
-import { renderExecutionDiagnostic, type PreflightExecutionDiagnostic } from "./execution-diagnostic.js";
+import {
+  type PreflightExecutionDiagnostic,
+  renderExecutionDiagnostic,
+} from "./execution-diagnostic.js";
 
 /**
  * Execution results — the outcome of running a preflight after configuration
@@ -17,7 +20,9 @@ const PREFLIGHT_LOG_DIAGNOSTICS = [
   "jenkins_snapshot_ambiguous",
 ] as const;
 
-export type PreflightLogDiagnostic = (typeof PREFLIGHT_LOG_DIAGNOSTICS)[number] | PreflightExecutionDiagnostic;
+export type PreflightLogDiagnostic =
+  | (typeof PREFLIGHT_LOG_DIAGNOSTICS)[number]
+  | PreflightExecutionDiagnostic;
 
 /** Runtime guard for untrusted results; structured values contain only fixed codes and bounded context. */
 export function isPreflightLogDiagnostic(value: unknown): value is PreflightLogDiagnostic {

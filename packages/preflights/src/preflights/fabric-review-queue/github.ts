@@ -43,10 +43,15 @@ const WAITING_LABEL = "dev-bot-review-waiting-for-approval";
 
 /** The message stays compatible with the queue's existing result content. */
 export class QueueHttpError extends Error {
-  constructor(readonly status: number, membership = false) {
-    super(membership
-      ? `GitHub could not verify organization membership (HTTP ${status})`
-      : `GitHub queue request failed (HTTP ${status})`);
+  constructor(
+    readonly status: number,
+    membership = false,
+  ) {
+    super(
+      membership
+        ? `GitHub could not verify organization membership (HTTP ${status})`
+        : `GitHub queue request failed (HTTP ${status})`,
+    );
   }
 }
 

@@ -114,7 +114,8 @@ function run({
         const pullMatch = new RegExp(`^/repos/${repo}/pulls/(\\d+)$`).exec(path);
         if (pullMatch) {
           const number = Number(pullMatch[1]);
-          if (failPullNumbers.includes(number)) return new Response("secret upstream body", { status: 403 });
+          if (failPullNumbers.includes(number))
+            return new Response("secret upstream body", { status: 403 });
           return Response.json({
             number,
             state: "open",
@@ -231,9 +232,14 @@ test("informational ledger IDs retain the original failure and produce safe PR d
   ];
   const result = await run({ task: tracked, reviewBody: ledgerBody({ findings }) });
   assert.equal(result.status, "error");
-  assert.equal(result.content, "org/repo#1: ledger[2].id must be unique and use F1, F2, ... format");
+  assert.equal(
+    result.content,
+    "org/repo#1: ledger[2].id must be unique and use F1, F2, ... format",
+  );
   assert.deepEqual(result.logDiagnostic, {
-    code: "ledger-finding-id", index: 2, pullRequest: { repository: "org/repo", number: 1 },
+    code: "ledger-finding-id",
+    index: 2,
+    pullRequest: { repository: "org/repo", number: 1 },
   });
   assert.doesNotMatch(JSON.stringify(result.logDiagnostic), /secret|C1/);
 });
@@ -243,7 +249,9 @@ test("partial PR HTTP failure is retained when another candidate starts", async 
   const result = await run({ tasks: [second], numbers: [1, 2], failPullNumbers: [1] });
   assert.equal(result.status, "start");
   assert.deepEqual(result.logDiagnostic, {
-    code: "github-http", status: 403, pullRequest: { repository: repo, number: 1 },
+    code: "github-http",
+    status: 403,
+    pullRequest: { repository: repo, number: 1 },
   });
   assert.doesNotMatch(JSON.stringify(result.logDiagnostic), /secret/);
 });
@@ -702,14 +710,16 @@ test("a corrupt same-revision pending publication stays parked across queue scan
     assert.equal(result.status, "skip");
     assert.match(result.content, /org\/repo#1.*Pending prepared publication digest does not match/);
     assert.deepEqual(result.logDiagnostic, {
-      code: "ledger-invalid", pullRequest: { repository: repo, number: 1 },
+      code: "ledger-invalid",
+      pullRequest: { repository: repo, number: 1 },
     });
     assert.deepEqual(result.writes, []);
   }
   const unrelated = await run({ tasks: [task], numbers: [1, 2] });
   assert.equal(unrelated.status, "start");
   assert.deepEqual(unrelated.logDiagnostic, {
-    code: "ledger-invalid", pullRequest: { repository: repo, number: 1 },
+    code: "ledger-invalid",
+    pullRequest: { repository: repo, number: 1 },
   });
   assert.equal(JSON.parse(unrelated.content).work.number, 2);
 

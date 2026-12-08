@@ -1,5 +1,8 @@
+import {
+  normalizeExecutionDiagnostic,
+  PreflightExecutionError,
+} from "../../core/execution-diagnostic.js";
 import type { PreflightErrorResult } from "../../core/results.js";
-import { normalizeExecutionDiagnostic, PreflightExecutionError } from "../../core/execution-diagnostic.js";
 import { httpExecutionDiagnostic } from "../../shared/http.js";
 
 /** Stable message when a jira preflight runs without a wired jira client. */
@@ -13,7 +16,13 @@ export const JIRA_CLIENT_NOT_WIRED = "jira client not wired in the run context";
  */
 export function executionErrorResult(error: unknown): PreflightErrorResult {
   const message = error instanceof Error ? error.message : String(error);
-  const diagnostic = error instanceof PreflightExecutionError
-    ? normalizeExecutionDiagnostic(error.diagnostic) : httpExecutionDiagnostic(error);
-  return { status: "error", content: message, ...(diagnostic ? { logDiagnostic: diagnostic } : {}) };
+  const diagnostic =
+    error instanceof PreflightExecutionError
+      ? normalizeExecutionDiagnostic(error.diagnostic)
+      : httpExecutionDiagnostic(error);
+  return {
+    status: "error",
+    content: message,
+    ...(diagnostic ? { logDiagnostic: diagnostic } : {}),
+  };
 }
