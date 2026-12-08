@@ -1,28 +1,41 @@
 import { Code, ConnectError } from "@connectrpc/connect";
 import type { SandboxSpec } from "@nvidia/openshell-sdk";
-import { pathsOverlap } from "./runtime-layout.js";
+import { isNormalizedAbsolutePath, pathsOverlap } from "./runtime-layout.js";
 
-export type PosixSemaphoresContext = Readonly<{ repository: string; profile: string }>;
+// Known gateway baseline; effective read-only paths are checked again at readiness.
+const gatewayReadOnlyBaseline = ["/usr", "/lib", "/etc", "/var/log", "/proc", "/dev/urandom"];
 
-/** Reviewed exception for this exact configured repository and profile only. */
-export const POSIX_SEMAPHORE_APPROVALS: readonly PosixSemaphoresContext[] = [
-  { repository: "https://github.com/RedHatInsights/fabric-access-ai-dev.git", profile: "rbac-config-pr-label" },
-];
+/** Lexical validation only; paths are resolved later inside the sandbox. */
+export function parseSandboxReadWrite(value: unknown): string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > 32) throw new Error("sandbox.filesystem.read_write must be a list of at most 32 paths");
+  const seen = new Set<string>();
+  return Array.from(value, (path) => {
+    if (typeof path !== "string" || path.length > 4096 || path === "/" || !isNormalizedAbsolutePath(path)) {
+      throw new Error("sandbox.filesystem.read_write must contain canonical absolute literal non-root paths");
+    }
+    if (seen.has(path)) throw new Error("sandbox.filesystem.read_write must not contain duplicate paths");
+    seen.add(path);
+    return path;
+  });
+}
 
-/** Profile input selects a fixed capability, never a filesystem path. */
-export function withPosixSemaphores(
+export function withProfileFilesystem(
   policy: NonNullable<SandboxSpec["policy"]>,
-  context: PosixSemaphoresContext | undefined,
-): NonNullable<SandboxSpec["policy"]> {
-  if (context === undefined) return policy;
-  if (!POSIX_SEMAPHORE_APPROVALS.some((approval) => approval.repository === context.repository && approval.profile === context.profile)) {
-    throw new ConnectError("POSIX semaphore capability is not permitted", Code.PermissionDenied);
+  request: unknown,
+): { policy: NonNullable<SandboxSpec["policy"]>; readWrite: string[] } {
+  let paths: string[];
+  try {
+    paths = parseSandboxReadWrite(request);
+  } catch {
+    throw new ConnectError("Invalid sandbox filesystem request", Code.InvalidArgument);
   }
+  if (paths.length === 0) return { policy, readWrite: paths };
   const filesystem = policy.filesystem;
-  if (!filesystem || filesystem.readOnly?.some((path) => pathsOverlap(path, "/dev/shm"))) {
-    throw new ConnectError("POSIX semaphore capability conflicts with filesystem policy", Code.PermissionDenied);
+  if (!filesystem || paths.some((path) =>
+    [...(filesystem.readOnly ?? []), ...gatewayReadOnlyBaseline].some((readOnly) => pathsOverlap(path, readOnly)))) {
+    throw new ConnectError("Sandbox filesystem request conflicts with filesystem policy", Code.PermissionDenied);
   }
-  // The SDK accepts either protobuf messages or their init objects; spreading
-  // preserves whichever representation the caller supplied.
-  return { ...policy, filesystem: { ...filesystem, readWrite: [...new Set([...(filesystem.readWrite ?? []), "/dev/shm"])] } } as NonNullable<SandboxSpec["policy"]>;
+  const updated = { ...policy, filesystem: { ...filesystem, readWrite: [...new Set([...(filesystem.readWrite ?? []), ...paths])] } } as NonNullable<SandboxSpec["policy"]>;
+  return { policy: updated, readWrite: paths };
 }

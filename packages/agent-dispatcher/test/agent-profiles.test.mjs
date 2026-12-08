@@ -231,21 +231,39 @@ sandbox:
   assert.deepEqual(profile.sandboxEgress, [{ host: "downloads.example.com", port: 443 }]);
 });
 
-test("POSIX semaphore request accepts only booleans and defaults to no request", async (t) => {
+test("filesystem write paths are per-profile and omitted when absent or empty", async (t) => {
   const { root, config } = await fixture(t);
   const base = "workflow: onboarding\nimage: {repository: registry.example/team/name}\n";
   for (const [declaration, expected] of [
-    ["", undefined], ["sandbox: {posix_semaphores: false}\n", undefined],
-    ["sandbox: {posix_semaphores: true}\n", true],
-    ["sandbox: {env: {SOME_STATIC_FLAG: value}, egress: [], posix_semaphores: true}\n", true],
+    ["", undefined], ["sandbox: {filesystem: {}}\n", undefined],
+    ["sandbox: {filesystem: {read_write: []}}\n", undefined],
+    ["sandbox: {filesystem: {read_write: [/dev/shm, /var/cache/tool]}}\n", ["/dev/shm", "/var/cache/tool"]],
+    ["sandbox: {env: {SOME_STATIC_FLAG: value}, egress: [], filesystem: {read_write: [/dev/shm]}}\n", ["/dev/shm"]],
   ]) {
     await writeFile(config, base + declaration);
-    assert.equal((await discoverAgentProfiles(root))[0].sandboxPosixSemaphores, expected);
+    assert.deepEqual((await discoverAgentProfiles(root))[0].sandboxReadWrite, expected);
   }
-  for (const value of ["null", "'true'", "1", "[]", "{}", ""]) {
-    await writeFile(config, `${base}sandbox:\n  posix_semaphores: ${value}\n`);
-    await assert.rejects(discoverAgentProfiles(root), /Invalid sandbox\.posix_semaphores/, value);
+  for (const declaration of [
+    "filesystem: null", "filesystem: []", "filesystem: {read_only: [/tmp]}", "posix_semaphores: true",
+    "filesystem: {read_write: null}", "filesystem: {read_write: /tmp}",
+    "filesystem: {read_write: [/, /tmp]}", "filesystem: {read_write: [/dev/shm, /dev/shm]}",
+    "filesystem: {read_write: [relative]}", "filesystem: {read_write: [/tmp/../etc]}",
+    "filesystem: {read_write: ['/tmp/*']}", "filesystem: {read_write: [123]}",
+  ]) {
+    await writeFile(config, `${base}sandbox:\n  ${declaration}\n`);
+    await assert.rejects(discoverAgentProfiles(root), /sandbox/, declaration);
   }
+});
+
+test("filesystem requests do not leak between discovered profiles", async (t) => {
+  const { root, config } = await fixture(t);
+  const second = join(root, "instance", "second", "agent");
+  await mkdir(second, { recursive: true });
+  await writeFile(config, onboarding + "sandbox: {filesystem: {read_write: [/dev/shm]}}\n");
+  await writeFile(join(second, "instance.yaml"), onboarding);
+  const profiles = await discoverAgentProfiles(root);
+  assert.deepEqual(profiles[0].sandboxReadWrite, ["/dev/shm"]);
+  assert.equal("sandboxReadWrite" in profiles[1], false);
 });
 
 test("sandbox egress rejects malformed destinations and raw policy fields", async (t) => {
