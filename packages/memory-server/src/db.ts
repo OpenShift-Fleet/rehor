@@ -38,6 +38,23 @@ export const databaseTypes: pg.CustomTypesConfig = {
   },
 };
 
+export function constraintError(
+  error: unknown,
+  code: string,
+  constraint: string,
+): Error | undefined {
+  if (
+    error instanceof Error &&
+    "code" in error &&
+    error.code === code &&
+    "constraint" in error &&
+    error.constraint === constraint &&
+    "detail" in error
+  ) {
+    return new Error(`${error.message}\nDETAIL:  ${error.detail}`);
+  }
+}
+
 export async function inTransaction<T>(
   pool: pg.Pool,
   work: (client: pg.PoolClient) => Promise<T>,

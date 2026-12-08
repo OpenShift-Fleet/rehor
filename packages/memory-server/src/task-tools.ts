@@ -1,32 +1,19 @@
 import { isDeepStrictEqual } from "node:util";
-import type { CallToolResult } from "@modelcontextprotocol/server";
 import type { Pool } from "pg";
 import { z } from "zod";
 import { buildArtifacts } from "./artifacts.js";
-import { inTransaction } from "./db.js";
+import { constraintError, inTransaction } from "./db.js";
 import type { createEventBus } from "./events.js";
 import { archiveEvidence, archiveRecovery, archiveTask } from "./task-archive.js";
 import { activeStatuses, mcpTask, type TaskRow, taskCategory, taskMetadata } from "./task-rows.js";
 import { parseTaskTimestamp } from "./time.js";
-import type { createToolRegistry } from "./tools.js";
+import { type createToolRegistry, toolResult as result } from "./tools.js";
 
 const maxActive = 10;
 const nullableString = z.string().nullable().default(null);
 const metadataInput = z.record(z.string(), z.unknown()).nullable().default(null);
 const identity = { external_key: z.string(), source_type: z.string().default("jira") };
 const bookkeeping = new Set(["last_step", "next_step", "status_before_pause"]);
-
-function result(value: object | null, wrap = false): CallToolResult {
-  return {
-    isError: false,
-    content:
-      value === null || (Array.isArray(value) && value.length === 0)
-        ? []
-        : [{ type: "text", text: JSON.stringify(value) }],
-    structuredContent: wrap ? { result: value } : value,
-    ...(wrap && { _meta: { fastmcp: { wrap_result: true } } }),
-  };
-}
 
 async function activeCount(pool: Pool, instanceId: string | null): Promise<number> {
   const {
@@ -46,16 +33,11 @@ async function taskCall<T>(work: () => Promise<T>): Promise<T> {
   } catch (error) {
     if (!(error instanceof Error) || !("code" in error)) throw error;
     if (error.code === "22P02") throw new Error(error.message);
-    if (
-      error.code === "23505" &&
-      "constraint" in error &&
-      error.constraint === "tasks_external_key_source_type_key" &&
-      "detail" in error
-    ) {
-      throw new Error(`${error.message}\nDETAIL:  ${error.detail}`);
-    }
     // Keep the original stack for the registry to log without exposing it to the caller.
-    throw new Error("Internal Server Error", { cause: error });
+    throw (
+      constraintError(error, "23505", "tasks_external_key_source_type_key") ??
+      new Error("Internal Server Error", { cause: error })
+    );
   }
 }
 

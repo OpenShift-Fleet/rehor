@@ -1,17 +1,29 @@
 import type { z } from "zod";
 
-// Agents send these spellings for boolean arguments, and the Python server accepted them.
-export function coerceBooleanArgs(input: unknown, schema: z.core.JSONSchema.BaseSchema): unknown {
+// Keep the scalar spellings agents use with the Python server.
+export function coerceArgs(input: unknown, schema: z.core.JSONSchema.BaseSchema): unknown {
   if (!input || typeof input !== "object" || Array.isArray(input)) return input;
   const args = { ...input } as Record<string, unknown>;
   for (const [key, property] of Object.entries(schema.properties ?? {})) {
-    if (typeof property !== "object" || property.type !== "boolean") continue;
+    if (typeof property !== "object") continue;
     const value = args[key];
-    const token = typeof value === "string" ? value.toLowerCase() : value;
-    if ([1, "1", "t", "true", "on", "y", "yes"].includes(token as string | number))
-      args[key] = true;
-    if ([0, "0", "f", "false", "off", "n", "no"].includes(token as string | number))
-      args[key] = false;
+    if (property.type === "boolean") {
+      const token = typeof value === "string" ? value.toLowerCase() : value;
+      if ([1, "1", "t", "true", "on", "y", "yes"].includes(token as string | number))
+        args[key] = true;
+      if ([0, "0", "f", "false", "off", "n", "no"].includes(token as string | number))
+        args[key] = false;
+    }
+    // Zod emits nullable integers as an integer/null anyOf.
+    if (typeof value === "string" && /^[+-]?\d+$/.test(value)) {
+      const types = property.anyOf?.map((branch) => typeof branch === "object" && branch.type);
+      if (
+        property.type === "integer" ||
+        (types?.length === 2 && types.includes("integer") && types.includes("null"))
+      ) {
+        args[key] = Number(value);
+      }
+    }
   }
   return args;
 }
