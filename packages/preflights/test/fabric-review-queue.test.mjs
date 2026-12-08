@@ -12,6 +12,7 @@ const head = "a".repeat(40);
 const base = "b".repeat(40);
 const repo = "org/repo";
 const taskKey = `review-only:github:${repo}#1`;
+const taskErrorContent = (message) => `${taskKey} (${repo}#1): ${message}`;
 const instanceId = "reviewer";
 const label = "dev-bot-review";
 const bot = "review-bot";
@@ -72,6 +73,9 @@ function run({
   labelEvents = {},
   commentsByNumber = {},
   pull = {},
+  failPullNumbers = [],
+  failMemory = false,
+  invalidMemoryJson = false,
 } = {}) {
   const writes = [];
   const paths = [];
@@ -84,6 +88,8 @@ function run({
     memory: {
       baseUrl: "https://memory.invalid",
       fetch: async (url) => {
+        if (failMemory) return new Response("secret upstream body", { status: 503 });
+        if (invalidMemoryJson) return new Response("secret invalid JSON", { status: 200 });
         const offset = Number(new URL(url).searchParams.get("offset"));
         return Response.json({
           items: allTasks.slice(offset, offset + 50),
@@ -109,6 +115,8 @@ function run({
         const pullMatch = new RegExp(`^/repos/${repo}/pulls/(\\d+)$`).exec(path);
         if (pullMatch) {
           const number = Number(pullMatch[1]);
+          if (failPullNumbers.includes(number))
+            return new Response("secret upstream body", { status: 403 });
           return Response.json({
             number,
             state: "open",
@@ -216,6 +224,71 @@ const labelTracked = {
     review_label_event_id: 1,
   },
 };
+
+test("comment ledger IDs are accepted and ID errors are distinct and task-scoped", async () => {
+  const addressed = (id) => ({
+    id,
+    status: "addressed",
+    severity: "not recorded",
+    source_dimensions: [],
+  });
+  const accepted = await run({
+    task: tracked,
+    reviewBody: ledgerBody({ findings: [addressed("F1"), addressed("F2"), addressed("C1")] }),
+  });
+  assert.equal(accepted.status, "start");
+  assertRestoreReference(JSON.parse(accepted.content).work, { reviewId: 42 });
+
+  const invalid = await run({
+    task: tracked,
+    reviewBody: ledgerBody({
+      findings: [addressed("F1"), addressed("F2"), addressed("X1-secret-ledger-content")],
+    }),
+  });
+  assert.equal(invalid.status, "error");
+  assert.equal(
+    invalid.content,
+    "review-only:github:org/repo#1 (org/repo#1): ledger[2].id must use F1, F2, ... or C1, C2, ... format",
+  );
+  assert.deepEqual(invalid.logDiagnostic, {
+    code: "ledger-finding-id",
+    index: 2,
+    reason: "format",
+    pullRequest: { repository: "org/repo", number: 1 },
+  });
+  assert.doesNotMatch(JSON.stringify(invalid.logDiagnostic), /secret|X1/);
+
+  const duplicate = await run({
+    task: tracked,
+    reviewBody: ledgerBody({
+      findings: [addressed("F1"), addressed("F2"), addressed("C1"), addressed("C1")],
+    }),
+  });
+  assert.equal(duplicate.status, "error");
+  assert.equal(
+    duplicate.content,
+    "review-only:github:org/repo#1 (org/repo#1): ledger[3].id must be unique",
+  );
+  assert.deepEqual(duplicate.logDiagnostic, {
+    code: "ledger-finding-id",
+    index: 3,
+    reason: "duplicate",
+    pullRequest: { repository: "org/repo", number: 1 },
+  });
+});
+
+test("partial PR HTTP failure is retained when another candidate starts", async () => {
+  const second = { ...tracked, external_key: `review-only:github:${repo}#2` };
+  const result = await run({ tasks: [second], numbers: [1, 2], failPullNumbers: [1] });
+  assert.equal(result.status, "start");
+  assert.deepEqual(result.logDiagnostic, {
+    code: "github-http",
+    status: 403,
+    pullRequest: { repository: repo, number: 1 },
+  });
+  assert.doesNotMatch(JSON.stringify(result.logDiagnostic), /secret/);
+  assert.deepEqual(result.errorDetails, ["org/repo#1: GitHub queue request failed (HTTP 403)"]);
+});
 
 test("a label-authorized tracked review sends only the sandbox restore reference", async () => {
   const result = await run({ task: labelTracked });
@@ -536,7 +609,17 @@ test("paused or archived work is not restarted and incomplete memory reads fail 
   }
   const incomplete = await run({ task: tracked, total: 2 });
   assert.equal(incomplete.status, "error");
+  assert.deepEqual(incomplete.logDiagnostic, { code: "memory-incomplete-task-list" });
   assert.deepEqual(incomplete.writes, []);
+  for (const [options, diagnostic] of [
+    [{ failMemory: true }, { code: "memory-http", status: 503 }],
+    [{ invalidMemoryJson: true }, { code: "memory-http", status: 200 }],
+  ]) {
+    const result = await run(options);
+    assert.equal(result.status, "error");
+    assert.deepEqual(result.logDiagnostic, diagnostic);
+    assert.doesNotMatch(JSON.stringify(result.logDiagnostic), /secret/);
+  }
 });
 
 const approvalId = (trigger = "revision") =>
@@ -660,10 +743,18 @@ test("a corrupt same-revision pending publication stays parked across queue scan
     const result = await run({ task, labelEvent: false });
     assert.equal(result.status, "skip");
     assert.match(result.content, /org\/repo#1.*Pending prepared publication digest does not match/);
+    assert.deepEqual(result.logDiagnostic, {
+      code: "ledger-invalid",
+      pullRequest: { repository: repo, number: 1 },
+    });
     assert.deepEqual(result.writes, []);
   }
   const unrelated = await run({ tasks: [task], numbers: [1, 2] });
   assert.equal(unrelated.status, "start");
+  assert.deepEqual(unrelated.logDiagnostic, {
+    code: "ledger-invalid",
+    pullRequest: { repository: repo, number: 1 },
+  });
   assert.equal(JSON.parse(unrelated.content).work.number, 2);
 
   task.metadata.pending_publication = pending;
@@ -894,6 +985,9 @@ test("approval decisions require a strictly later organization-member reply", as
   });
   assert.equal(unavailable.status, "skip");
   assert.match(unavailable.content, /\(verification_unavailable\)/);
+  assert.deepEqual(unavailable.errorDetails, [
+    "org/repo#1: GitHub could not verify organization membership (HTTP 503)",
+  ]);
   // The wait is not a decision: a later healthy cycle reaches the member
   // decision and starts.
   const retry = await run({ ...baseInput, issueComments: [request, fresh] });
@@ -1201,11 +1295,11 @@ test("GitHub contract: comment rebinding PATCHes the issue-comment endpoint and 
     failPatch: true,
   });
   assert.equal(forbidden.status, "error");
-  assert.match(forbidden.content, new RegExp(`${repo}#1: .*HTTP 403`));
+  assert.equal(forbidden.content, taskErrorContent("GitHub queue request failed (HTTP 403)"));
 
   const unpostable = await run({ task, labelEvent: false, failPost: true });
   assert.equal(unpostable.status, "error");
-  assert.match(unpostable.content, new RegExp(`${repo}#1: .*HTTP 403`));
+  assert.equal(unpostable.content, taskErrorContent("GitHub queue request failed (HTTP 403)"));
 });
 
 test("GitHub contract: membership uses the org-member endpoint with 204/404 semantics", async () => {
@@ -1251,16 +1345,19 @@ test("a malformed status-review ledger fails closed instead of starting fresh", 
   );
   const malformed = await run({ task: labelTracked, reviewBody: brokenMarker });
   assert.equal(malformed.status, "error");
-  assert.match(malformed.content, /#1: Tracked review contains a malformed ledger payload marker/);
+  assert.equal(
+    malformed.content,
+    taskErrorContent("Tracked review contains a malformed ledger payload marker"),
+  );
 
   const foreignPayload = await run({
     task: labelTracked,
     reviewBody: ledgerBody({ pr: 2 }),
   });
   assert.equal(foreignPayload.status, "error");
-  assert.match(
+  assert.equal(
     foreignPayload.content,
-    /#1: Ledger payload belongs to another schema, repository, or PR/,
+    taskErrorContent("Ledger payload belongs to another schema, repository, or PR"),
   );
 
   const trailingJunk = await run({
@@ -1289,7 +1386,7 @@ test("a malformed status-review ledger fails closed instead of starting fresh", 
     ),
   });
   assert.equal(trailingJunk.status, "error");
-  assert.match(trailingJunk.content, /#1: Ledger payload compression is invalid/);
+  assert.equal(trailingJunk.content, taskErrorContent("Ledger payload compression is invalid"));
 
   const oversize = await run({
     task: labelTracked,
@@ -1299,14 +1396,20 @@ test("a malformed status-review ledger fails closed instead of starting fresh", 
     ),
   });
   assert.equal(oversize.status, "error");
-  assert.match(oversize.content, /#1: Decompressed ledger exceeds the safe size limit/);
+  assert.equal(
+    oversize.content,
+    taskErrorContent("Decompressed ledger exceeds the safe size limit"),
+  );
 
   const brokenRisk = await run({
     task: labelTracked,
     reviewBody: `${ledgerBody()}\n<!-- dev-review-bot:risk-assessment:v1:!!! -->`,
   });
   assert.equal(brokenRisk.status, "error");
-  assert.match(brokenRisk.content, /#1: Status review has a malformed risk-assessment marker/);
+  assert.equal(
+    brokenRisk.content,
+    taskErrorContent("Status review has a malformed risk-assessment marker"),
+  );
 });
 
 test("a verify start hands the tracked review to the runner for ledger restoration", async () => {
@@ -1476,7 +1579,7 @@ test("an invalid tracked review ID fails safely instead of emitting a restore re
     task: { ...labelTracked, metadata: { ...labelTracked.metadata, review_id: "42" } },
   });
   assert.equal(result.status, "error");
-  assert.match(result.content, /#1: Tracked review ID is invalid/);
+  assert.equal(result.content, taskErrorContent("Tracked review ID is invalid"));
   assert.deepEqual(result.writes, []);
 });
 

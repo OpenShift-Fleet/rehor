@@ -1,3 +1,4 @@
+import { PreflightExecutionError } from "../core/execution-diagnostic.js";
 import type { FetchLike, HttpClient, QueryValue } from "./http.js";
 import { createHttpClient, PreflightHttpError } from "./http.js";
 import type { PreflightRunState } from "./run-context.js";
@@ -608,7 +609,8 @@ export function createMemoryServerClient(config: MemoryServerClientConfig): Memo
 
   return {
     async getAllTasks() {
-      if (!config.instanceId) throw new Error("Task listing requires a configured instanceId");
+      if (!config.instanceId)
+        throw new PreflightExecutionError({ code: "memory-instance-missing" });
       const tasks: MemoryTask[] = [];
       for (let page = 0; page < TASK_LOOKUP_MAX_PAGES; page += 1) {
         let data: TasksResponse;
@@ -623,16 +625,16 @@ export function createMemoryServerClient(config: MemoryServerClientConfig): Memo
           !Array.isArray(data?.items) ||
           data.items.some((task) => task?.instance_id !== config.instanceId)
         ) {
-          throw new Error("Invalid instance-scoped task page");
+          throw new PreflightExecutionError({ code: "memory-invalid-task-page" });
         }
         tasks.push(...data.items);
         if (typeof data.total === "number") {
           if (tasks.length >= data.total) return tasks;
           if (data.items.length === 0)
-            throw new Error("Task listing ended before its reported total");
+            throw new PreflightExecutionError({ code: "memory-incomplete-task-list" });
         } else if (data.items.length < TASKS_LIMIT) return tasks;
       }
-      throw new Error("Instance task listing exceeded its pagination limit");
+      throw new PreflightExecutionError({ code: "memory-task-page-limit" });
     },
     async listMemories(tag, limit = 100) {
       try {

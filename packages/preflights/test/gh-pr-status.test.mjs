@@ -1168,6 +1168,9 @@ test("run() errors when every PR fetch fails with an outage, not just the first"
   assert.match(result.content, /2 PR fetches attempted, 0 succeeded/);
   assert.match(result.content, /org\/gone#7: HTTP 503/);
   assert.match(result.content, /org\/demo#9: HTTP 503/);
+  assert.equal(result.errorDetails.length, 2);
+  assert.match(result.errorDetails[0], /org\/gone#7:/);
+  assert.match(result.errorDetails[1], /org\/demo#9:/);
 });
 
 test("run() keeps actionable work when an isolated PR fetch fails with a 5xx", async () => {
@@ -1189,6 +1192,8 @@ test("run() keeps actionable work when an isolated PR fetch fails with a 5xx", a
   assert.ok(result.content.includes("### UNFETCHABLE (1)"));
   assert.ok(result.content.includes("PR org/gone#7: HTTP 503"));
   assert.equal(result.content.includes("X-GONE"), false);
+  assert.equal(result.errorDetails.length, 1);
+  assert.match(result.errorDetails[0], /org\/gone#7:/);
 });
 
 test("run() tolerates an isolated comment-fetch failure and records it", async () => {
@@ -1215,6 +1220,8 @@ test("run() tolerates an isolated comment-fetch failure and records it", async (
   assert.ok(result.content.includes("### MERGED (1)"));
   assert.ok(result.content.includes("### UNFETCHABLE (1)"));
   assert.ok(result.content.includes("PR comments org/gone#7: HTTP 401"));
+  assert.equal(result.errorDetails.length, 1);
+  assert.match(result.errorDetails[0], /org\/gone#7:/);
 });
 
 test("run() errors when every fetched PR's comments fail (feedback would be erased)", async () => {
@@ -1256,6 +1263,8 @@ test("run() keeps isolated-failure evidence when the other PRs were only confirm
   );
   const result = await ghPrStatus.run(ctx, {});
   assert.equal(result.status, "skip");
+  assert.equal(result.errorDetails.length, 1);
+  assert.match(result.errorDetails[0], /org\/gone#7:/);
   assert.equal(
     result.content,
     "GH PR status: no GH PRs to check (2 active tasks)\n" +

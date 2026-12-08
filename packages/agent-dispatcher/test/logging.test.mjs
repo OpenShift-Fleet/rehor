@@ -30,6 +30,23 @@ function fixture() {
   return { logger, lines, advance: (ms) => { time += ms; } };
 }
 
+test("structured preflight diagnostics reject arbitrary text, properties and accessors", () => {
+  const { logger, lines } = fixture();
+  logger.log("preflight.error", "failure", { logDiagnostic: { code: "upstream-http", status: 429 } });
+  for (const logDiagnostic of [
+    { code: "secret-token" },
+    { code: "upstream-http", status: "403 secret" },
+    { code: "upstream-http", status: 403, body: "secret" },
+    { code: "ledger-finding-id", index: 2, pullRequest: { repository: "org/repo", number: 1, body: "secret" } },
+    { get code() { return "secret"; } },
+    { code: "ledger-finding-id", index: 2, pullRequest: { get repository() { return "secret"; }, number: 1 } },
+  ]) logger.log("preflight.error", "failure", { logDiagnostic });
+  logger.log("preflight.run", "success", { logDiagnostic: { code: "upstream-http", status: 403 } });
+  assert.equal(lines.length, 1);
+  assert.equal(parsed(lines[0]).message, "Upstream request failed (HTTP 429)");
+  assert.doesNotMatch(JSON.stringify(lines), /secret/);
+});
+
 // pino adds its level to each record; everything else is our lifecycle schema.
 const fields = (line) => {
   const { event, status, durationMs, category, stage, errorCode } = JSON.parse(line);
