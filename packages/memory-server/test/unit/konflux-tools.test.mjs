@@ -1,0 +1,179 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { loadConfig } from "../../dist/config.js";
+import { registerKonfluxTools } from "../../dist/konflux-tools.js";
+
+const cluster = "stone-prd-rh01.pg1f.p1.openshiftapps.com";
+const { konfluxClusters } = loadConfig({ DATABASE_URL: "postgresql://localhost/memory" });
+const detailsUrl = `https://konflux-ui.apps.${cluster}/ns/tenant/pipelinerun/build?test=1`;
+const api = `https://kubearchive-api-server-product-kubearchive.apps.${cluster}`;
+const taskRunsUrl = `${api}/apis/tekton.dev/v1/namespaces/tenant/taskruns?labelSelector=tekton.dev%2FpipelineRun%3Dbuild%3Ftest%3D1`;
+const logUrl = (step) =>
+  `${api}/api/v1/namespaces/tenant/pods/build-pod/log?container=step-${step}`;
+const errorBody = "synthetic-private-error-body";
+const failed = { type: "Succeeded", status: "False" };
+const step = (name, exitCode) => ({ name, terminated: { exitCode } });
+
+function setup(t, responses = [], token = "synthetic-token") {
+  const fetchImpl = t.mock.fn(async () => {
+    const next = responses.shift();
+    if (next instanceof Error) throw next;
+    return next;
+  });
+  let tool;
+  registerKonfluxTools(
+    {
+      register: (definition) => {
+        tool = definition;
+      },
+    },
+    konfluxClusters,
+    token,
+    fetchImpl,
+  );
+  return {
+    async call(args) {
+      const result = await tool.handler(tool.schema.parse({ details_url: detailsUrl, ...args }));
+      assert.equal(result.isError, false);
+      assert.deepEqual(result.content, [
+        { type: "text", text: JSON.stringify(result.structuredContent) },
+      ]);
+      return result.structuredContent;
+    },
+    expectGets(...urls) {
+      const requests = fetchImpl.mock.calls.map(({ arguments: [url, options] }) => {
+        assert.equal(options.method ?? "GET", "GET");
+        assert.deepEqual(options.headers, { Authorization: `Bearer ${token}` });
+        assert.ok(options.signal instanceof AbortSignal);
+        return url;
+      });
+      assert.deepEqual(requests, urls);
+    },
+  };
+}
+
+test("Konflux parses the details URL and fetches only failed steps, without echoing log error bodies", async (t) => {
+  const items = [
+    {
+      status: { conditions: [{ type: "Succeeded", status: "True" }], steps: [step("ignored", 1)] },
+    },
+    {},
+    {
+      metadata: { labels: { "tekton.dev/pipelineTask": "build" } },
+      status: {
+        conditions: [
+          { type: "Other", status: "False", message: "ignored" },
+          { ...failed, message: "Build failed", reason: "Failed" },
+        ],
+        podName: "build-pod",
+        steps: [{ name: "not-terminated" }, step("ok", 0), step("compile", 2), step("upload", 1)],
+      },
+    },
+    { status: { conditions: [{ ...failed, reason: "NoPod" }], steps: [step("setup", 1)] } },
+    { status: { conditions: [failed], podName: "build-pod", steps: [step("ok", 0)] } },
+  ];
+  const tool = setup(t, [
+    Response.json({ items }),
+    new Response("first\nsecond\nthird\nlast\n\n"),
+    new Response(errorBody, { status: 503 }),
+  ]);
+  assert.deepEqual(await tool.call({ tail_lines: 2 }), {
+    pipelinerun: "build?test=1",
+    namespace: "tenant",
+    total_tasks: 5,
+    failed_tasks: [
+      {
+        task: "build",
+        pod: "build-pod",
+        reason: "Build failed",
+        steps: [
+          { name: "compile", exit_code: 2, logs: "... (2 lines truncated) ...\nthird\nlast" },
+          { name: "upload", exit_code: 1, logs: "[log fetch failed: HTTP 503]" },
+        ],
+      },
+      {
+        task: "unknown",
+        pod: "",
+        reason: "NoPod",
+        steps: [{ name: "setup", exit_code: 1, logs: "" }],
+      },
+      { task: "unknown", pod: "build-pod", reason: "Unknown", steps: [] },
+    ],
+    summary: [" OK  unknown", " OK  unknown", "FAIL build", "FAIL unknown", "FAIL unknown"],
+  });
+  tool.expectGets(taskRunsUrl, logUrl("compile"), logUrl("upload"));
+});
+
+test("Konflux rejects missing credentials without a request", async (t) => {
+  const tool = setup(t, [], "");
+  assert.deepEqual(await tool.call(), { error: "KUBEARCHIVE_TOKEN not configured" });
+  tool.expectGets();
+});
+
+test("Konflux rejects empty and unparseable details URLs without echoing the input or making requests", async (t) => {
+  const tool = setup(t);
+  assert.deepEqual(await tool.call({ details_url: "" }), { error: "details_url is required" });
+  assert.deepEqual(
+    await tool.call({ details_url: "https://example.test/private-details-sentinel" }),
+    {
+      error: "could not parse details_url",
+    },
+  );
+  tool.expectGets();
+});
+
+test("Konflux reports an empty run", async (t) => {
+  const tool = setup(t, [Response.json({ items: [] })]);
+  assert.deepEqual(await tool.call(), {
+    pipelinerun: "build?test=1",
+    namespace: "tenant",
+    error: "No TaskRuns found for this PipelineRun",
+  });
+  tool.expectGets(taskRunsUrl);
+});
+
+test("Konflux reports an HTTP failure without echoing the body", async (t) => {
+  const tool = setup(t, [new Response(errorBody, { status: 503 })]);
+  assert.deepEqual(await tool.call(), { error: "HTTP 503", message: "" });
+  tool.expectGets(taskRunsUrl);
+});
+
+test("Konflux maps a fetch TimeoutError to connection_failed without waiting", async (t) => {
+  const tool = setup(t, [new DOMException("synthetic-private-client-message", "TimeoutError")]);
+  assert.deepEqual(await tool.call(), { error: "connection_failed", message: "timed out" });
+  tool.expectGets(taskRunsUrl);
+});
+
+for (const [name, lines, keep, truncated] of [
+  ["keeps short logs unchanged", ["first", "second", "third"], 3, 0],
+  [
+    "stops after the first truncation pass for ASCII logs",
+    Array.from({ length: 100 }, (_, i) => `${i + 1} ${"a".repeat(100)}`),
+    50,
+    50,
+  ],
+  [
+    "applies both truncation passes for Unicode logs",
+    Array.from({ length: 100 }, (_, i) => `${i + 1} ${"🙂".repeat(24)}`),
+    30,
+    21,
+  ],
+]) {
+  test(`Konflux ${name}`, async (t) => {
+    const tool = setup(t, [
+      Response.json({
+        items: [
+          { status: { conditions: [failed], podName: "build-pod", steps: [step("compile", 1)] } },
+        ],
+      }),
+      new Response(lines.join("\n")),
+    ]);
+    const result = await tool.call();
+    const marker = truncated ? [`... (${truncated} lines truncated) ...`] : [];
+    assert.equal(
+      result.failed_tasks[0].steps[0].logs,
+      [...marker, ...lines.slice(-keep)].join("\n"),
+    );
+    tool.expectGets(taskRunsUrl, logUrl("compile"));
+  });
+}

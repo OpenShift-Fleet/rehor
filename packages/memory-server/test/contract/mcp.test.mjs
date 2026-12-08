@@ -82,12 +82,17 @@ test("MCP tools/list matches the golden subset", {
   const names = new Set(tools.map((tool) => tool.name));
   for (const name of [
     "bot_status_update",
+    "check_org_member",
+    "konflux_get_build_logs",
     "memory_delete",
     "memory_list",
     "memory_search",
     "memory_store",
     "progress_load",
     "progress_store",
+    "slack_notify",
+    "slack_send_digest",
+    "store_org_member",
     "task_add",
     "task_check_capacity",
     "task_document_create",
