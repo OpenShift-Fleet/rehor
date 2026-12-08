@@ -3,12 +3,14 @@ import { EventEmitter, once } from "node:events";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { mainUrl } from "../contract/urls.mjs";
 
-export async function connect() {
+export async function connect(headers) {
   const client = new Client(
     { name: "memory-server-scenario", version: "0.0.0" },
     { versionNegotiation: { mode: "legacy" }, supportedProtocolVersions: ["2025-11-25"] },
   );
-  const transport = new StreamableHTTPClientTransport(new URL("/mcp", mainUrl));
+  const transport = new StreamableHTTPClientTransport(new URL("/mcp", mainUrl), {
+    requestInit: { headers },
+  });
   await client.connect(transport);
   return {
     call: (name, args) => client.callTool({ name, arguments: args }, undefined, { timeout: 3000 }),
@@ -22,12 +24,14 @@ export async function connect() {
   };
 }
 
-export async function subscribe() {
+export async function subscribe(wants = (type) => type.startsWith("task_")) {
   const socket = new WebSocket(new URL("/ws", mainUrl));
   const signal = new EventEmitter();
   const events = [];
   socket.addEventListener("message", ({ data }) => {
-    events.push(JSON.parse(data));
+    const event = JSON.parse(data);
+    if (!wants(event.type)) return;
+    events.push(event);
     signal.emit("message");
   });
   await once(socket, "open", { signal: AbortSignal.timeout(3000) });
@@ -46,7 +50,11 @@ export async function subscribe() {
 }
 
 export async function rest(method, path, status = 200, body) {
-  const response = await fetch(new URL(`/api/tasks${path}`, mainUrl), {
+  return api(method, `/api/tasks${path}`, status, body);
+}
+
+export async function api(method, path, status = 200, body) {
+  const response = await fetch(new URL(path, mainUrl), {
     method,
     ...(body !== undefined && {
       body: typeof body === "string" ? body : JSON.stringify(body),

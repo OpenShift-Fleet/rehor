@@ -23,6 +23,9 @@ on:
 permissions:
   contents: read
 
+env:
+  INSTANCE_NAVIGATION: '[{"instance_id":"Řehoř Hrubý z Jelení","handle":"devbot-framework","jira_label":"hcc-ai-bot"},{"instance_id":"navigation-only","handle":"later"}]'
+
 jobs:
   contract:
     runs-on: ubuntu-latest
@@ -191,7 +194,7 @@ jobs:
             http://127.0.0.1:8080/health http://127.0.0.1:8081/health http://127.0.0.1:9091/metrics
           # Deferred: full tools/list golden, invalid task_document_get argument, readonly right key, other REST OpenAPI routes.
           node --test --test-timeout=15000 \
-            --test-name-pattern=' /health is open$|^readonly task outcomes with (no|wrong) key$|^readonly /.* is hidden|^metrics|^MCP (negotiates|malformed envelope|stateless|tools/list matches the golden subset)|^GET /api/tasks matches OpenAPI$' \
+            --test-name-pattern=' /health is open$|^readonly task outcomes with (no|wrong) key$|^readonly /.* is hidden|^metrics|^MCP (negotiates|malformed envelope|stateless|tools/list matches the golden subset)|^GET /api/(tasks|bot-status|instances) matches OpenAPI$' \
             test/contract/*.test.mjs
           PGPASSWORD="$PGSQL_PASSWORD" psql -v ON_ERROR_STOP=1 -h "$PGSQL_HOSTNAME" -p "$PGSQL_PORT" \
             -U "$PGSQL_USER" -d "$PGSQL_DATABASE" -f test/scenario/fixtures.sql
