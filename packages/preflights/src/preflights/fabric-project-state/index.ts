@@ -19,6 +19,7 @@ import {
   keyOf,
   labels,
   parentKey,
+  plannerReceipt,
   type RecordData,
   record,
   sorted,
@@ -60,6 +61,14 @@ function newCoordinationComments(
     .filter(isCoordinationFeedback)
     .filter(({ id }) => !processedIds.has(id))
     .map(({ id, body, created }) => ({ id, body, created }));
+}
+
+function isPlannerActivity(comment: CommentRecord): boolean {
+  const heading = comment.body.trimStart().split(/\r?\n/, 1)[0].replace(/^#+/, "").trim();
+  return (
+    plannerReceipt(comment) !== null ||
+    (comment.botAuthor === true && /^PLANNER:\s*Planner update\b/i.test(heading))
+  );
 }
 
 function requireFields(issue: RecordData, names: readonly string[]): void {
@@ -222,9 +231,13 @@ export const fabricProjectState = definePreflight({
         ["key"],
       );
       let botId: string | undefined;
-      // Planner routing comes first: one unanswered /coord plan ends the
-      // scan before any memory read or project assessment, like the Python.
-      const controls: { control: RecordData; comments: CommentRecord[] }[] = [];
+      // Read every candidate's lightweight Jira control and comments first.
+      // This lets a planner command on a later control preempt coordination
+      // before any Bot Memory task/document reads or repository assessment.
+      const scannedControls: {
+        control: RecordData;
+        comments: CommentRecord[];
+      }[] = [];
       for (const candidate of candidates) {
         const controlKey = issueKey(candidate);
         operation = `read Jira control ${controlKey}`;
@@ -247,7 +260,16 @@ export const fabricProjectState = definePreflight({
         }
         operation = `read Jira comments for ${controlKey}`;
         const comments = issueComments(await reads.comments(controlKey), botId);
-        operation = `route planner request for ${controlKey}`;
+        scannedControls.push({ control, comments });
+      }
+
+      // Most controls can route immediately from comments. If bot comments
+      // show earlier plan activity, defer that route until the task/document
+      // check below can enforce the explicit missing-state recovery gate.
+      for (const { control, comments } of scannedControls) {
+        const commentPlanActivity = comments.some(isPlannerActivity);
+        if (commentPlanActivity) continue;
+        operation = `route planner request for ${issueKey(control)}`;
         const planner = pendingPlannerRequest(control, comments, controlLabel);
         if (planner)
           return {
@@ -255,16 +277,16 @@ export const fabricProjectState = definePreflight({
             content: JSON.stringify({ planner }),
             ...(botId ? { runnerContext: { verifiedJiraAccountId: botId } } : {}),
           };
-        controls.push({ control, comments });
       }
-      const projects: RecordData[] = [];
-      for (const { control, comments } of controls) {
+
+      const controls: {
+        control: RecordData;
+        comments: CommentRecord[];
+        task: Awaited<ReturnType<typeof ctx.memory.getTaskByKey>>;
+        plannerDocument: Awaited<ReturnType<typeof ctx.memory.getTaskDocument>>;
+      }[] = [];
+      for (const { control, comments } of scannedControls) {
         const controlKey = issueKey(control);
-        operation = `assess Jira control ${controlKey}`;
-        requireFields(control, ["summary", "description", "status", "parent", teamFieldId]);
-        for (const name of ["summary", "description"]) assertSnapshotField(control, name);
-        const team = teamId(control, teamFieldId);
-        const parent = parentKey(control);
         operation = `read coordinator task for ${controlKey}`;
         const task = await ctx.memory.getTaskByKey(controlKey, {
           scopeByInstance: true,
@@ -272,6 +294,59 @@ export const fabricProjectState = definePreflight({
         });
         if (task && task.instance_id !== ctx.instanceId)
           throw new Error("Memory returned a task outside this instance");
+        operation = `read planner task document for ${controlKey}`;
+        const plannerDocument = task
+          ? await ctx.memory.getTaskDocument(controlKey, "planner-plan-v1", {
+              scopeByInstance: true,
+              sourceType: "jira",
+            })
+          : undefined;
+        const taskMetadata = record(task?.metadata);
+        if (task?.metadata != null && !taskMetadata)
+          throw new Error("Invalid coordinator task metadata");
+        const priorPlanActivity = Boolean(
+          taskMetadata?.plan_snapshot ||
+            taskMetadata?.approved_plan_snapshot_hash ||
+            comments.some(isPlannerActivity),
+        );
+        let requestComments = comments;
+        if (!plannerDocument && priorPlanActivity) {
+          const marker = `Coordinator action: planner-state-reinit-${controlKey}-`;
+          const reinitializationIds = comments
+            .filter((comment) => comment.body.includes(marker) && /^[1-9][0-9]*$/.test(comment.id))
+            .map((comment) => BigInt(comment.id));
+          const latestReinitializationId = reinitializationIds.reduce(
+            (latest, value) => (value > latest ? value : latest),
+            0n,
+          );
+          // Existing plan history cannot be silently replaced. Only a human
+          // planner request newer than the idempotent re-init marker can
+          // create a fresh task document.
+          requestComments = latestReinitializationId
+            ? comments.filter(
+                (comment) =>
+                  /^[1-9][0-9]*$/.test(comment.id) && BigInt(comment.id) > latestReinitializationId,
+              )
+            : [];
+        }
+        operation = `route planner request for ${controlKey}`;
+        const planner = pendingPlannerRequest(control, requestComments, controlLabel);
+        if (planner)
+          return {
+            status: "start",
+            content: JSON.stringify({ planner }),
+            ...(botId ? { runnerContext: { verifiedJiraAccountId: botId } } : {}),
+          };
+        controls.push({ control, comments, task, plannerDocument });
+      }
+      const projects: RecordData[] = [];
+      for (const { control, comments, task, plannerDocument } of controls) {
+        const controlKey = issueKey(control);
+        operation = `assess Jira control ${controlKey}`;
+        requireFields(control, ["summary", "description", "status", "parent", teamFieldId]);
+        for (const name of ["summary", "description"]) assertSnapshotField(control, name);
+        const team = teamId(control, teamFieldId);
+        const parent = parentKey(control);
         const metadata = record(task?.metadata);
         if (task?.metadata != null && !metadata)
           throw new Error("Invalid coordinator task metadata");
@@ -358,7 +433,8 @@ export const fabricProjectState = definePreflight({
           errors: {},
         });
         const planner_plan = currentPlannerPlan(
-          comments,
+          plannerDocument?.data,
+          controlKey,
           children,
           teamFieldId,
           new Set(Object.keys(ctx.repos)),
@@ -366,6 +442,23 @@ export const fabricProjectState = definePreflight({
         const plan_snapshot = planSnapshot(children, teamFieldId, implementationLabel);
         const plan_snapshot_hash = planDigest(plan_snapshot);
         const previousPlanSnapshot = record(metadata?.plan_snapshot);
+        const planner_state_missing = plannerDocument === undefined;
+        const prior_plan_activity = Boolean(
+          previousPlanSnapshot ||
+            metadata?.approved_plan_snapshot_hash ||
+            comments.some(isPlannerActivity),
+        );
+        const planner_reinitialization_action_id = `planner-state-reinit-${controlKey}-${plan_snapshot_hash.slice(0, 12)}`;
+        const reinitialization_already_requested = comments.some((comment) =>
+          comment.body.includes(`Coordinator action: ${planner_reinitialization_action_id}`),
+        );
+        const planner_reinitialization_required =
+          planner_state_missing && prior_plan_activity && !reinitialization_already_requested;
+        Object.assign(planner_plan, {
+          state_missing: planner_state_missing,
+          reinitialization_required: planner_reinitialization_required,
+          reinitialization_action_id: planner_reinitialization_action_id,
+        });
         // A legacy snapshot may have treated a closed control as work. Its
         // absence should not show up as a removed implementation ticket.
         const previousScope =
@@ -402,7 +495,7 @@ export const fabricProjectState = definePreflight({
           typeof approvedHash === "string" && approvedHash !== plan_snapshot_hash;
         const plan_change_required =
           plan_approval_pending || approved_plan_snapshot_changed || has_ticket_delta;
-        if (previous !== snapshot_hash || !assessment.state) {
+        if (previous !== snapshot_hash || !assessment.state || planner_reinitialization_required) {
           projects.push({
             ...identity,
             parent_key: parent,

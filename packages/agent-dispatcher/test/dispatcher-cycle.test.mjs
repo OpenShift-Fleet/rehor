@@ -1294,7 +1294,7 @@ preflights:
   assert.doesNotMatch(JSON.stringify(lines), /fixture-token/);
 });
 
-test("deployed fabric queue ledger failure reaches preflight.error with PR context", async (t) => {
+test("deployed fabric queue restores existing review state from its task document", async (t) => {
   const repo = "project-kessel/insights-rbac";
   const number = 3687;
   const head = "a".repeat(40);
@@ -1312,8 +1312,50 @@ test("deployed fabric queue ledger failure reaches preflight.error with PR conte
     external_key: `review-only:github:${repo}#${number}`, source_type: "github", instance_id: "fixture-instance",
     status: "in_progress", metadata: { review_id: 42, active_head_sha: head, active_base_sha: base },
   };
-  const server = createServer((req, res) => {
+  const requests = [];
+  const server = createServer(async (req, res) => {
     const path = new URL(req.url, "http://localhost").pathname;
+    requests.push(`${req.method} ${path}`);
+    if (path === "/mcp" && req.method === "DELETE") {
+      res.writeHead(202);
+      res.end();
+      return;
+    }
+    if (path === "/mcp" && req.method === "POST") {
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      const request = JSON.parse(body);
+      if (request.method === "notifications/initialized") {
+        res.writeHead(202);
+        res.end();
+        return;
+      }
+      const response = request.method === "initialize"
+        ? { result: { protocolVersion: "2025-03-26", capabilities: {}, serverInfo: { name: "memory", version: "1" } } }
+        : {
+            result: {
+              content: [{
+                type: "text",
+                text: JSON.stringify(request.params.name === "task_document_list"
+                  ? [{ id: 7, name: "review-ledger-v1", revision: 1 }]
+                  : {
+                      id: 7,
+                      name: "review-ledger-v1",
+                      revision: 1,
+                      external_key: task.external_key,
+                      source_type: "github",
+                      data: { schema_version: 1, findings },
+                    }),
+              }],
+            },
+          };
+      res.writeHead(200, {
+        "content-type": "application/json",
+        "mcp-session-id": "fixture-session",
+      });
+      res.end(JSON.stringify({ jsonrpc: "2.0", id: request.id, ...response }));
+      return;
+    }
     let value;
     if (path === "/api/tasks") value = { items: [task], total: 1 };
     else if (path === "/github/user") value = { login: "platex-rehor-bot" };
@@ -1342,28 +1384,36 @@ preflights:
 `);
   await writeFile(join(agent, "project-repos.json"), JSON.stringify({ repo: { upstream: `https://github.com/${repo}.git` } }));
   const lines = [];
+  const launches = [];
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
   const opts = options({
     repositoriesJson: JSON.stringify([urls[0]]),
     logger: createLifecycleLogger({ write: (line) => lines.push(line) }),
     env: { BOT_MEMORY_URL: baseUrl, BOT_INSTANCE_ID: "fixture-instance" },
     serviceGatewayUrl: new URL(baseUrl),
+    launch: async (...args) => { launches.push(args); return "gone"; },
     dependencies: { syncRepositories: async () => [{ name: "one", path: root, revision: "abc" }] },
   });
   const result = await runDispatcherCycle(opts);
-  assert.equal(result.repositories[0].profiles[0].status, "error");
+  await opts.dispatcher.drain();
+  assert.equal(result.repositories[0].profiles[0].status, "started", `${lines.join("")}\n${requests.join("\n")}`);
+  assert.equal(launches.length, 1);
+  const reviewScript = launches[0][3].scripts.find(({ name }) => name === "fabric-review-queue");
+  assert.equal(reviewScript.status, "start");
+  const work = JSON.parse(reviewScript.content).work;
+  assert.equal(work.ledger_restore, "runner");
+  assert.equal(work.status_review_id, 42);
   const errors = lines.map(parsed).filter((item) => item.event === "preflight.error");
-  assert.equal(errors.length, 1);
-  assert.equal(errors[0].preflightId, "fabric-review-queue");
-  assert.equal(errors[0].message, `review-only:github:${repo}#${number} (${repo}#${number}): ledger[3].id must be unique`);
-  assert.deepEqual(errors[0].pullRequest, { repository: repo, number });
+  assert.equal(errors.length, 0);
   assert.doesNotMatch(JSON.stringify(lines), /secret|fixture-token|C1|127\.0\.0\.1/);
 });
 
 test("fabric queue partial errors survive engine and logger without logging start content", async (t) => {
   const repo = "org/repo";
+  const requests = [];
   const server = createServer((req, res) => {
     const path = new URL(req.url, "http://localhost").pathname;
+    requests.push(`${req.method} ${path}`);
     let data;
     if (path === "/api/tasks") data = { items: [], total: 0 };
     else if (path === "/github/user") data = { login: "review-bot" };
@@ -1374,7 +1424,9 @@ test("fabric queue partial errors survive engine and logger without logging star
       base: { sha: "b".repeat(40) }, updated_at: "2026-11-23T12:00:00Z", merged_at: null, labels: [{ name: "dev-bot-review" }],
       title: "private prompt material",
     };
+    else if (path.endsWith("/comments")) data = [];
     else if (path.endsWith("/events")) data = [{ id: 2, event: "labeled", label: { name: "dev-bot-review" }, created_at: "2026-11-23T12:00:00Z" }];
+    else if (path.endsWith("/reviews")) data = [];
     else if (path === "/api/tasks/by-key") data = null;
     else { res.writeHead(404); res.end(); return; }
     res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify(data));
@@ -1397,7 +1449,7 @@ preflights:
   });
   const result = await runDispatcherCycle(opts);
   await opts.dispatcher.drain();
-  assert.equal(result.repositories[0].profiles[0].status, "started", lines.join(""));
+  assert.equal(result.repositories[0].profiles[0].status, "started", `${lines.join("")}\n${requests.join("\n")}`);
   const [error] = lines.map(parsed).filter((item) => item.event === "preflight.error");
   assert.equal(error.preflightId, "fabric-review-queue");
   assert.deepEqual(error.errorDetails, ["org/repo#1: GitHub queue request failed (HTTP 403)"]);
