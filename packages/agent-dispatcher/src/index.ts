@@ -10,6 +10,7 @@ import {
   readPreflightStateDir,
   readProfileGatewayEnabled,
   readPublicEgressEnabled,
+  readRegistryGatewayEnabled,
   readSandboxRetentionMs,
   readSessionLockTtlMs,
   readServiceGatewayUrl,
@@ -115,6 +116,7 @@ async function start(): Promise<void> {
   let botMemoryUrl: URL | undefined;
   let publicEgress = false;
   let profileGatewayEnabled = false;
+  let registryGatewayEnabled = false;
   let sandboxRetentionMs = 0;
   let sessionLockTtlMs = 0;
   let preflightStateDir: string | undefined;
@@ -130,6 +132,7 @@ async function start(): Promise<void> {
     serviceGatewayUrl = readServiceGatewayUrl(process.env, authConfig, modelProxyUrl);
     publicEgress = readPublicEgressEnabled(process.env);
     profileGatewayEnabled = readProfileGatewayEnabled(process.env);
+    registryGatewayEnabled = readRegistryGatewayEnabled(process.env);
     sandboxRetentionMs = readSandboxRetentionMs(process.env);
     sessionLockTtlMs = readSessionLockTtlMs(process.env);
     preflightStateDir = readPreflightStateDir(process.env);
@@ -197,6 +200,7 @@ async function start(): Promise<void> {
         ...(serviceGatewayUrl ? { serviceGatewayUrl } : {}),
         ...(publicEgress ? { publicEgress } : {}),
         ...(profileGatewayEnabled ? { profileGatewayEnabled } : {}),
+        ...(registryGatewayEnabled ? { registryGatewayEnabled } : {}),
         sandboxRetentionMs,
         onRetention: (info) => logger.log("sandbox.retention", "success", {
           retentionMs: info.retentionMs, workspaceName: info.workspaceName, sandboxName: info.sandboxName,
@@ -306,13 +310,12 @@ async function start(): Promise<void> {
           const environment = sandboxEnvironment(
             hostEnvironment, profile.preflightEnv, serviceGatewayUrl, modelProxyUrl, sandboxEnv, profileGateway?.url,
           );
-          // Declared egress requests and the rendered PROXY_URL value ride
-          // the run options; repository and profile identity stay in
-          // lifecycle logging only.
+          // Profile requests and the rendered gateway value ride the run options.
           const runOptions = {
             sandboxEnv,
             ...(profileGateway !== undefined ? { profileGateway: profileGateway.origin } : {}),
             ...(profile.sandboxEgress !== undefined ? { profileEgress: profile.sandboxEgress } : {}),
+            ...(profile.sandboxReadWrite !== undefined ? { profileReadWrite: profile.sandboxReadWrite } : {}),
           };
           // The run ID is minted here so the registry record can exist before
           // the session starts; the session reuses it for names and labels.

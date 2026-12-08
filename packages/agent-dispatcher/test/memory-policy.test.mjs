@@ -204,6 +204,42 @@ test("Git policy admits only GET and POST under the gateway Git subtree", () => 
   }
 });
 
+test("opted-in registry routes bind only mirror pulls to the provider", () => {
+  const route = (options) => createMemoryPolicy(memoryUrl(), "provider-name-1", undefined, undefined, options)
+    .networkPolicies.service_gateway_registry;
+  assert.equal(route({ serviceGatewayUrl: serviceGatewayUrl() }), undefined);
+  assert.equal(route({ registryGatewayEnabled: true }), undefined);
+
+  const rule = route({ serviceGatewayUrl: serviceGatewayUrl(), registryGatewayEnabled: true });
+  assert.deepEqual(rule.binaries, [{ path: "/usr/bin/skopeo" }]);
+  assert.deepEqual(rule.endpoints.map(({ path, rules, credentialBinding }) => ({
+    path, rules: rules.map(({ allow }) => allow), credentialBinding,
+  })), [
+    {
+      path: "/v2/",
+      rules: [{ method: "GET", path: "/v2/" }],
+      credentialBinding: undefined,
+    },
+    {
+      path: "/v2/registry.redhat.io/**",
+      rules: ["GET", "HEAD"].map((method) => ({ method, path: "/v2/registry.redhat.io/**" })),
+      credentialBinding: { provider: "provider-name-1" },
+    },
+    {
+      path: "/registry.redhat.io/containers/sigstore/registry.redhat.io/**",
+      rules: ["GET", "HEAD"].map((method) => ({ method, path: "/registry.redhat.io/containers/sigstore/registry.redhat.io/**" })),
+      credentialBinding: undefined,
+    },
+  ]);
+  for (const endpoint of rule.endpoints) {
+    assert.equal(endpoint.host, serviceGatewayUrl().hostname);
+    assert.equal(endpoint.port, 8454);
+    assert.equal(endpoint.protocol, "rest");
+    assert.equal(endpoint.enforcement, NetworkEnforcementMode.ENFORCE);
+    assert.equal(endpoint.tls, NetworkTlsMode.UNSPECIFIED);
+  }
+});
+
 test("service gateway accepts only non-colliding HTTPS origins", () => {
   for (const value of [
     "http://gateway.example.test", "https://user:pass@gateway.example.test", "https://gateway.example.test/path",

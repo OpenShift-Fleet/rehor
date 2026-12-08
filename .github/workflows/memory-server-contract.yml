@@ -23,6 +23,9 @@ on:
 permissions:
   contents: read
 
+env:
+  INSTANCE_NAVIGATION: '[{"instance_id":"Řehoř Hrubý z Jelení","handle":"devbot-framework","jira_label":"hcc-ai-bot"},{"instance_id":"navigation-only","handle":"later"}]'
+
 jobs:
   contract:
     runs-on: ubuntu-latest
@@ -98,13 +101,27 @@ jobs:
           PGSQL_USER: devbot_test
           PGSQL_PASSWORD: devbot_test
           PGSQL_DATABASE: devbot_contract
+          JIRA_URL: https://jira.example.test
         run: |
           READONLY_API_KEY=$(openssl rand -hex 32)
           export READONLY_API_KEY
           echo "::add-mask::$READONLY_API_KEY"
           uv run --directory memory-server --frozen python -m bot_memory_server.server >"$RUNNER_TEMP/memory-server.log" 2>&1 &
           server_pid=$!
-          trap 'kill "$server_pid" 2>/dev/null || true; wait "$server_pid" || true' EXIT
+          # Python's /ws handler never sees disconnect, so graceful shutdown can hang.
+          stop_server() {
+            kill -TERM "$server_pid" 2>/dev/null || true
+            local deadline=$((SECONDS + 10))
+            while kill -0 "$server_pid" 2>/dev/null && (( SECONDS < deadline )); do
+              sleep 1
+            done
+            if kill -0 "$server_pid" 2>/dev/null; then
+              pkill -KILL -P "$server_pid" 2>/dev/null || true
+              kill -KILL "$server_pid" 2>/dev/null || true
+            fi
+            wait "$server_pid" 2>/dev/null || true
+          }
+          trap stop_server EXIT
 
           deadline=$((SECONDS + 300))
           until curl -fs --max-time 2 http://localhost:8080/health >/dev/null &&
@@ -117,6 +134,9 @@ jobs:
             sleep 1
           done
           npm exec -- nx run @rehor/memory-server:contract
+          PGPASSWORD="$PGSQL_PASSWORD" psql -v ON_ERROR_STOP=1 -h "$PGSQL_HOSTNAME" -p "$PGSQL_PORT" \
+            -U "$PGSQL_USER" -d "$PGSQL_DATABASE" -f packages/memory-server/test/scenario/fixtures.sql
+          CONTRACT_WRITES=1 node --test --test-concurrency=1 --test-timeout=15000 packages/memory-server/test/scenario/*.test.mjs
 
       - name: Print Python server log
         if: failure()
@@ -151,6 +171,11 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci --workspace @rehor/memory-server --include-workspace-root
+      - uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: packages/memory-server/model
+          key: memory-server-model-${{ hashFiles('packages/memory-server/scripts/model-manifest.json') }}
+      - run: npm exec -- nx run @rehor/memory-server:fetch-model --output-style=static
       - run: npm exec -- nx run @rehor/memory-server:test --output-style=static
 
       - name: Run supported contract subset against TypeScript
@@ -160,7 +185,9 @@ jobs:
           PGSQL_USER: devbot_test
           PGSQL_PASSWORD: devbot_test
           PGSQL_DATABASE: devbot_contract
+          JIRA_URL: https://jira.example.test
           MCP_STATELESS: '1'
+          MCP_GOLDEN_SUBSET: '1'
           READONLY_API_KEY: contract-test-key
         run: |
           node packages/memory-server/dist/main.js >"$RUNNER_TEMP/memory-server-ts.log" 2>&1 &
@@ -170,10 +197,13 @@ jobs:
           cd packages/memory-server
           node test/contract/wait-ready.mjs "$server_pid" 30 \
             http://127.0.0.1:8080/health http://127.0.0.1:8081/health http://127.0.0.1:9091/metrics
-          # Deferred: tools/list golden, invalid tool argument, readonly right key, REST OpenAPI.
+          # Deferred: full tools/list golden, readonly right key, other REST OpenAPI routes.
           node --test --test-timeout=15000 \
-            --test-name-pattern=' /health is open$|^readonly task outcomes with (no|wrong) key$|^readonly /.* is hidden|^metrics|^MCP (negotiates|malformed envelope|stateless)' \
-            test/contract/http.test.mjs test/contract/mcp.test.mjs
+            --test-name-pattern=' /health is open$|^readonly task outcomes with (no|wrong) key$|^readonly /.* is hidden|^metrics|^MCP (negotiates|invalid tool argument|malformed envelope|stateless|tools/list matches the golden subset)|^GET /api/(tasks|bot-status|instances|locks|session-registry) matches OpenAPI$' \
+            test/contract/*.test.mjs
+          PGPASSWORD="$PGSQL_PASSWORD" psql -v ON_ERROR_STOP=1 -h "$PGSQL_HOSTNAME" -p "$PGSQL_PORT" \
+            -U "$PGSQL_USER" -d "$PGSQL_DATABASE" -f test/scenario/fixtures.sql
+          CONTRACT_WRITES=1 node --test --test-concurrency=1 --test-timeout=15000 test/scenario/*.test.mjs
 
       - name: Print TypeScript server log
         if: failure()
