@@ -97,6 +97,38 @@ async function run(options = {}) {
       baseUrl: "https://memory.example",
       fetch: async (url, init) => {
         const { pathname, searchParams } = new URL(url);
+        if (pathname === "/mcp") {
+          const request = JSON.parse(init.body);
+          if (request.method === "initialize")
+            return Response.json(
+              {
+                jsonrpc: "2.0",
+                id: request.id,
+                result: {
+                  protocolVersion: "2025-03-26",
+                  capabilities: {},
+                  serverInfo: { name: "memory", version: "1" },
+                },
+              },
+              { headers: { "mcp-session-id": "test-session" } },
+            );
+          if (request.method === "notifications/initialized")
+            return new Response(null, { status: 202 });
+          const { name, arguments: args } = request.params;
+          const docs = options.taskDocuments ?? {};
+          const document = docs[args.external_key];
+          const result =
+            name === "task_document_list"
+              ? document
+                ? [{ id: 1, name: "planner-plan-v1", revision: 1 }]
+                : []
+              : document;
+          return Response.json({
+            jsonrpc: "2.0",
+            id: request.id,
+            result: { content: [{ type: "text", text: JSON.stringify(result) }] },
+          });
+        }
         assert.equal(init.method, "GET");
         assert.equal(pathname, "/api/tasks");
         assert.equal(searchParams.get("instance_id"), instanceId);
@@ -204,6 +236,49 @@ const coordinationBlock = (hash, tickets, omitHash = false) =>
     ticket_assignments: tickets,
   }) +
   "\n```";
+
+function plannerTaskDocument(children, { snapshotChildren = children } = {}) {
+  const ticketSnapshot = plannerTicketSnapshot(snapshotChildren, teamFieldId);
+  const inputSnapshotHash = planDigest(ticketSnapshot);
+  const planTickets = snapshotChildren.map((issue) => ({
+    id: issue.key,
+    dependencies: [],
+    criterion_ids: [],
+    definition_of_done: [],
+    touched_modules: [],
+    routing: { repository: "demo", lane: "human" },
+  }));
+  const data = {
+    schema_version: 1,
+    status: "published",
+    task_key: control.key,
+    control_key: control.key,
+    parent_key: parentKey,
+    request_comment_id: "12",
+    published_comment_id: "20",
+    plan_version: 1,
+    input_snapshot_hash: inputSnapshotHash,
+    ticket_snapshot: ticketSnapshot,
+    plan: {
+      schema_version: 1,
+      plan_version: 1,
+      epic_key: parentKey,
+      input_snapshot_hash: inputSnapshotHash,
+      tickets: planTickets,
+      diff: [],
+      questions: [],
+      assumptions: [],
+    },
+  };
+  return {
+    id: 1,
+    name: "planner-plan-v1",
+    revision: 1,
+    external_key: control.key,
+    source_type: "jira",
+    data,
+  };
+}
 
 // Two-control scan where the first control is an actionable coordinator and
 // the second carries the planner route. Every read beyond the control search,
@@ -601,7 +676,8 @@ test("planner requests preempt coordination before any task or repository read",
   );
   assert.equal(answered.control_key, "RHCLOUD-2");
   assert.deepEqual(answered.new_comments, []);
-  assert.equal(answered.planner_plan.comment_id, "13");
+  assert.equal(answered.planner_plan.comment_id, null);
+  assert.equal(answered.planner_plan.state_missing, true);
   const notFirstLine = project(
     await run({
       comments: [
@@ -627,7 +703,7 @@ test("planner requests preempt coordination before any task or repository read",
   assert.equal((await run({ control: lagged, comments: [plannerCommand("12")] })).status, "skip");
 });
 
-test("planner receipt identity uses the dispatcher-authenticated Jira account", async () => {
+test("only the authenticated Jira bot's planner comment can acknowledge a request", async () => {
   const request = {
     id: "50",
     body: "PLANNER: /coord plan",
@@ -651,6 +727,7 @@ test("planner receipt identity uses the dispatcher-authenticated Jira account", 
   });
   assert.equal(JSON.parse(acknowledged.content).planner, undefined);
   assert.deepEqual(acknowledged.runnerContext, { verifiedJiraAccountId: "authenticated-bot" });
+  assert.equal(JSON.parse(acknowledged.content).projects[0].planner_plan.comment_id, null);
   assert.doesNotMatch(acknowledged.content, /authenticated-bot|another-user/);
 });
 
@@ -660,115 +737,81 @@ test("the preflight fails closed when dispatcher Jira identity cannot be verifie
   assert.match(result.content, /verify Jira bot account/);
 });
 
-test("planner plan reports the newest receipt and whether it covers current tickets", async () => {
+test("planner plan is restored from the task document, not comment payloads", async () => {
   const childIssues = [handedOff, ticket(4), blockedByOtherTeam];
   const digest = planDigest(plannerTicketSnapshot(childIssues, teamFieldId));
-  const assignments = {
-    "RHCLOUD-3": { phase: "phase:01", repository: "demo", dependencies: [] },
-    "RHCLOUD-4": { phase: "phase:02", repository: "demo", dependencies: [] },
-    "RHCLOUD-5": { phase: "phase:03", repository: "demo", dependencies: [] },
-  };
+  const document = plannerTaskDocument(childIssues);
+  const expectedAssignments = Object.fromEntries(
+    childIssues.map(({ key }) => [
+      key,
+      {
+        phase: "phase:01",
+        repository: "demo",
+        lane: "human",
+        dependencies: [],
+        criterion_ids: [],
+        definition_of_done: [],
+        touched_modules: [],
+      },
+    ]),
+  );
 
   const none = project(await run());
-  assert.deepEqual(none.planner_plan, {
-    comment_id: null,
-    assignments: {},
-    current: false,
-    input_snapshot_hash: null,
-    current_snapshot_hash: digest,
-  });
+  assert.equal(none.planner_plan.comment_id, null);
+  assert.deepEqual(none.planner_plan.assignments, {});
+  assert.equal(none.planner_plan.current, false);
+  assert.equal(none.planner_plan.current_snapshot_hash, digest);
   assert.equal(none.planner_plan_current, false);
 
-  const current = project(
+  const restored = project(
     await run({
+      tasks: [task("prior-snapshot")],
+      taskDocuments: { [control.key]: document },
       comments: [
         approval,
-        plannerReceiptComment("20", "12", coordinationBlock(digest, assignments)),
+        // A conflicting legacy payload must not override the stored plan.
+        plannerReceiptComment("21", "12", coordinationBlock("0".repeat(64), {})),
       ],
     }),
   );
-  assert.equal(current.planner_plan_current, true);
-  assert.deepEqual(current.planner_plan, {
+  assert.equal(restored.planner_plan_current, true);
+  assert.deepEqual(restored.planner_plan, {
     comment_id: "20",
-    assignments,
+    assignments: expectedAssignments,
     current: true,
     input_snapshot_hash: digest,
     current_snapshot_hash: digest,
+    plan_version: 1,
     diff: [],
     questions: [],
     assumptions: [],
-    tickets: [],
+    tickets: document.data.plan.tickets,
+    state_missing: false,
+    reinitialization_required: false,
+    reinitialization_action_id: "planner-state-reinit-RHCLOUD-2-797f4206143d",
   });
 
-  // A stale input hash keeps the assignments visible but not current.
-  const staleHash = "0".repeat(64);
+  // The stored document remains visible but is marked stale when live ticket
+  // inputs diverge from its saved snapshot.
+  const olderChildren = [
+    handedOff,
+    ticket(4, { description: "Earlier scope" }),
+    blockedByOtherTeam,
+  ];
   const stale = project(
     await run({
-      comments: [
-        approval,
-        plannerReceiptComment("20", "12", coordinationBlock(staleHash, assignments)),
-      ],
+      tasks: [task("prior-snapshot")],
+      taskDocuments: {
+        [control.key]: plannerTaskDocument(childIssues, { snapshotChildren: olderChildren }),
+      },
     }),
   );
   assert.equal(stale.planner_plan_current, false);
-  assert.equal(stale.planner_plan.input_snapshot_hash, staleHash);
-  assert.deepEqual(stale.planner_plan.assignments, assignments);
-
-  // A parseable block that omits input_snapshot_hash still emits the field
-  // as null (Python dict.get), never drops it from the JSON payload.
-  const missingHashResult = await run({
-    comments: [
-      approval,
-      plannerReceiptComment("20", "12", coordinationBlock(null, assignments, true)),
-    ],
-  });
-  assert.equal(missingHashResult.status, "start");
-  const missingHashPayload = JSON.parse(missingHashResult.content);
-  assert.deepEqual(missingHashPayload.projects[0].planner_plan, {
-    comment_id: "20",
-    assignments,
-    current: false,
-    input_snapshot_hash: null,
-    current_snapshot_hash: digest,
-    diff: [],
-    questions: [],
-    assumptions: [],
-    tickets: [],
-  });
-  assert.match(missingHashResult.content, /"input_snapshot_hash":null/);
-
-  // Invalid phases, unknown repositories, and missing tickets invalidate.
-  for (const invalid of [
-    { ...assignments, "RHCLOUD-4": { phase: "phase:2", repository: "demo" } },
-    { ...assignments, "RHCLOUD-4": { phase: "phase:02", repository: "foreign" } },
-    { "RHCLOUD-3": assignments["RHCLOUD-3"], "RHCLOUD-4": assignments["RHCLOUD-4"] },
-  ]) {
-    const broken = project(
-      await run({
-        comments: [approval, plannerReceiptComment("20", "12", coordinationBlock(digest, invalid))],
-      }),
-    );
-    assert.equal(broken.planner_plan_current, false, JSON.stringify(invalid));
-  }
-
-  // Only the NEWEST receipt counts, however invalid: the coordinator asks
-  // for a fresh plan instead of falling back to an older valid one.
-  const newestWins = project(
-    await run({
-      comments: [
-        approval,
-        plannerReceiptComment("20", "12", coordinationBlock(digest, assignments)),
-        plannerReceiptComment("21", "19"),
-      ],
-    }),
+  assert.equal(
+    stale.planner_plan.input_snapshot_hash,
+    plannerTaskDocument(childIssues, { snapshotChildren: olderChildren }).data.input_snapshot_hash,
   );
-  assert.deepEqual(newestWins.planner_plan, {
-    comment_id: "21",
-    assignments: {},
-    current: false,
-    input_snapshot_hash: null,
-    current_snapshot_hash: digest,
-  });
+  assert.deepEqual(stale.planner_plan.assignments, expectedAssignments);
 });
 
 test("plain questions and planner receipts wake the coordinator", async () => {
@@ -805,7 +848,10 @@ test("plain questions and planner receipts wake the coordinator", async () => {
   );
   assert.equal(woken.first_run, false);
   assert.deepEqual(woken.new_comments, []);
-  assert.equal(woken.planner_plan.comment_id, "13");
+  assert.equal(woken.planner_plan.comment_id, null);
+  assert.deepEqual(woken.planner_plan.assignments, {});
+  assert.equal(woken.planner_plan.state_missing, true);
+  assert.equal(woken.planner_plan.reinitialization_required, true);
 });
 
 test("Python latest snapshot and fingerprint match ADF, normalized assignee and planning fields", async () => {
@@ -905,7 +951,10 @@ const goldenBootstrap = JSON.parse(`
     "comment_id": null,
     "current": false,
     "current_snapshot_hash": "f203933c8c1bbaa03025546c4fb7be7e90863f793e55f8ad70d1169a986e8dc2",
-    "input_snapshot_hash": null
+    "input_snapshot_hash": null,
+    "state_missing": true,
+    "reinitialization_required": false,
+    "reinitialization_action_id": "planner-state-reinit-RHCLOUD-2-9046c0d105f4"
   },
   "planner_plan_current": false,
   "plan_snapshot": {
@@ -981,13 +1030,40 @@ const goldenWake = JSON.parse(`
   "plan_approval_pending": false,
   "plan_change_required": false,
   "planner_plan": {
-    "assignments": {},
-    "comment_id": null,
-    "current": false,
+    "assignments": {
+      "RHCLOUD-3": {
+        "phase": "phase:01",
+        "repository": "demo",
+        "lane": "human",
+        "dependencies": [],
+        "criterion_ids": [],
+        "definition_of_done": [],
+        "touched_modules": []
+      }
+    },
+    "comment_id": "20",
+    "current": true,
     "current_snapshot_hash": "f203933c8c1bbaa03025546c4fb7be7e90863f793e55f8ad70d1169a986e8dc2",
-    "input_snapshot_hash": null
+    "input_snapshot_hash": "f203933c8c1bbaa03025546c4fb7be7e90863f793e55f8ad70d1169a986e8dc2",
+    "plan_version": 1,
+    "diff": [],
+    "questions": [],
+    "assumptions": [],
+    "tickets": [
+      {
+        "id": "RHCLOUD-3",
+        "dependencies": [],
+        "criterion_ids": [],
+        "definition_of_done": [],
+        "touched_modules": [],
+        "routing": { "repository": "demo", "lane": "human" }
+      }
+    ],
+    "state_missing": false,
+    "reinitialization_required": false,
+    "reinitialization_action_id": "planner-state-reinit-RHCLOUD-2-9046c0d105f4"
   },
-  "planner_plan_current": false,
+  "planner_plan_current": true,
   "plan_snapshot": {
     "RHCLOUD-3": {
       "assignee": "",
@@ -1049,8 +1125,14 @@ test("start content is identical to the Fabric Python preflight reference output
     },
   });
   assert.equal(
-    (await parityRun({ control: activeControl, children: [parityChild()], tasks: [stored] }))
-      .status,
+    (
+      await parityRun({
+        control: activeControl,
+        children: [parityChild()],
+        tasks: [stored],
+        taskDocuments: { [control.key]: plannerTaskDocument([parityChild()]) },
+      })
+    ).status,
     "skip",
   );
 
@@ -1058,7 +1140,12 @@ test("start content is identical to the Fabric Python preflight reference output
   // leaves the plan digest untouched, so no plan revision is required.
   const completed = parityChild({ status: { name: "Release Pending" } });
   const woken = project(
-    await parityRun({ control: activeControl, children: [completed], tasks: [stored] }),
+    await parityRun({
+      control: activeControl,
+      children: [completed],
+      tasks: [stored],
+      taskDocuments: { [control.key]: plannerTaskDocument([parityChild()]) },
+    }),
   );
   assert.deepEqual(woken, goldenWake);
   assert.equal(woken.plan_snapshot_hash, bootstrap.plan_snapshot_hash);

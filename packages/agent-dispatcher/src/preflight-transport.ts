@@ -26,7 +26,11 @@ export function createPreflightTransport(options: {
   const memoryPath = memoryBase.pathname.replace(/\/+$/, "").replace(/\/mcp$/, "");
   const proxyBase = options.proxyBaseUrl === undefined ? undefined : parseBase(options.proxyBaseUrl);
 
-  function scopedFetch(base: URL, paths: readonly string[]): PreflightFetch {
+  function scopedFetch(
+    base: URL,
+    paths: readonly string[],
+    exactRoutes: Readonly<Record<string, readonly string[]>> = {},
+  ): PreflightFetch {
     return (rawUrl, init) => {
       const scope = entries.getStore();
       if (scope === undefined) return Promise.reject(new Error("Preflight request requires an active entry"));
@@ -34,8 +38,10 @@ export function createPreflightTransport(options: {
         const signal = init.signal === undefined ? scope.signal : AbortSignal.any([scope.signal, init.signal]);
         signal.throwIfAborted();
         const url = new URL(rawUrl);
-        if (url.origin !== base.origin || url.username || url.password || url.hash ||
-          !paths.some((path) => url.pathname === path || url.pathname.startsWith(`${path}/`))) {
+        const method = (init.method ?? "GET").toUpperCase();
+        const inSubtree = paths.some((path) => url.pathname === path || url.pathname.startsWith(`${path}/`));
+        const inExactRoute = exactRoutes[url.pathname]?.includes(method) ?? false;
+        if (url.origin !== base.origin || url.username || url.password || url.hash || !(inSubtree || inExactRoute)) {
           throw new Error("Preflight request must stay on its configured route");
         }
         const headers = new Headers(init.headers);
@@ -67,7 +73,9 @@ export function createPreflightTransport(options: {
   }
 
   return {
-    memoryFetch: scopedFetch(memoryBase, [`${memoryPath}/api/tasks`]),
+    memoryFetch: scopedFetch(memoryBase, [`${memoryPath}/api/tasks`], {
+      [`${memoryPath}/mcp`]: ["POST", "DELETE"],
+    }),
     gatewayFetch: proxyBase === undefined ? undefined : scopedFetch(proxyBase,
       ["jira", "github", "gitlab"].map((route) => `${proxyBase.pathname.replace(/\/+$/, "")}/${route}`)),
     async runEntry<T>(operation: () => Promise<T>, signal: AbortSignal | undefined, timeoutMs: number): Promise<T> {

@@ -64,6 +64,11 @@ parameters:
     mux :8454). The executor :9090 listener serves gRPC + HTTP
     regardless of this flag. Default false until rollout.
   value: "false"
+- name: AGENT_HTTP_REGISTRY_GATEWAY_ENABLED
+  description: >
+    Opt-in for Skopeo registry mirror and signature routes. Requires the
+    oauth-services settings in docs/redhat-registry-proxy.md.
+  value: "false"
 - name: SERVICE_GATEWAY_URL
   description: >
     Public hostname of the services gateway Route; empty means
@@ -468,6 +473,7 @@ objects:
         # Services gateway auth sidecar: TokenReview + token-mint SAR,
         # same contract as the model-gateway sidecar. Proxies to the
         # loopback mux :8454; returns 502 while the gateway is disabled.
+        # Registry mirror exemptions are added only by enabling deployments.
         - name: oauth-services
           image: registry.redhat.io/openshift4/ose-oauth-proxy-rhel9:v4.18.0-202506230505.p0.gcbd44ad.assembly.stream.el9
           ports:
@@ -641,6 +647,8 @@ objects:
           # HTTP) always runs. Auth lives in the oauth-services sidecar.
           - name: AGENT_HTTP_GATEWAY_ENABLED
             value: ${AGENT_HTTP_GATEWAY_ENABLED}
+          - name: AGENT_HTTP_REGISTRY_GATEWAY_ENABLED
+            value: ${AGENT_HTTP_REGISTRY_GATEWAY_ENABLED}
           # HTTP /metrics avoids Squid logging TCP kubelet probes as
           # DENIED error:transaction-end-before-headers (TCP:3128).
           livenessProbe:

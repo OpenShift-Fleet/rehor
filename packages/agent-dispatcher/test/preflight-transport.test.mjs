@@ -107,6 +107,19 @@ test("gateway injection is confined to configured origin and subtree boundaries"
   assert.deepEqual(outside.requests, []);
 });
 
+test("memory transport allows authenticated MCP lifecycle calls only at the exact endpoint", async (t) => {
+  const fixture = await gateway(t, (_req, res) => json(res, {}));
+  const transport = createPreflightTransport({ memoryBaseUrl: `${fixture.baseUrl}/mcp`, token });
+  await transport.runEntry(async () => {
+    await transport.memoryFetch(`${fixture.baseUrl}/mcp`, { method: "POST" });
+    await transport.memoryFetch(`${fixture.baseUrl}/mcp`, { method: "DELETE" });
+    await assert.rejects(transport.memoryFetch(`${fixture.baseUrl}/mcp`, { method: "GET" }), /configured route/);
+    await assert.rejects(transport.memoryFetch(`${fixture.baseUrl}/mcp/other`, { method: "POST" }), /configured route/);
+  }, undefined, 2_000);
+  assert.deepEqual(fixture.requests.map(({ url }) => url), ["/mcp", "/mcp"]);
+  assert.ok(fixture.requests.every(({ authorization }) => authorization === `Bearer ${token}`));
+});
+
 test("redirect following cannot send gateway credential to another origin or off-route path", async (t) => {
   const outside = await gateway(t, (_req, res) => json(res, {}));
   const fixture = await gateway(t, (req, res) => {
