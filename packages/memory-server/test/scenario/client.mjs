@@ -71,6 +71,7 @@ export async function subscribe(
         { type, data, timestamp: "<timestamp>" },
       );
     },
+    assertEmpty: () => assert.deepEqual(events, []),
     close: () => socket.close(),
   };
 }

@@ -55,18 +55,26 @@ Set `UPDATE_GOLDEN=1` to regenerate the tool list.
 ## Write scenarios
 
 Both servers run the same MCP, REST, and `/ws` scenarios. Use a fresh disposable
-PostgreSQL database: start one server, run the read-only contracts, then load the
-fixtures (staged reports and notifications the scenarios cannot create through the
-ported APIs, and a test-only lock race trigger). Use the same `JIRA_URL` and
-`UPLOAD_MEMORY_PASSWORD` settings for the server and test process. Set a nonempty
-upload password to exercise authorized bulk uploads. Run scenario files serially
-so their `/ws` events don't interleave.
-TypeScript caps `POST /api/memories/upload` at 64 MiB (HTTP 413); Python has no app-level limit.
+PostgreSQL database per server. Keep `SLACK_WEBHOOK_URL` unset and set
+`TRUSTED_BOT_ACCOUNTS=' , Integration-Bot[bot] , '` before starting the server.
+Use the same `JIRA_URL`, `INSTANCE_NAVIGATION`, `UPLOAD_MEMORY_PASSWORD`, and
+database settings for the server and tests (see
+`.github/workflows/memory-server-contract.yml`). Set a nonempty upload password
+to exercise authorized bulk uploads. Run the read-only contracts first, then
+load the fixtures (staged reports and notifications the scenarios cannot create
+through the ported APIs, and a test-only lock race trigger) and run scenario
+files serially so their `/ws` events don't interleave. From the repository root:
 
 ```sh
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f packages/memory-server/test/scenario/fixtures.sql
 CONTRACT_WRITES=1 node --test --test-concurrency=1 --test-timeout=15000 packages/memory-server/test/scenario/*.test.mjs
 ```
+
+Slack scenarios supply a `webhook_url` served by an in-process loopback HTTP
+fixture. The Slack timeout case takes about 10 seconds per server. Org member
+scenarios use the configured trusted bot. Konflux uses fake HTTP responses in
+`test/unit/konflux-tools.test.mjs`; no proxy, test CA, or real timeout wait.
+TypeScript caps `POST /api/memories/upload` at 64 MiB (HTTP 413); Python has no app-level limit.
 
 ## Session coordination parity
 
@@ -97,3 +105,13 @@ TypeScript does not emulate Python's permissive base64, timestamp, or integer
 spellings, driver/validation wording, exact integers outside JS's safe range,
 or the absence of an app-level upload limit (TypeScript caps cycle-run POST
 bodies at 32 MiB).
+
+## Integration security divergences from Python
+
+- Slack tool schemas always advertise `webhook_url: null`; omitted or null inputs resolve `SLACK_WEBHOOK_URL` at execution so credentials never appear in `tools/list`.
+- Unparseable Konflux URLs return `{error: "could not parse details_url"}` without echoing the input, which may contain credentials.
+- Konflux sends KubeArchive requests only for exact, case-insensitive cluster hosts in `KONFLUX_ALLOWED_CLUSTERS` (comma-separated; defaults to `stone-prd-rh01.pg1f.p1.openshiftapps.com` when unset).
+- KubeArchive HTTP errors keep `HTTP <status>`, the `message` field (empty), and `isError: false`; failed-step logs keep `[log fetch failed: HTTP <status>]`. Upstream error bodies can contain credentials and are never included.
+
+Slack failure reasons keep `Webhook error:` and any HTTP status, but omit the
+request URL and raw client exception. Python remains the only deployed server.

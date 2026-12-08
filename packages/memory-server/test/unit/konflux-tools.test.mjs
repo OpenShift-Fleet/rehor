@@ -122,6 +122,28 @@ test("Konflux rejects empty and unparseable details URLs without echoing the inp
   tool.expectGets();
 });
 
+test("Konflux rejects clusters outside the allowlist without a request", async (t) => {
+  const tool = setup(t, [Response.json({ items: [] })]);
+  assert.deepEqual(
+    await tool.call({ details_url: detailsUrl.replace(cluster, `unlisted.${cluster}`) }),
+    { error: "unsupported Konflux cluster" },
+  );
+  tool.expectGets();
+});
+
+test("Konflux matches allowlisted cluster hosts case-insensitively", async (t) => {
+  const tool = setup(t, [Response.json({ items: [] })]);
+  assert.deepEqual(
+    await tool.call({ details_url: detailsUrl.replace(cluster, cluster.toUpperCase()) }),
+    {
+      pipelinerun: "build?test=1",
+      namespace: "tenant",
+      error: "No TaskRuns found for this PipelineRun",
+    },
+  );
+  tool.expectGets(taskRunsUrl);
+});
+
 test("Konflux reports an empty run", async (t) => {
   const tool = setup(t, [Response.json({ items: [] })]);
   assert.deepEqual(await tool.call(), {

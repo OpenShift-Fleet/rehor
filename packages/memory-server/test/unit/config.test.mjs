@@ -84,6 +84,21 @@ test("integration config reads secrets and normalizes the configured bot account
   assert.deepEqual([...config.trustedBotAccounts], ["bot[bot]", "second[bot]"]);
 });
 
+for (const [name, value, expected] of [
+  ["defaults when unset", undefined, ["stone-prd-rh01.pg1f.p1.openshiftapps.com"]],
+  [
+    "normalizes the configured list",
+    " Alpha.example.test, , BETA.example.test, ",
+    ["alpha.example.test", "beta.example.test"],
+  ],
+  ["allows no clusters when explicitly empty", " , , ", []],
+]) {
+  test(`Konflux cluster allowlist ${name}`, () => {
+    const config = loadConfig({ ...credentials, KONFLUX_ALLOWED_CLUSTERS: value });
+    assert.deepEqual(config.konfluxClusters, new Set(expected));
+  });
+}
+
 test("static assets default to the Python tree; STATIC_DIR can override it", () => {
   assert.equal(
     loadConfig(credentials).staticDir,
