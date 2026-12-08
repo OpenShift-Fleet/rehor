@@ -14,6 +14,28 @@ export async function connect(headers) {
   await client.connect(transport);
   return {
     call: (name, args) => client.callTool({ name, arguments: args }, undefined, { timeout: 3000 }),
+    async raw(body, headers = {}) {
+      const response = await fetch(new URL("/mcp", mainUrl), {
+        method: "POST",
+        headers: {
+          accept: "application/json, text/event-stream",
+          "content-type": "application/json",
+          "mcp-protocol-version": transport.protocolVersion,
+          ...(transport.sessionId && { "mcp-session-id": transport.sessionId }),
+          ...headers,
+        },
+        body,
+        signal: AbortSignal.timeout(3000),
+      });
+      const text = await response.text();
+      const sse = text.split(/\r?\n/).find((line) => line.startsWith("data: {"));
+      const json = sse
+        ? sse.slice(6)
+        : response.headers.get("content-type")?.includes("application/json")
+          ? text
+          : undefined;
+      return { response, text, message: json ? JSON.parse(json) : undefined };
+    },
     async close() {
       try {
         await transport.terminateSession();
