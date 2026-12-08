@@ -24,7 +24,8 @@ uv run --frozen python ../packages/memory-server/scripts/generate-embedding-gold
 
 Black-box HTTP tests for a running memory server. CI runs the full suite
 against Python with an empty database and the supported subset against TypeScript,
-including `/api/tasks` and the normalized tool golden subset (`MCP_GOLDEN_SUBSET=1`).
+including `/api/tasks`, `/api/locks`, `/api/session-registry`, and the normalized
+tool golden subset (`MCP_GOLDEN_SUBSET=1`).
 These tests do not write server data.
 
 Start PostgreSQL with pgvector, export `DATABASE_URL` and `READONLY_API_KEY`,
@@ -60,3 +61,12 @@ files serially so their `/ws` events don't interleave.
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f packages/memory-server/test/scenario/fixtures.sql
 CONTRACT_WRITES=1 node --test --test-concurrency=1 --test-timeout=15000 packages/memory-server/test/scenario/*.test.mjs
 ```
+
+## Session coordination parity
+
+Locks and registry are served only on the main port (8080). The dispatcher
+reads status codes and response fields, not `error` text. PostgreSQL decides
+lock expiry and takeover. As in Python, valid attempts emit `/ws` events even
+on contention or no-op writes, including registry updates for missing runs.
+TypeScript accepts only hyphenated UUIDs and uses normal JS JSON number handling
+rather than preserving Python's integer and float spellings.

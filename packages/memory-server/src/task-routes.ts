@@ -3,6 +3,7 @@ import type { Pool } from "pg";
 import { isObject, pythonTruthy } from "./artifacts.js";
 import type { createEventBus } from "./events.js";
 import { createLogger } from "./log.js";
+import { configureRawBodyRoutes } from "./rest-routes.js";
 import { archiveTask, TaskArchiveError } from "./task-archive.js";
 import { activeStatuses, restoredStatus, type TaskRow, taskFields } from "./task-rows.js";
 
@@ -94,15 +95,7 @@ export function mountTaskRoutes(
   bus: ReturnType<typeof createEventBus>,
 ): void {
   app.register(async (routes) => {
-    // Starlette attempts JSON decoding regardless of Content-Type and ignores malformed bodies.
-    routes.removeAllContentTypeParsers();
-    routes.addContentTypeParser("*", { parseAs: "string" }, (_request, body, done) =>
-      done(null, body),
-    );
-    routes.setErrorHandler((error, _request, reply) => {
-      logger.error("Task request failed", error);
-      return reply.code(500).type("text/plain; charset=utf-8").send("Internal Server Error");
-    });
+    configureRawBodyRoutes(routes, (error) => logger.error("Task request failed", error));
     routes.get("/api/tasks", (request) => listTasks(pool, params(request)));
     routes.delete<{ Params: { "*": string } }>("/api/tasks/*", async (request, reply) => {
       const external_key = request.params["*"];
