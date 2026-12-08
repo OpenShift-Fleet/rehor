@@ -13,6 +13,7 @@ import { registerProgressTools } from "./progress-tools.js";
 import { createReadonlyServer } from "./readonly.js";
 import { mountStatusRoutes } from "./status-routes.js";
 import { registerStatusTools } from "./status-tools.js";
+import { registerTaskDocumentTools } from "./task-document-tools.js";
 import { mountTaskRoutes } from "./task-routes.js";
 import { registerTaskTools } from "./task-tools.js";
 import { createToolRegistry } from "./tools.js";
@@ -85,6 +86,7 @@ async function main(): Promise<void> {
     registerTaskTools(tools, pool, bus);
     registerStatusTools(tools, pool, bus);
     registerProgressTools(tools, pool, bus);
+    registerTaskDocumentTools(tools, pool);
     mountMcp(app, tools);
     mountTaskRoutes(app, pool, bus);
     mountStatusRoutes(app, pool, bus);

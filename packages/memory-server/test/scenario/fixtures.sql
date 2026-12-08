@@ -33,3 +33,13 @@ FROM tasks WHERE external_key = 'progress-task';
 INSERT INTO cycle_runs (task_id, instance_id, progress, created_at)
 SELECT id, 'progress-bot', '{"last_step":"expired"}', NOW() - (n || ' hours')::interval
 FROM tasks CROSS JOIN generate_series(3, 52) AS n WHERE external_key = 'progress-task';
+
+-- Seed without task events: the task and document suites run in parallel.
+INSERT INTO tasks (external_key, source_type, status, instance_id)
+VALUES ('document-scenario', 'jira', 'done', 'document-fixtures'),
+       ('document-scenario', 'manual', 'archived', 'document-fixtures');
+
+-- A Python writer can store integers outside JS's safe range.
+INSERT INTO task_documents (task_id, name, data)
+SELECT id, 'python-number', '9007199254740993'::jsonb
+FROM tasks WHERE external_key = 'document-scenario' AND source_type = 'manual';
