@@ -72,6 +72,37 @@ test("MCP tools/list matches the agent-facing golden", async () => {
   assert.deepEqual(JSON.parse(json), JSON.parse(readFileSync(golden, "utf8")));
 });
 
+test("MCP tools/list matches the golden subset", {
+  skip: process.env.MCP_GOLDEN_SUBSET !== "1",
+}, async () => {
+  const expected = new Map(
+    JSON.parse(readFileSync(golden, "utf8")).map((tool) => [tool.name, tool]),
+  );
+  const { tools } = await client.listTools();
+  const names = new Set(tools.map((tool) => tool.name));
+  for (const name of [
+    "bot_status_update",
+    "progress_load",
+    "progress_store",
+    "task_add",
+    "task_check_capacity",
+    "task_get",
+    "task_list",
+    "task_remove",
+    "task_update",
+  ]) {
+    assert.ok(names.has(name), `${name} is missing`);
+  }
+  assert.ok(!names.has("task_outcome_report"));
+  for (const tool of tools) {
+    assert.deepEqual(
+      JSON.parse(JSON.stringify(normalizeTool(tool))),
+      expected.get(tool.name),
+      tool.name,
+    );
+  }
+});
+
 for (const [name, request, status] of [
   [
     "invalid tool argument",

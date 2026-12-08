@@ -12,7 +12,7 @@ import {
 import type { FastifyInstance } from "fastify";
 import { createLogger } from "./log.js";
 import { recordMcpRequest } from "./metrics.js";
-import { createToolRegistry } from "./tools.js";
+import type { createToolRegistry } from "./tools.js";
 
 const legacyVersion = "2025-11-25";
 const modernVersion = "2026-07-28";
@@ -61,7 +61,7 @@ async function sanitizeRejection(response: Response): Promise<Response> {
   );
 }
 
-export function mountMcp(app: FastifyInstance, tools = createToolRegistry()): void {
+export function mountMcp(app: FastifyInstance, tools: ReturnType<typeof createToolRegistry>): void {
   const makeServer = (version: string) => {
     const server = new Server(
       { name: "Bot Memory", version: "0.0.0" },

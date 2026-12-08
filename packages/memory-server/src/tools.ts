@@ -7,6 +7,7 @@ import {
 } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { createLogger } from "./log.js";
+import { coerceArgs, formatArgIssues } from "./tool-input.js";
 
 const logger = createLogger("bot_memory_server.tools");
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -21,27 +22,16 @@ export function resolveInstanceId(headers: Headers): string | undefined {
   }
 }
 
-const defaultIssueMessage = z.locales.en().localeError;
-
-type InputSchema = z.core.JSONSchema.BaseSchema;
-
-// Only include path segments described by the schema, never record/unknown keys.
-function safePath(path: readonly PropertyKey[], schema: InputSchema): string {
-  const segments: string[] = [];
-  let current = schema;
-  for (const key of path) {
-    const next =
-      typeof key === "number"
-        ? ((Array.isArray(current.prefixItems) ? current.prefixItems[key] : undefined) ??
-          current.items)
-        : typeof key === "string" && current.properties && Object.hasOwn(current.properties, key)
-          ? current.properties[key]
-          : undefined;
-    if (typeof next !== "object" || next === null || Array.isArray(next)) break;
-    segments.push(String(key));
-    current = next;
-  }
-  return segments.join(".");
+export function toolResult(value: object | null, wrap = false): CallToolResult {
+  return {
+    isError: false,
+    content:
+      value === null || (Array.isArray(value) && value.length === 0)
+        ? []
+        : [{ type: "text", text: JSON.stringify(value) }],
+    structuredContent: wrap ? { result: value } : value,
+    ...(wrap && { _meta: { fastmcp: { wrap_result: true } } }),
+  };
 }
 
 export function createToolRegistry() {
@@ -67,23 +57,17 @@ export function createToolRegistry() {
         description,
         inputSchema: inputSchema as ListToolsResult["tools"][number]["inputSchema"],
         async call(input, headers) {
-          // The en locale needs input to name the received type; we never emit the input itself.
-          const parsed = await schema.safeParseAsync(input, { reportInput: true });
+          const parsed = await schema.safeParseAsync(coerceArgs(input, inputSchema), {
+            reportInput: true,
+          });
           if (!parsed.success) {
-            const details = parsed.error.issues.map((issue) => {
-              const path = safePath(issue.path, inputSchema);
-              // Built-in diagnostics describe schema constants and types, not caller values.
-              // The exception is the strict-object diagnostic, which lists unknown keys.
-              const message =
-                issue.code === "unrecognized_keys"
-                  ? "Unrecognized key(s)"
-                  : defaultIssueMessage(issue as z.core.$ZodRawIssue);
-              return `${path ? `${path}: ` : ""}${message} [${issue.code}]`;
-            });
             return {
               isError: true,
               content: [
-                { type: "text", text: `Invalid arguments for tool ${name}: ${details.join("; ")}` },
+                {
+                  type: "text",
+                  text: `Invalid arguments for tool '${name}': ${formatArgIssues(parsed.error.issues)}`,
+                },
               ],
             };
           }
@@ -91,7 +75,7 @@ export function createToolRegistry() {
             return await handler(parsed.data, headers);
           } catch (error) {
             const message = `Error calling tool '${name}'`;
-            logger.error(message, error);
+            logger.error(message, error instanceof Error ? (error.cause ?? error) : error);
             const detail = error instanceof Error ? error.message : String(error);
             return { isError: true, content: [{ type: "text", text: `${message}: ${detail}` }] };
           }

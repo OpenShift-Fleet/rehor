@@ -1,0 +1,35 @@
+-- Reports and Slack notifications are written by tools outside this port.
+INSERT INTO tasks (external_key, source_type, status, instance_id)
+VALUES ('staged-report', 'jira', 'done', 'scenario-fixtures'),
+       ('rest-report', 'jira', 'done', 'scenario-fixtures'),
+       ('stale-report', 'jira', 'done', 'scenario-fixtures'),
+       ('invalid-report', 'jira', 'done', 'scenario-fixtures');
+
+WITH reports AS (
+    INSERT INTO task_outcome_reports (task_id, decision, confidence, reason, reporting_cycle_id, evidence)
+    SELECT id, 'accepted', 'conclusive', 'Verified completion', 2147483648,
+           CASE WHEN external_key = 'invalid-report' THEN '{}'::jsonb ELSE '[]'::jsonb END
+    FROM tasks WHERE instance_id = 'scenario-fixtures'
+    RETURNING id, task_id
+)
+UPDATE tasks SET outcome_report_id = reports.id FROM reports WHERE tasks.id = reports.task_id;
+
+INSERT INTO slack_notifications (external_key, source_type, event_type, message, sent_at)
+VALUES ('staged-report', 'jira', 'old', 'Old message', '2025-01-02 03:04:05+00'),
+       ('staged-report', 'manual', 'pr_created', 'PR opened', '2025-01-02 03:04:06.123456+00');
+
+INSERT INTO tasks (external_key, source_type, status, instance_id)
+VALUES ('status-working', 'jira', 'in_progress', 'Řehoř Hrubý z Jelení'),
+       ('status-review', 'jira', 'pr_open', 'Řehoř Hrubý z Jelení'),
+       ('status-changes', 'jira', 'pr_changes', 'Řehoř Hrubý z Jelení'),
+       ('status-done', 'jira', 'done', 'Řehoř Hrubý z Jelení'),
+       ('progress-task', 'github', 'done', NULL);
+
+-- Seed closed and expired check-ins without the cycle completion API.
+INSERT INTO cycle_runs (task_id, instance_id, transcript, progress, created_at)
+SELECT id, 'progress-bot', 'closed', '{"last_step":"closed"}', NOW() - INTERVAL '1 hour'
+FROM tasks WHERE external_key = 'progress-task';
+
+INSERT INTO cycle_runs (task_id, instance_id, progress, created_at)
+SELECT id, 'progress-bot', '{"last_step":"expired"}', NOW() - (n || ' hours')::interval
+FROM tasks CROSS JOIN generate_series(3, 52) AS n WHERE external_key = 'progress-task';

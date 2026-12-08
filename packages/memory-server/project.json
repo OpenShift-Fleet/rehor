@@ -10,6 +10,14 @@
         "cwd": "packages/memory-server"
       }
     },
+    "fetch-model": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "node scripts/fetch-model.mjs",
+        "cwd": "packages/memory-server"
+      }
+    },
     "test": {
       "executor": "nx:run-commands",
       "dependsOn": ["build"],

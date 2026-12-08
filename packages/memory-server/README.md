@@ -6,11 +6,26 @@ Build from the repository root with `npm exec -- nx run @rehor/memory-server:bui
 Set `STATIC_DIR` to serve a local dashboard build. Run unit tests with
 `npm exec -- nx run @rehor/memory-server:test`.
 
+## Embeddings
+
+Run `npm exec -- nx run @rehor/memory-server:fetch-model` before unit tests to
+exercise Python parity. The fetch script verifies the pinned model files in
+`packages/memory-server/model`. Set `MODEL_DIR` to an absolute path to override
+that directory for both the fetch and the offline runtime. Parity skips locally
+if the directory is absent; CI requires it.
+
+To regenerate the Python reference vectors, run from `memory-server/`:
+
+```sh
+uv run --frozen python ../packages/memory-server/scripts/generate-embedding-golden.py
+```
+
 ## Contract tests
 
 Black-box HTTP tests for a running memory server. CI runs the full suite
-against Python with an empty database and the `/health` and `/metrics` tests
-against TypeScript. The suite does not write server data.
+against Python with an empty database and the supported subset against TypeScript,
+including `/api/tasks` and the normalized tool golden subset (`MCP_GOLDEN_SUBSET=1`).
+These tests do not write server data.
 
 Start PostgreSQL with pgvector, export `DATABASE_URL` and `READONLY_API_KEY`,
 then start the Python server from `memory-server/`:
@@ -32,3 +47,15 @@ overrides: `MEMORY_SERVER_URL` (`http://localhost:8080`),
 `MEMORY_SERVER_READONLY_URL` (`http://localhost:8081`), and
 `MEMORY_SERVER_METRICS_URL` (`http://localhost:9091`).
 Set `UPDATE_GOLDEN=1` to regenerate the tool list.
+
+## Write scenarios
+
+Both servers run the same MCP, REST, and `/ws` scenarios. Use a fresh disposable
+PostgreSQL database: start one server, run the read-only contracts, then seed
+reports and notifications the scenarios cannot create through the ported APIs.
+Use the same `JIRA_URL` setting for the server and test process.
+
+```sh
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f packages/memory-server/test/scenario/fixtures.sql
+CONTRACT_WRITES=1 node --test --test-timeout=15000 packages/memory-server/test/scenario/*.test.mjs
+```

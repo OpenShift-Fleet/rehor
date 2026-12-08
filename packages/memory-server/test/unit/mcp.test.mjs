@@ -9,9 +9,14 @@ import {
 } from "@modelcontextprotocol/server";
 import fastify from "fastify";
 import { z } from "zod";
+import { createEventBus } from "../../dist/events.js";
 import { setupLogging } from "../../dist/log.js";
 import { mountMcp } from "../../dist/mcp.js";
 import { recordRequest, registry } from "../../dist/metrics.js";
+import { registerProgressTools } from "../../dist/progress-tools.js";
+import { mountTaskRoutes } from "../../dist/task-routes.js";
+import { registerTaskTools } from "../../dist/task-tools.js";
+import { coerceArgs } from "../../dist/tool-input.js";
 import { createToolRegistry, resolveInstanceId } from "../../dist/tools.js";
 
 const legacy = "2025-11-25";
@@ -49,9 +54,83 @@ async function post(url, body, headers = {}) {
   return { response, message: raw ? JSON.parse(sse ? sse.slice(6) : raw) : undefined };
 }
 
+test("boolean argument coercion accepts agent spellings and leaves other fields alone", () => {
+  const schema = z.toJSONSchema(z.strictObject({ flag: z.boolean(), label: z.string() }));
+  for (const [flag, expected] of [
+    ["true", true],
+    ["YeS", true],
+    [1, true],
+    ["off", false],
+    [0, false],
+    [fixture, fixture],
+  ]) {
+    assert.deepEqual(coerceArgs({ flag, label: "true" }, schema), {
+      flag: expected,
+      label: "true",
+    });
+  }
+});
+
+test("integer argument coercion only accepts signed or unsigned digit strings for integer fields", () => {
+  const schema = z.toJSONSchema(
+    z.strictObject({
+      id: z.int32().nullable().default(null),
+      limit: z.int().default(5),
+      label: z.string(),
+      number: z.number(),
+      union: z.union([z.string(), z.int()]),
+    }),
+    { io: "input" },
+  );
+  assert.deepEqual(
+    coerceArgs({ id: "5", limit: "-1", label: "1", number: "2", union: "3" }, schema),
+    {
+      id: 5,
+      limit: -1,
+      label: "1",
+      number: "2",
+      union: "3",
+    },
+  );
+  assert.deepEqual(coerceArgs({ id: "+5", limit: "0" }, schema), { id: 5, limit: 0 });
+  for (const id of ["1_000", "1.0", " 5 ", "5\n", "٥", true, false, null]) {
+    assert.deepEqual(coerceArgs({ id }, schema), { id });
+  }
+});
+
+test("progress validates int4 bounds and timestamps before touching the database", async (t) => {
+  const tools = createToolRegistry();
+  const query = t.mock.fn();
+  registerProgressTools(tools, { query }, createEventBus());
+  const app = fastify();
+  mountMcp(app, tools);
+  const address = await app.listen({ host: "127.0.0.1", port: 0 });
+  t.after(() => app.close());
+  const url = `${address}/mcp`;
+  const { response } = await post(url, init);
+  const headers = { "mcp-session-id": response.headers.get("mcp-session-id") };
+  for (const [name, field, value] of [
+    ["progress_load", "task_id", "2147483648"],
+    ["progress_store", "task_id", -2147483649],
+    ["progress_store", "tool_calls", 2147483648],
+    ["progress_store", "tokens_used", -2147483649],
+    ["progress_store", "started_at", fixture],
+    ["progress_store", "finished_at", "2024-W01-1T00:00:00Z"],
+  ]) {
+    const args = { ...(name === "progress_store" && { instance_id: "unit" }), [field]: value };
+    const { message } = await post(url, rpc("tools/call", { name, arguments: args }), headers);
+    assert.equal(message.result.isError, true);
+    assert.ok(
+      message.result.content[0].text.startsWith(`Invalid arguments for tool '${name}': ${field}:`),
+    );
+  }
+  assert.equal(query.mock.callCount(), 0);
+});
+
 test("both MCP eras sanitize tool and envelope errors and count protocol versions", {
   timeout: 10000,
 }, async (t) => {
+  registry.resetMetrics();
   const logs = [];
   for (const stream of [process.stdout, process.stderr]) {
     t.mock.method(stream, "write", (line) => {
@@ -70,6 +149,9 @@ test("both MCP eras sanitize tool and envelope errors and count protocol version
       flavor: z.enum(["plain", "sweet"]).optional(),
       nested: z.strictObject({ flag: z.boolean() }),
       labels: z.record(z.string(), z.number()).optional(),
+      title: z.string(),
+      metadata: z.record(z.string(), z.unknown()).optional(),
+      quantity: z.union([z.number(), z.null()]).optional(),
     }),
     handler(args, headers) {
       if (args.count === -1) throw new Error(handlerError);
@@ -106,7 +188,7 @@ test("both MCP eras sanitize tool and envelope errors and count protocol version
           ? { ...modernHeaders, "mcp-method": "tools/call", "mcp-name": name, ...extra }
           : { ...legacyHeaders, ...extra },
       );
-    const valid = { count: 1, nested: { flag: true } };
+    const valid = { count: 1, nested: { flag: true }, title: "Fixture" };
     const ok = await call("fixture", valid, { [instanceHeader]: fromWire("記録") });
     assert.equal(ok.message.result.content[0].text, "記録");
     assert.equal(ok.response.headers.get("mcp-session-id"), version === legacy ? session : null);
@@ -116,16 +198,30 @@ test("both MCP eras sanitize tool and envelope errors and count protocol version
       flavor: fixture,
       nested: { flag: fixture, [fixture]: fixture },
       labels: { [fixture]: fixture },
+      metadata: fixture,
+      quantity: fixture,
       [fixture]: fixture,
+      [`${fixture}-second`]: fixture,
     });
     assert.equal(bad.response.status, 200);
     assert.equal(bad.message.result.isError, true);
     const detail = bad.message.result.content[0].text;
-    assert.match(detail, /count: Invalid input: expected number, received string \[invalid_type\]/);
-    assert.match(detail, /flavor: Invalid option: expected one of "plain"\|"sweet"/);
-    assert.match(detail, /nested\.flag: Invalid input: expected boolean, received string/);
-    assert.match(detail, /labels: Invalid input: expected number, received string/);
-    assert.match(detail, /Unrecognized key/);
+    assert.equal(
+      detail,
+      "Invalid arguments for tool 'fixture': " +
+        [
+          "count: expected number",
+          "flavor: expected one of 'plain', 'sweet'",
+          "nested: expected boolean",
+          "<extra-key>: unexpected argument",
+          "labels: expected number",
+          "title: required",
+          "metadata: expected object",
+          "quantity: invalid value",
+          "<extra-key>: unexpected argument",
+          "<extra-key>: unexpected argument",
+        ].join("; "),
+    );
     const unknown = await call(fixture, valid);
     assert.deepEqual(unknown.message.error, {
       code: -32602,
@@ -250,6 +346,51 @@ test("both MCP eras sanitize tool and envelope errors and count protocol version
   );
 });
 
+test("task failures log the original DB stack once per request without exposing it", async (t) => {
+  const error = Object.assign(new Error("fixture DB failure"), { code: "XX000" });
+  const pool = {
+    async query() {
+      throw error;
+    },
+  };
+  const logs = [];
+  const write = process.stdout.write;
+  t.mock.method(process.stdout, "write", function (line, ...args) {
+    if (typeof line !== "string" || !line.startsWith("{")) return write.call(this, line, ...args);
+    logs.push(JSON.parse(line));
+    return true;
+  });
+  const app = fastify();
+  const bus = createEventBus();
+  const tools = createToolRegistry();
+  registerTaskTools(tools, pool, bus);
+  mountMcp(app, tools);
+  mountTaskRoutes(app, pool, bus);
+  const address = await app.listen({ host: "127.0.0.1", port: 0 });
+  t.after(() => app.close());
+
+  const url = `${address}/mcp`;
+  const { response } = await post(url, init);
+  const { message } = await post(url, rpc("tools/call", { name: "task_list" }), {
+    "mcp-session-id": response.headers.get("mcp-session-id"),
+  });
+  assert.equal(message.result.isError, true);
+  assert.deepEqual(message.result.content, [
+    { type: "text", text: "Error calling tool 'task_list': Internal Server Error" },
+  ]);
+  const rest = await app.inject("/api/tasks");
+  assert.equal(rest.statusCode, 500);
+  assert.equal(rest.headers["content-type"], "text/plain; charset=utf-8");
+  assert.equal(rest.body, "Internal Server Error");
+  assert.deepEqual(
+    logs.filter((log) => log.level === "ERROR").map(({ logger, exc_info }) => [logger, exc_info]),
+    [
+      ["bot_memory_server.tools", error.stack],
+      ["bot_memory_server.api", error.stack],
+    ],
+  );
+});
+
 test("shutdown drains an open legacy MCP session stream", { timeout: 5000 }, async (t) => {
   const app = fastify();
   const opened = Promise.withResolvers();
@@ -262,7 +403,7 @@ test("shutdown drains an open legacy MCP session stream", { timeout: 5000 }, asy
       return result;
     });
   });
-  mountMcp(app);
+  mountMcp(app, createToolRegistry());
   const address = await app.listen({ host: "127.0.0.1", port: 0 });
   t.after(() => app.close());
   const url = `${address}/mcp`;
