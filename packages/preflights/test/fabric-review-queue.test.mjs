@@ -316,12 +316,16 @@ test("informational participant-feedback ledger records restore independently of
   const invalidFinding = await run({
     task: tracked,
     reviewBody: ledgerBody({
-      findings: [addressed("F1"), addressed("F2"), {
-        id: "F3",
-        status: "informational",
-        severity: "suggestion",
-        source_dimensions: [],
-      }],
+      findings: [
+        addressed("F1"),
+        addressed("F2"),
+        {
+          id: "F3",
+          status: "informational",
+          severity: "suggestion",
+          source_dimensions: [],
+        },
+      ],
     }),
   });
   assert.equal(invalidFinding.status, "error");
