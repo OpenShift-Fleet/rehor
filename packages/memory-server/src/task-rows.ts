@@ -68,14 +68,18 @@ export function taskFields(row: TaskRow) {
   };
 }
 
+export function mcpTimestamp(timestamp: string): string {
+  return timestamp.replace(/\+00:00$/, "Z");
+}
+
 export function mcpTask(row: TaskRow) {
   const task = taskFields(row);
   return {
     ...task,
     artifacts: z.array(object).parse(task.artifacts),
     metadata: taskMetadata(row),
-    created_at: task.created_at.replace(/\+00:00$/, "Z"),
-    last_addressed: task.last_addressed.replace(/\+00:00$/, "Z"),
+    created_at: mcpTimestamp(task.created_at),
+    last_addressed: mcpTimestamp(task.last_addressed),
   };
 }
 

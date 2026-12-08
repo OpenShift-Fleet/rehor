@@ -14,6 +14,8 @@ exercise Python parity. The fetch script verifies the pinned model files in
 that directory for both the fetch and the offline runtime. Parity skips locally
 if the directory is absent; CI requires it.
 
+The embedding map uses a small, dependency-free PCA approximation; coordinates may differ from NumPy, and rank-deficient axes stay zero instead of amplifying noise.
+
 To regenerate the Python reference vectors, run from `memory-server/`:
 
 ```sh
@@ -54,9 +56,12 @@ Set `UPDATE_GOLDEN=1` to regenerate the tool list.
 
 Both servers run the same MCP, REST, and `/ws` scenarios. Use a fresh disposable
 PostgreSQL database: start one server, run the read-only contracts, then load the
-fixtures (staged reports, notifications, and a test-only lock race trigger).
-Use the same `JIRA_URL` setting for the server and test process. Run scenario
-files serially so their `/ws` events don't interleave.
+fixtures (staged reports and notifications the scenarios cannot create through the
+ported APIs, and a test-only lock race trigger). Use the same `JIRA_URL` and
+`UPLOAD_MEMORY_PASSWORD` settings for the server and test process. Set a nonempty
+upload password to exercise authorized bulk uploads. Run scenario files serially
+so their `/ws` events don't interleave.
+TypeScript caps `POST /api/memories/upload` at 64 MiB (HTTP 413); Python has no app-level limit.
 
 ```sh
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f packages/memory-server/test/scenario/fixtures.sql

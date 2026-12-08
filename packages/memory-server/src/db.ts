@@ -41,7 +41,7 @@ export const databaseTypes: pg.CustomTypesConfig = {
 export function constraintError(
   error: unknown,
   code: string,
-  constraint: string,
+  constraint?: string,
 ): Error | undefined {
   if (
     error instanceof Error &&
