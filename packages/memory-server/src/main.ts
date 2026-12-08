@@ -10,6 +10,9 @@ import { createLogger, setupLogging } from "./log.js";
 import { mountMcp } from "./mcp.js";
 import { recordRequest, registry, startGaugeRefresh } from "./metrics.js";
 import { createReadonlyServer } from "./readonly.js";
+import { mountTaskRoutes } from "./task-routes.js";
+import { registerTaskTools } from "./task-tools.js";
+import { createToolRegistry } from "./tools.js";
 
 const logger = createLogger("bot_memory_server.server");
 const access = createLogger("access");
@@ -47,8 +50,8 @@ async function main(): Promise<void> {
     const path = logAccess(request, reply);
     recordRequest(request.method, path, reply.statusCode, reply.elapsedTime / 1000);
   });
-  mountEvents(app, createEventBus());
-  mountMcp(app);
+  const bus = createEventBus();
+  mountEvents(app, bus);
   app.register(fastifyStatic, { root: config.staticDir, prefix: "/static/", index: false });
   app.register(fastifyStatic, {
     root: join(config.staticDir, "assets"),
@@ -75,6 +78,10 @@ async function main(): Promise<void> {
     pool = await initPool(config.databaseUrl);
     logger.info("Database ready");
     if (shutdown.signal.aborted) return;
+    const tools = createToolRegistry();
+    registerTaskTools(tools, pool, bus);
+    mountMcp(app, tools);
+    mountTaskRoutes(app, pool, bus);
     stopGauges = startGaugeRefresh(pool);
     await app.listen({ host, port: mainPort });
     logger.info(`Main server listening on port ${mainPort}`);
