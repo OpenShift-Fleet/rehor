@@ -5,10 +5,14 @@ import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { deflateSync } from "node:zlib";
 import { runDispatcherCycle } from "../dist/dispatcher-cycle.js";
 import { SessionDispatcher } from "../dist/dispatch-sessions.js";
 import { createLifecycleLogger } from "../dist/logging.js";
 import { renderSecretTemplates } from "../dist/secret-rendering.js";
+import { runTsPreflight } from "../dist/preflight-engine-ts.js";
+import { createPreflightRegistry, definePreflight } from "@rehor/preflights";
+import { z } from "zod";
 
 const urls = ["https://example.test/one.git", "https://example.test/two.git"];
 const start = (prompt = "secret-prompt") => ({ action: "start", prompt, scripts: [] });
@@ -342,7 +346,7 @@ test("owner identifiers are sanitized before reaching an injected logger", async
   });
   const result = await runDispatcherCycle(opts);
   assert.deepEqual(logs, [
-    { event: "preflight.error", status: "failure", reason: "execution",
+    { event: "preflight.error", status: "failure", reason: "execution", logDiagnostic: { code: "execution-failed" },
       profile: "profile-例\\u{a}\\u{1b}", repository: "ssh://example.test/config.git",
       agentId: result.repositories[0].profiles[0].agentId },
     { event: "preflight.cycle", status: "success", decision: "error", reason: "execution", durationMs: 0,
@@ -886,6 +890,7 @@ test("preflight error reasons reach lifecycle logs, including missing reasons an
     level: 50, event: "preflight.error", status: "failure",
     reason: name === "configuration" ? "configuration" : "execution",
     profile: name, repository: urls[0], agentId: profiles[index].agentId,
+    ...(name !== "configuration" ? { message: "Preflight failed to execute" } : {}),
   })));
   assert.ok(lines.every((line) => !line.includes("secret")));
 });
@@ -1062,11 +1067,11 @@ test("errored entries log per-preflight execution failures while the aggregate d
   assert.deepEqual(logs, [
     { event: "preflight.run", status: "success", preflightId: "gh-pr-status", decision: "start", ...identity("mixed-start", 0) },
     { event: "preflight.run", status: "success", preflightId: "jira-sprint", decision: "error", ...identity("mixed-start", 0) },
-    { event: "preflight.error", status: "failure", reason: "execution", preflightId: "jira-sprint", ...identity("mixed-start", 0) },
+    { event: "preflight.error", status: "failure", reason: "execution", preflightId: "jira-sprint", logDiagnostic: { code: "error-result" }, ...identity("mixed-start", 0) },
     { event: "preflight.cycle", status: "success", decision: "start", durationMs: 0, ...identity("mixed-start", 0) },
     { event: "preflight.run", status: "success", preflightId: "gl-mr-status", decision: "skip", ...identity("mixed-skip", 1) },
     { event: "preflight.run", status: "success", preflightId: "jira-triage", decision: "error", ...identity("mixed-skip", 1) },
-    { event: "preflight.error", status: "failure", reason: "execution", preflightId: "jira-triage", ...identity("mixed-skip", 1) },
+    { event: "preflight.error", status: "failure", reason: "execution", preflightId: "jira-triage", logDiagnostic: { code: "error-result" }, ...identity("mixed-skip", 1) },
     { event: "preflight.cycle", status: "success", decision: "skip", durationMs: 0, ...identity("mixed-skip", 1) },
   ]);
   assert.ok(!JSON.stringify([logs, result]).includes("secret"));
@@ -1219,6 +1224,142 @@ test("real engine mixed decisions emit per-preflight failures while aggregation 
   ]);
   assert.equal(skipped.logs.find((log) => log.event === "preflight.cycle").decision, "skip");
   assert.ok(!JSON.stringify([started.logs, skipped.logs]).includes("127.0.0.1"));
+});
+
+test("GitHub and GitLab status preflights log safe HTTP status without response body", async (t) => {
+  const server = createServer((_req, res) => {
+    res.writeHead(503, { "content-type": "text/plain" });
+    res.end("secret upstream response body");
+  });
+  await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
+  t.after(() => new Promise((resolve) => server.close(() => resolve())));
+  const { root } = await checkoutFixture(t, `workflow: onboarding
+image: { repository: registry.example/team/name }
+preflights:
+  - gh-pr-status
+  - gl-mr-status
+`);
+  const lines = [];
+  let decision;
+  const address = `http://127.0.0.1:${server.address().port}`;
+  const opts = options({
+    repositoriesJson: JSON.stringify([urls[0]]),
+    logger: createLifecycleLogger({ write: (line) => lines.push(line) }),
+    env: { BOT_MEMORY_URL: address, BOT_INSTANCE_ID: "fixture-instance" },
+    serviceGatewayUrl: new URL(address),
+    dependencies: {
+      syncRepositories: async () => [{ name: "one", path: root, revision: "abc" }],
+      preflight: async (args) => { decision = await runTsPreflight(args); return decision; },
+    },
+  });
+  const result = await runDispatcherCycle(opts);
+  assert.equal(result.repositories[0].profiles[0].status, "error");
+  assert.deepEqual(decision.scripts.map(({ name, status, logDiagnostic }) => [name, status, logDiagnostic]), [
+    ["gh-pr-status", "error", { code: "upstream-http", status: 503 }],
+    ["gl-mr-status", "error", { code: "upstream-http", status: 503 }],
+  ]);
+  assert.ok(decision.scripts.every(({ content }) => content.includes("secret upstream response body")));
+  const errors = lines.map(parsed).filter((item) => item.event === "preflight.error");
+  assert.deepEqual(errors.map(({ preflightId, message }) => [preflightId, message]), [
+    ["gh-pr-status", "Upstream request failed (HTTP 503)"],
+    ["gl-mr-status", "Upstream request failed (HTTP 503)"],
+  ]);
+  assert.doesNotMatch(JSON.stringify(lines), /secret|fixture-token|127\.0\.0\.1/);
+});
+
+test("deployed fabric queue ledger failure reaches preflight.error with PR context", async (t) => {
+  const repo = "project-kessel/insights-rbac";
+  const number = 3687;
+  const head = "a".repeat(40);
+  const base = "b".repeat(40);
+  const findings = [
+    { id: "F1", status: "addressed" },
+    { id: "F2", status: "addressed" },
+    ...Array.from({ length: 20 }, (_, index) => ({ id: `C${index + 1}`, status: "addressed", secret: "secret-ledger-content" })),
+  ];
+  const payload = deflateSync(Buffer.from(JSON.stringify({ version: 1, repo, pr: number, head_sha: head, base_sha: base, update_count: 1, findings }))).toString("base64url");
+  const body = `## Review 2\n\nSummary\n\n<!-- dev-review-bot:fabric-access-review:${head}:${base} -->\n<!-- dev-review-bot:review-ledger:v1:${payload} -->`;
+  const task = {
+    external_key: `review-only:github:${repo}#${number}`, source_type: "github", instance_id: "fixture-instance",
+    status: "in_progress", metadata: { review_id: 42, active_head_sha: head, active_base_sha: base },
+  };
+  const server = createServer((req, res) => {
+    const path = new URL(req.url, "http://localhost").pathname;
+    let value;
+    if (path === "/api/tasks") value = { items: [task], total: 1 };
+    else if (path === "/github/user") value = { login: "platex-rehor-bot" };
+    else if (path === `/github/repos/${repo}/issues`) value = [{ number, pull_request: {} }];
+    else if (path === `/github/repos/${repo}/pulls/${number}`) value = {
+      number, state: "open", draft: false, user: { login: "author" },
+      head: { sha: head, ref: "branch" }, base: { sha: base }, updated_at: "2026-11-23T12:00:00Z",
+      merged_at: null, labels: [{ name: "dev-bot-review" }],
+    };
+    else if (path === `/github/repos/${repo}/pulls/${number}/reviews/42`)
+      value = { id: 42, user: { login: "platex-rehor-bot" }, state: "COMMENTED", body };
+    else if (path.endsWith("/comments") || path.endsWith("/reviews")) value = [];
+    else { res.writeHead(500); res.end("secret upstream body"); return; }
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify(value));
+  });
+  await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
+  t.after(() => new Promise((resolve) => server.close(() => resolve())));
+  const { root, agent } = await checkoutFixture(t, `workflow: onboarding
+image: { repository: registry.example/team/name }
+preflights:
+  - id: fabric-review-queue
+    with:
+      review_label: dev-bot-review
+      bot_login: platex-rehor-bot
+`);
+  await writeFile(join(agent, "project-repos.json"), JSON.stringify({ repo: { upstream: `https://github.com/${repo}.git` } }));
+  const lines = [];
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const opts = options({
+    repositoriesJson: JSON.stringify([urls[0]]),
+    logger: createLifecycleLogger({ write: (line) => lines.push(line) }),
+    env: { BOT_MEMORY_URL: baseUrl, BOT_INSTANCE_ID: "fixture-instance" },
+    serviceGatewayUrl: new URL(baseUrl),
+    dependencies: { syncRepositories: async () => [{ name: "one", path: root, revision: "abc" }] },
+  });
+  const result = await runDispatcherCycle(opts);
+  assert.equal(result.repositories[0].profiles[0].status, "error");
+  const errors = lines.map(parsed).filter((item) => item.event === "preflight.error");
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0].preflightId, "fabric-review-queue");
+  assert.equal(errors[0].message, "ledger[2].id must be unique and use F1, F2, ... format");
+  assert.deepEqual(errors[0].pullRequest, { repository: repo, number });
+  assert.doesNotMatch(JSON.stringify(lines), /secret|fixture-token|C1|127\.0\.0\.1/);
+});
+
+test("real engine logs safe failures for mixed outcomes and partial-success entries", async () => {
+  for (const status of ["start", "skip"]) {
+    const make = (id, run) => definePreflight({ id, input: z.strictObject({}), run });
+    const registry = createPreflightRegistry([
+      make("partial", async () => ({ status, content: "secret non-error content", logDiagnostic: { code: "upstream-http", status: 429 } })),
+      make("throws", async () => { throw new Error("secret exception token"); }),
+      make("returned", async () => ({ status: "error", content: "secret upstream body" })),
+    ]);
+    const lines = [];
+    const opts = options({
+      repositoriesJson: JSON.stringify([urls[0]]),
+      logger: createLifecycleLogger({ write: (line) => lines.push(line) }),
+      dependencies: {
+        syncRepositories: async () => [{ name: "one", path: "one", revision: "abc" }],
+        discoverProfiles: async () => [{ ...profile("agent", "one"), preflights: ["partial", "throws", "returned"] }],
+        preflight: async (args) => runTsPreflight({ ...args, registry }),
+      },
+    });
+    const result = await runDispatcherCycle(opts);
+    await opts.dispatcher.drain();
+    assert.equal(result.repositories[0].profiles[0].status, status === "start" ? "started" : "skip");
+    const errors = lines.map(parsed).filter((item) => item.event === "preflight.error");
+    assert.deepEqual(errors.map(({ preflightId, message }) => [preflightId, message]), [
+      ["partial", "Upstream request failed (HTTP 429)"],
+      ["throws", "Preflight failed to execute"],
+      ["returned", "Preflight returned an error without a safe diagnostic"],
+    ]);
+    assert.doesNotMatch(JSON.stringify(lines), /secret|fixture-token/);
+  }
 });
 
 test("logger failures stay isolated while per-entry errors are reported", async () => {

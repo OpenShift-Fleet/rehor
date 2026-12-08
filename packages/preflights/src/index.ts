@@ -13,6 +13,9 @@
 
 // --- core contract ---
 
+export { knownExecutionDiagnostic, normalizeExecutionDiagnostic, PreflightExecutionError, renderExecutionDiagnostic } from "./core/execution-diagnostic.js";
+export type { PreflightExecutionDiagnostic, RenderedExecutionDiagnostic } from "./core/execution-diagnostic.js";
+export { httpExecutionDiagnostic } from "./shared/http.js";
 export type { WorkflowDefaultsValidationResult } from "./core/defaults.js";
 export { requiredInputNames, validateWorkflowDefaults, workflowDefaults } from "./core/defaults.js";
 export type { LiteralValue, PreflightEntry } from "./core/entry.js";

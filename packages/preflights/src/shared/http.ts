@@ -101,6 +101,13 @@ export function isPreflightHttpError(error: unknown): error is PreflightHttpErro
   return error instanceof PreflightHttpError;
 }
 
+/** HTTP exceptions can contain URLs and response bodies; expose only status. */
+export function httpExecutionDiagnostic(error: unknown): import("../core/execution-diagnostic.js").PreflightExecutionDiagnostic | undefined {
+  if (!(error instanceof PreflightHttpError)) return undefined;
+  return typeof error.status === "number" && Number.isInteger(error.status) && error.status >= 100 && error.status <= 599
+    ? { code: "upstream-http", status: error.status } : { code: "upstream-network" };
+}
+
 const DEFAULT_TIMEOUT_MS = 10_000;
 
 export function createHttpClient(config: HttpClientConfig): HttpClient {

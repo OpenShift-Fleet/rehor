@@ -11,6 +11,7 @@ import type { CommentRecord } from "../../shared/format.js";
 import { fmtComments, fmtTaskHeader, getTaskPrs, isBotAuthor } from "../../shared/format.js";
 import type { GhPrData, GitHubClient } from "../../shared/github.js";
 import { createGitHubClient } from "../../shared/github.js";
+import { httpExecutionDiagnostic } from "../../shared/http.js";
 import type { MemoryServerClient, MemoryTask } from "../../shared/memory-server.js";
 import { ACTIVE_TASK_STATUSES } from "../../shared/memory-server.js";
 import type { ProjectReposMap } from "../../shared/repos.js";
@@ -700,7 +701,8 @@ export const ghPrStatus = definePreflight({
       );
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      return { status: "error", content: `gh-pr-status: ${message}` };
+      const diagnostic = httpExecutionDiagnostic(error);
+      return { status: "error", content: `gh-pr-status: ${message}`, ...(diagnostic ? { logDiagnostic: diagnostic } : {}) };
     }
   },
 });

@@ -2,7 +2,7 @@ import { performance } from "node:perf_hooks";
 import { fstatSync, writeSync } from "node:fs";
 import { pino } from "pino";
 import { Code } from "@connectrpc/connect";
-import { isPreflightLogDiagnostic, type PreflightLogDiagnostic } from "@rehor/preflights";
+import { isPreflightLogDiagnostic, renderExecutionDiagnostic, type PreflightLogDiagnostic, type RenderedExecutionDiagnostic } from "@rehor/preflights";
 import type { PreflightDiagnostic } from "./preflight-diagnostics.js";
 import type { PreflightWiringField } from "./preflight-engine-ts.js";
 
@@ -161,7 +161,7 @@ export interface LogOptions {
   rpcStatus?: string;
   /** Redacted, bounded gateway status message; never local error text. */
   errorMessage?: string;
-  /** Fixed allowlisted preflight diagnostic; never a result message. */
+  /** Fixed Jenkins code or structured execution diagnostic; never a result message. */
   logDiagnostic?: PreflightLogDiagnostic;
   discovery?: DiscoveryDiagnostic;
 }
@@ -392,6 +392,7 @@ export function createLifecycleLogger(deps: {
       const rpcStatus = options?.rpcStatus;
       const errorMessage = options?.errorMessage === undefined ? undefined : sessionErrorMessageLogValue(options.errorMessage);
       const logDiagnostic = options?.logDiagnostic;
+      const execution = typeof logDiagnostic === "object" ? renderExecutionDiagnostic(logDiagnostic) : undefined;
       const discovery = options?.discovery;
       if (duration !== undefined && (typeof duration !== "number" || !Number.isFinite(duration))) return;
       if (category !== undefined && !isMember(CATEGORIES, category)) return;
@@ -423,6 +424,7 @@ export function createLifecycleLogger(deps: {
       if (rpcStatus !== undefined && !isMember(CONNECT_RPC_STATUSES, rpcStatus)) return;
       if (options?.errorMessage !== undefined && errorMessage === undefined) return;
       if (logDiagnostic !== undefined && !isPreflightLogDiagnostic(logDiagnostic)) return;
+      if (typeof logDiagnostic === "object" && (execution === undefined || event !== "preflight.error" || status !== "failure")) return;
       if (discovery !== undefined && (
         discovery.file !== "instance.yaml"
         || !isMember(["duplicate-yaml-key", "invalid-yaml"], discovery.category)
@@ -430,7 +432,7 @@ export function createLifecycleLogger(deps: {
         || (discovery.line !== undefined && (!Number.isSafeInteger(discovery.line) || discovery.line < 1))
       )) return;
 
-      const record: { event: LifecycleEvent; status: LifecycleStatus } & LogOptions = { event, status };
+      const record: { event: LifecycleEvent; status: LifecycleStatus; message?: string; pullRequest?: RenderedExecutionDiagnostic["pullRequest"] } & LogOptions = { event, status };
       if (duration !== undefined) record.durationMs = Math.round(Math.min(MAX_DURATION_MS, Math.max(0, duration)));
       if (category !== undefined) record.category = category;
       if (stage !== undefined) record.stage = stage;
@@ -456,7 +458,11 @@ export function createLifecycleLogger(deps: {
       if (decision !== undefined) record.decision = decision;
       if (rpcStatus !== undefined) record.rpcStatus = rpcStatus;
       if (errorMessage !== undefined) record.errorMessage = errorMessage;
-      if (logDiagnostic !== undefined) record.logDiagnostic = logDiagnostic;
+      if (typeof logDiagnostic === "string") record.logDiagnostic = logDiagnostic;
+      if (execution !== undefined) {
+        record.message = execution.message;
+        if (execution.pullRequest !== undefined) record.pullRequest = execution.pullRequest;
+      }
       if (discovery !== undefined) {
         const { file, category, revision, line } = discovery;
         record.discovery = { file, category, revision, line };
