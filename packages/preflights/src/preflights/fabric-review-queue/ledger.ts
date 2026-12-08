@@ -20,7 +20,10 @@ export class LedgerError extends Error {}
 
 /** Safe structural position only; the invalid finding ID is never included. */
 export class LedgerFindingIdError extends LedgerError {
-  constructor(readonly index: number, readonly reason: "format" | "duplicate") {
+  constructor(
+    readonly index: number,
+    readonly reason: "format" | "duplicate",
+  ) {
     super(
       reason === "duplicate"
         ? `ledger[${index}].id must be unique`

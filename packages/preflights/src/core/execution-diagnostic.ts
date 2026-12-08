@@ -135,12 +135,13 @@ export function renderExecutionDiagnostic(value: unknown): RenderedExecutionDiag
   if (!item) return undefined;
   let message: string;
   if (item.code === "ledger-finding-id") {
-    message =
-      item.reason === "duplicate"
-        ? `ledger[${item.index}].id must be unique`
-        : item.reason === "format"
-          ? `ledger[${item.index}].id must use F1, F2, ... or C1, C2, ... format`
-          : `ledger[${item.index}].id must be unique and use F1, F2, ... format`;
+    if (item.reason === "duplicate") {
+      message = `ledger[${item.index}].id must be unique`;
+    } else if (item.reason === "format") {
+      message = `ledger[${item.index}].id must use F1, F2, ... or C1, C2, ... format`;
+    } else {
+      message = `ledger[${item.index}].id must be unique and use F1, F2, ... or C1, C2, ... format`;
+    }
   } else if (
     item.code === "github-http" ||
     item.code === "memory-http" ||

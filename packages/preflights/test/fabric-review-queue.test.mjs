@@ -12,6 +12,7 @@ const head = "a".repeat(40);
 const base = "b".repeat(40);
 const repo = "org/repo";
 const taskKey = `review-only:github:${repo}#1`;
+const taskErrorContent = (message) => `${taskKey} (${repo}#1): ${message}`;
 const instanceId = "reviewer";
 const label = "dev-bot-review";
 const bot = "review-bot";
@@ -1294,11 +1295,11 @@ test("GitHub contract: comment rebinding PATCHes the issue-comment endpoint and 
     failPatch: true,
   });
   assert.equal(forbidden.status, "error");
-  assert.match(forbidden.content, new RegExp(`${repo}#1: .*HTTP 403`));
+  assert.equal(forbidden.content, taskErrorContent("GitHub queue request failed (HTTP 403)"));
 
   const unpostable = await run({ task, labelEvent: false, failPost: true });
   assert.equal(unpostable.status, "error");
-  assert.match(unpostable.content, new RegExp(`${repo}#1: .*HTTP 403`));
+  assert.equal(unpostable.content, taskErrorContent("GitHub queue request failed (HTTP 403)"));
 });
 
 test("GitHub contract: membership uses the org-member endpoint with 204/404 semantics", async () => {
@@ -1344,16 +1345,19 @@ test("a malformed status-review ledger fails closed instead of starting fresh", 
   );
   const malformed = await run({ task: labelTracked, reviewBody: brokenMarker });
   assert.equal(malformed.status, "error");
-  assert.match(malformed.content, /#1: Tracked review contains a malformed ledger payload marker/);
+  assert.equal(
+    malformed.content,
+    taskErrorContent("Tracked review contains a malformed ledger payload marker"),
+  );
 
   const foreignPayload = await run({
     task: labelTracked,
     reviewBody: ledgerBody({ pr: 2 }),
   });
   assert.equal(foreignPayload.status, "error");
-  assert.match(
+  assert.equal(
     foreignPayload.content,
-    /#1: Ledger payload belongs to another schema, repository, or PR/,
+    taskErrorContent("Ledger payload belongs to another schema, repository, or PR"),
   );
 
   const trailingJunk = await run({
@@ -1382,7 +1386,7 @@ test("a malformed status-review ledger fails closed instead of starting fresh", 
     ),
   });
   assert.equal(trailingJunk.status, "error");
-  assert.match(trailingJunk.content, /#1: Ledger payload compression is invalid/);
+  assert.equal(trailingJunk.content, taskErrorContent("Ledger payload compression is invalid"));
 
   const oversize = await run({
     task: labelTracked,
@@ -1392,14 +1396,20 @@ test("a malformed status-review ledger fails closed instead of starting fresh", 
     ),
   });
   assert.equal(oversize.status, "error");
-  assert.match(oversize.content, /#1: Decompressed ledger exceeds the safe size limit/);
+  assert.equal(
+    oversize.content,
+    taskErrorContent("Decompressed ledger exceeds the safe size limit"),
+  );
 
   const brokenRisk = await run({
     task: labelTracked,
     reviewBody: `${ledgerBody()}\n<!-- dev-review-bot:risk-assessment:v1:!!! -->`,
   });
   assert.equal(brokenRisk.status, "error");
-  assert.match(brokenRisk.content, /#1: Status review has a malformed risk-assessment marker/);
+  assert.equal(
+    brokenRisk.content,
+    taskErrorContent("Status review has a malformed risk-assessment marker"),
+  );
 });
 
 test("a verify start hands the tracked review to the runner for ledger restoration", async () => {
@@ -1569,7 +1579,7 @@ test("an invalid tracked review ID fails safely instead of emitting a restore re
     task: { ...labelTracked, metadata: { ...labelTracked.metadata, review_id: "42" } },
   });
   assert.equal(result.status, "error");
-  assert.match(result.content, /#1: Tracked review ID is invalid/);
+  assert.equal(result.content, taskErrorContent("Tracked review ID is invalid"));
   assert.deepEqual(result.writes, []);
 });
 
