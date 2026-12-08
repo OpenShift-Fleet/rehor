@@ -51,11 +51,12 @@ Set `UPDATE_GOLDEN=1` to regenerate the tool list.
 ## Write scenarios
 
 Both servers run the same MCP, REST, and `/ws` scenarios. Use a fresh disposable
-PostgreSQL database: start one server, run the read-only contracts, then seed
-reports and notifications the scenarios cannot create through the ported APIs.
-Use the same `JIRA_URL` setting for the server and test process.
+PostgreSQL database: start one server, run the read-only contracts, then load the
+fixtures (staged reports, notifications, and a test-only lock race trigger).
+Use the same `JIRA_URL` setting for the server and test process. Run scenario
+files serially so their `/ws` events don't interleave.
 
 ```sh
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f packages/memory-server/test/scenario/fixtures.sql
-CONTRACT_WRITES=1 node --test --test-timeout=15000 packages/memory-server/test/scenario/*.test.mjs
+CONTRACT_WRITES=1 node --test --test-concurrency=1 --test-timeout=15000 packages/memory-server/test/scenario/*.test.mjs
 ```

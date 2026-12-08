@@ -43,3 +43,16 @@ VALUES ('document-scenario', 'jira', 'done', 'document-fixtures'),
 INSERT INTO task_documents (task_id, name, data)
 SELECT id, 'python-number', '9007199254740993'::jsonb
 FROM tasks WHERE external_key = 'document-scenario' AND source_type = 'manual';
+
+-- Simulate a release between the contended upsert and its follow-up SELECT.
+CREATE FUNCTION scenario_release_contended_lock() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NOT EXISTS (SELECT FROM inserted_lock) THEN
+        DELETE FROM session_locks WHERE lock_key = 'scenario-raced-away';
+    END IF;
+    RETURN NULL;
+END;
+$$;
+CREATE TRIGGER scenario_release_contended_lock AFTER INSERT ON session_locks
+    REFERENCING NEW TABLE AS inserted_lock
+    FOR EACH STATEMENT EXECUTE FUNCTION scenario_release_contended_lock();
