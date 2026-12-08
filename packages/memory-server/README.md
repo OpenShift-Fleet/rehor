@@ -24,7 +24,8 @@ uv run --frozen python ../packages/memory-server/scripts/generate-embedding-gold
 
 Black-box HTTP tests for a running memory server. CI runs the full suite
 against Python with an empty database and the supported subset against TypeScript,
-including `/api/tasks` and the normalized tool golden subset (`MCP_GOLDEN_SUBSET=1`).
+including `/api/tasks`, `/api/locks`, `/api/session-registry`, and the normalized
+tool golden subset (`MCP_GOLDEN_SUBSET=1`).
 These tests do not write server data.
 
 Start PostgreSQL with pgvector, export `DATABASE_URL` and `READONLY_API_KEY`,
@@ -51,11 +52,21 @@ Set `UPDATE_GOLDEN=1` to regenerate the tool list.
 ## Write scenarios
 
 Both servers run the same MCP, REST, and `/ws` scenarios. Use a fresh disposable
-PostgreSQL database: start one server, run the read-only contracts, then seed
-reports and notifications the scenarios cannot create through the ported APIs.
-Use the same `JIRA_URL` setting for the server and test process.
+PostgreSQL database: start one server, run the read-only contracts, then load the
+fixtures (staged reports, notifications, and a test-only lock race trigger).
+Use the same `JIRA_URL` setting for the server and test process. Run scenario
+files serially so their `/ws` events don't interleave.
 
 ```sh
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f packages/memory-server/test/scenario/fixtures.sql
-CONTRACT_WRITES=1 node --test --test-timeout=15000 packages/memory-server/test/scenario/*.test.mjs
+CONTRACT_WRITES=1 node --test --test-concurrency=1 --test-timeout=15000 packages/memory-server/test/scenario/*.test.mjs
 ```
+
+## Session coordination parity
+
+Locks and registry are served only on the main port (8080). The dispatcher
+reads status codes and response fields, not `error` text. PostgreSQL decides
+lock expiry and takeover. As in Python, valid attempts emit `/ws` events even
+on contention or no-op writes, including registry updates for missing runs.
+TypeScript accepts only hyphenated UUIDs and uses normal JS JSON number handling
+rather than preserving Python's integer and float spellings.

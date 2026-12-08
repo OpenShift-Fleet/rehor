@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { EventEmitter, once } from "node:events";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { mainUrl } from "../contract/urls.mjs";
+import { mainUrl, metricsUrl } from "../contract/urls.mjs";
 
 export async function connect(headers) {
   const client = new Client(
@@ -46,7 +46,10 @@ export async function connect(headers) {
   };
 }
 
-export async function subscribe(wants = (type) => type.startsWith("task_")) {
+export async function subscribe(
+  wants = (type) =>
+    type.startsWith("task_") || type === "session_locks" || type === "session_registry",
+) {
   const socket = new WebSocket(new URL("/ws", mainUrl));
   const signal = new EventEmitter();
   const events = [];
@@ -71,12 +74,18 @@ export async function subscribe(wants = (type) => type.startsWith("task_")) {
   };
 }
 
-export async function rest(method, path, status = 200, body) {
+export function rest(method, path, status = 200, body) {
   return api(method, `/api/tasks${path}`, status, body);
 }
 
 export async function api(method, path, status = 200, body) {
-  const response = await fetch(new URL(path, mainUrl), {
+  const response = await request(method, path, body);
+  assert.equal(response.status, status, `${method} ${path}`);
+  return status === 500 ? response.text() : response.json();
+}
+
+export function request(method, path, body) {
+  return fetch(new URL(path, mainUrl), {
     method,
     ...(body !== undefined && {
       body: typeof body === "string" ? body : JSON.stringify(body),
@@ -84,8 +93,42 @@ export async function api(method, path, status = 200, body) {
     }),
     signal: AbortSignal.timeout(3000),
   });
-  assert.equal(response.status, status, `${method} ${path}`);
-  return status === 500 ? response.text() : response.json();
+}
+
+export async function assertRequestMetrics(requests) {
+  const response = await fetch(new URL("/metrics", metricsUrl), {
+    signal: AbortSignal.timeout(3000),
+  });
+  assert.equal(response.status, 200);
+  const text = await response.text();
+  const samples = [
+    ...text.matchAll(
+      /^(http_requests_total|http_request_duration_seconds_count)\{([^}]+)\} (\S+)/gm,
+    ),
+  ];
+  function observed(metric, ...labels) {
+    return samples.some(
+      ([, name, series, value]) =>
+        name === metric &&
+        Number(value) > 0 &&
+        labels.every((label) => series.split(",").includes(label)),
+    );
+  }
+  for (const [method, path, code] of requests) {
+    const labels = [`method="${method}"`, `path="${path}"`];
+    assert.ok(
+      observed("http_requests_total", ...labels, `code="${code}"`),
+      `${method} ${path} (${code}) counter`,
+    );
+    assert.ok(
+      observed("http_request_duration_seconds_count", ...labels),
+      `${method} ${path} latency`,
+    );
+  }
+}
+
+export function assertRestTimestamp(value) {
+  assert.match(value, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{6})?\+00:00$/);
 }
 
 export function normalizeTask(task, rest = false) {

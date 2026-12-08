@@ -11,6 +11,7 @@ import { mountMcp } from "./mcp.js";
 import { recordRequest, registry, startGaugeRefresh } from "./metrics.js";
 import { registerProgressTools } from "./progress-tools.js";
 import { createReadonlyServer } from "./readonly.js";
+import { mountSessionRoutes } from "./session-routes.js";
 import { mountStatusRoutes } from "./status-routes.js";
 import { registerStatusTools } from "./status-tools.js";
 import { registerTaskDocumentTools } from "./task-document-tools.js";
@@ -90,6 +91,7 @@ async function main(): Promise<void> {
     mountMcp(app, tools);
     mountTaskRoutes(app, pool, bus);
     mountStatusRoutes(app, pool, bus);
+    mountSessionRoutes(app, pool, bus);
     stopGauges = startGaugeRefresh(pool);
     await app.listen({ host, port: mainPort });
     logger.info(`Main server listening on port ${mainPort}`);
