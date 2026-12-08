@@ -1,9 +1,9 @@
 import { z } from "zod";
 import { createLogger } from "./log.js";
+import { strip } from "./text.js";
 
 const logger = createLogger("bot_memory_server.instance_navigation");
-// biome-ignore lint/suspicious/noControlCharactersInRegex: Python str.strip() treats these separators as whitespace.
-const nonBlank = z.string().refine((value) => /[^\p{White_Space}\u001c-\u001f]/u.test(value));
+const nonBlank = z.string().refine((value) => strip(value).length > 0);
 const entries = z.array(
   z.strictObject({
     instance_id: nonBlank,

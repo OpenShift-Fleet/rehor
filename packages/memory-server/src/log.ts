@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { strip, whitespace } from "./text.js";
 import { isoFraction } from "./time.js";
 
 type Context = {
@@ -10,8 +11,6 @@ type Context = {
 const context = new AsyncLocalStorage<Context | null>();
 const levels = { DEBUG: 10, INFO: 20, WARNING: 30, ERROR: 40, CRITICAL: 50 } as const;
 let threshold: number = levels.INFO;
-// Python's \s and str.strip() also include the four ASCII separators.
-const whitespace = String.raw`\p{White_Space}\u001c-\u001f`;
 const secretPatterns: [RegExp, string][] = [
   [new RegExp(`(Bearer[${whitespace}]+)[A-Za-z0-9_.~+/-]+=*`, "giu"), "$1[REDACTED]"],
   [new RegExp(`://([^:${whitespace}]+):([^@${whitespace}]+)@`, "gu"), "://$1:[REDACTED]@"],
@@ -27,7 +26,6 @@ const secretPatterns: [RegExp, string][] = [
   ],
 ];
 const secretEnvName = /TOKEN|SECRET|KEY|PASSWORD|AUTH|CREDENTIAL/i;
-const trimWhitespace = new RegExp(`^[${whitespace}]+|[${whitespace}]+$`, "gu");
 const maxFieldLength = 8192;
 
 export function setupLogging(debug: boolean): void {
@@ -46,7 +44,7 @@ function redact(text: string): string {
   for (const [pattern, replacement] of secretPatterns) text = text.replace(pattern, replacement);
   for (const [name, value] of Object.entries(process.env)) {
     if (!secretEnvName.test(name) || !value) continue;
-    const secret = value.replace(trimWhitespace, "");
+    const secret = strip(value);
     if ([...secret].length >= 6) text = text.replaceAll(secret, "[REDACTED]");
   }
   return text;

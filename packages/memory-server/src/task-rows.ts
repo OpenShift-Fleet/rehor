@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { pythonTruthy } from "./artifacts.js";
+import { constraintError } from "./db.js";
 
 export const activeStatuses = ["in_progress", "pr_open", "pr_changes"];
 export const taskCategory = z.enum(["delivery", "monitoring", "grooming"]);
@@ -24,6 +25,21 @@ export type TaskRow = {
   metadata: unknown;
   outcome_report_id: number | null;
 };
+
+// Keep Python's asyncpg error details for input-driven enum and duplicate identity errors only.
+export async function taskCall<T>(work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    if (!(error instanceof Error) || !("code" in error)) throw error;
+    if (error.code === "22P02") throw new Error(error.message);
+    // Keep the original stack for the registry to log without exposing it to the caller.
+    throw (
+      constraintError(error, "23505", "tasks_external_key_source_type_key") ??
+      new Error("Internal Server Error", { cause: error })
+    );
+  }
+}
 
 export function taskMetadata(row: TaskRow): Record<string, unknown> {
   return object.parse(pythonTruthy(row.metadata) ? row.metadata : {});
