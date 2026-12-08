@@ -21,6 +21,17 @@ const latency = new Histogram({
   registers,
 });
 
+const mcpRequests = new Counter({
+  name: "mcp_requests_total",
+  help: "Total MCP HTTP requests by protocol version",
+  labelNames: ["protocol_version"],
+  registers,
+});
+
+export function recordMcpRequest(version: string): void {
+  mcpRequests.inc({ protocol_version: version });
+}
+
 function gauge(column: string, help: string) {
   return new Gauge({
     name: `devbot_db_${column}`,
