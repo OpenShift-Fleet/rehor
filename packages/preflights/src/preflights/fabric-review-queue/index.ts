@@ -1241,7 +1241,10 @@ async function select(
           repository: work.repo,
           number: work.number,
         });
-        return { status: "error", content: `${work.repo}#${work.number}: ${errorMessage(error)}` };
+        return {
+          status: "error",
+          content: `${work.task_key} (${work.repo}#${work.number}): ${errorMessage(error)}`,
+        };
       }
     }
     return undefined;
