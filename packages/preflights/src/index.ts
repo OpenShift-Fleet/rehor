@@ -44,7 +44,7 @@ export type {
   PreflightSkipResult,
   PreflightStartResult,
 } from "./core/results.js";
-export { isPreflightLogDiagnostic } from "./core/results.js";
+export { isPreflightLogDiagnostic, thrownMessage } from "./core/results.js";
 export type {
   ConfigValidationResult,
   DeferredParameterIssue,
@@ -57,6 +57,7 @@ export {
   validateConfig,
   validateResolvedParams,
 } from "./core/validate.js";
+export { FetchFailureError } from "./shared/failure-policy.js";
 export { httpExecutionDiagnostic } from "./shared/http.js";
 
 // --- run context (the one shared type re-exported; dispatcher-facing) ---

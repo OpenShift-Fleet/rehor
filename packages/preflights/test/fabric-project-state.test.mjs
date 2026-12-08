@@ -1280,6 +1280,10 @@ test("unavailable or partial reads never produce actionable payloads", async () 
     assert.equal(result.status, "error", option);
     assert.doesNotMatch(result.content, /should not enter diagnostics/);
   }
+  const failedGitHub = await run({ githubFailure: true });
+  assert.match(failedGitHub.content, /upstream HTTP 403/);
+  assert.match(failedGitHub.errorDetails[0], /https:\/\/proxy\.example\/service\/github/);
+  assert.match(failedGitHub.errorDetails[0], /should not enter diagnostics/);
   const missingMap = await run({ repos: {} });
   assert.equal(missingMap.status, "error");
   assert.match(missingMap.content, /repository map/);

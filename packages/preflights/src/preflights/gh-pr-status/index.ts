@@ -3,6 +3,7 @@ import { definePreflight } from "../../core/registry.js";
 import type { PreflightExecutionResult } from "../../core/results.js";
 import { type BlockedRetry, createBlockedRetry } from "../../shared/blocked-retry.js";
 import {
+  FetchFailureError,
   FetchTracker,
   failureEvidenceLines,
   totalFetchFailureError,
@@ -581,6 +582,8 @@ export async function runGhPrStatus(
   if (commentOutage !== null) {
     throw commentOutage;
   }
+  const errorDetails = [...trackers.items.errorDetails, ...trackers.comments.errorDetails];
+  const partialErrors = errorDetails.length ? { errorDetails } : {};
 
   if (enrichedTasks.length === 0) {
     // Every attempted PR was either confirmed missing by the API (a
@@ -596,7 +599,7 @@ export async function runGhPrStatus(
       lines.push(...emptyRunFailures);
       lines.push("");
     }
-    return { status: "skip", content: lines.join("\n") };
+    return { status: "skip", content: lines.join("\n"), ...partialErrors };
   }
 
   const buckets = classifyBuckets(enrichedTasks, options);
@@ -647,7 +650,9 @@ export async function runGhPrStatus(
   if (actionable > 0) options.blockedRetry?.commit();
 
   const content = lines.join("\n");
-  return actionable > 0 ? { status: "start", content } : { status: "skip", content };
+  return actionable > 0
+    ? { status: "start", content, ...partialErrors }
+    : { status: "skip", content, ...partialErrors };
 }
 
 /**
@@ -705,6 +710,7 @@ export const ghPrStatus = definePreflight({
       return {
         status: "error",
         content: `gh-pr-status: ${message}`,
+        ...(error instanceof FetchFailureError ? { errorDetails: error.errorDetails } : {}),
         ...(diagnostic ? { logDiagnostic: diagnostic } : {}),
       };
     }

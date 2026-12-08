@@ -254,6 +254,7 @@ test("partial PR HTTP failure is retained when another candidate starts", async 
     pullRequest: { repository: repo, number: 1 },
   });
   assert.doesNotMatch(JSON.stringify(result.logDiagnostic), /secret/);
+  assert.deepEqual(result.errorDetails, ["org/repo#1: GitHub queue request failed (HTTP 403)"]);
 });
 
 test("a label-authorized tracked review sends only the sandbox restore reference", async () => {
@@ -951,6 +952,9 @@ test("approval decisions require a strictly later organization-member reply", as
   });
   assert.equal(unavailable.status, "skip");
   assert.match(unavailable.content, /\(verification_unavailable\)/);
+  assert.deepEqual(unavailable.errorDetails, [
+    "org/repo#1: GitHub could not verify organization membership (HTTP 503)",
+  ]);
   // The wait is not a decision: a later healthy cycle reaches the member
   // decision and starts.
   const retry = await run({ ...baseInput, issueComments: [request, fresh] });

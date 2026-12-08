@@ -3,6 +3,15 @@ import {
   renderExecutionDiagnostic,
 } from "./execution-diagnostic.js";
 
+/** Preserve thrown messages while handling values with hostile string conversions. */
+export function thrownMessage(error: unknown): string {
+  try {
+    return error instanceof Error ? error.message : String(error);
+  } catch {
+    return "Unable to stringify thrown value";
+  }
+}
+
 /**
  * Execution results — the outcome of running a preflight after configuration
  * validation passed. Same semantics as the existing Python preflight protocol
@@ -10,8 +19,7 @@ import {
  */
 
 /**
- * Fixed, non-sensitive diagnostics suitable for lifecycle logging.
- * Callers must allowlist these values rather than log arbitrary result content.
+ * Fixed diagnostics supplement error text in lifecycle logging.
  */
 const PREFLIGHT_LOG_DIAGNOSTICS = [
   "jenkins_not_configured",
@@ -34,6 +42,8 @@ export function isPreflightLogDiagnostic(value: unknown): value is PreflightLogD
 interface PreflightResultMetadata {
   /** Fixed Jenkins code or structured execution issue, including partial failures. */
   readonly logDiagnostic?: PreflightLogDiagnostic;
+  /** Caught error text only, never start/skip content. May contain sensitive data. */
+  readonly errorDetails?: readonly string[];
 }
 
 /** Dispatcher-verified identity passed to the runner outside prompt text. */

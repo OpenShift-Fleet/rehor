@@ -3,6 +3,7 @@ import {
   PreflightExecutionError,
 } from "../../core/execution-diagnostic.js";
 import type { PreflightErrorResult } from "../../core/results.js";
+import { FetchFailureError } from "../../shared/failure-policy.js";
 import { httpExecutionDiagnostic } from "../../shared/http.js";
 
 /** Stable message when a jira preflight runs without a wired jira client. */
@@ -23,6 +24,7 @@ export function executionErrorResult(error: unknown): PreflightErrorResult {
   return {
     status: "error",
     content: message,
+    ...(error instanceof FetchFailureError ? { errorDetails: error.errorDetails } : {}),
     ...(diagnostic ? { logDiagnostic: diagnostic } : {}),
   };
 }

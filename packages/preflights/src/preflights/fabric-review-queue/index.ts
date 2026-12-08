@@ -7,6 +7,7 @@ import {
 } from "../../core/execution-diagnostic.js";
 import { definePreflight } from "../../core/registry.js";
 import type { PreflightExecutionResult } from "../../core/results.js";
+import { thrownMessage as errorMessage } from "../../core/results.js";
 import { PreflightHttpError } from "../../shared/http.js";
 import { ACTIVE_TASK_STATUSES, type MemoryTask } from "../../shared/memory-server.js";
 import type { PreflightRunContext } from "../../shared/run-context.js";
@@ -173,11 +174,7 @@ function seen<T>(value: unknown, valid: (item: unknown) => item is T): Set<T> {
 
 const string = (value: unknown): value is string => typeof value === "string";
 
-function errorMessage(error: unknown): string {
-  return error instanceof Error && error.message !== "" ? error.message : String(error);
-}
-
-/** Only typed failures and fixed fallbacks cross the logging boundary. */
+/** Structured context supplements the raw error text. */
 function executionDiagnostic(
   error: unknown,
   fallback: PreflightExecutionDiagnostic["code"],
@@ -591,6 +588,7 @@ async function decision(
   issue: Comment[],
   bot: string,
   member: Member,
+  onVerificationError: (error: unknown) => void,
 ): Promise<ApprovalState> {
   const { work } = candidate;
   const key = decisionId(candidate, mode);
@@ -625,7 +623,8 @@ async function decision(
     let isMember: boolean;
     try {
       isMember = await member(work.repo, c.login);
-    } catch {
+    } catch (error) {
+      onVerificationError(error);
       return "verification_unavailable";
     }
     if (!isMember) continue;
@@ -970,6 +969,7 @@ async function select(
   }
   let activeCount = [...owned.values()].filter((task) => ACTIVE.has(task.status ?? "")).length;
   const errors: string[] = [];
+  const pendingErrors: string[] = [];
   let logDiagnostic: PreflightExecutionDiagnostic | undefined;
   const recordDiagnostic = (
     error: unknown,
@@ -983,8 +983,13 @@ async function select(
       repo !== undefined && number !== undefined ? { repository: repo, number } : undefined,
     );
   };
-  const attachDiagnostics = (result: PreflightExecutionResult): PreflightExecutionResult =>
-    logDiagnostic ? { ...result, logDiagnostic } : result;
+  const attachDiagnostics = (result: PreflightExecutionResult): PreflightExecutionResult => ({
+    ...result,
+    ...(logDiagnostic ? { logDiagnostic } : {}),
+    ...(errors.length || pendingErrors.length
+      ? { errorDetails: [...errors, ...pendingErrors] }
+      : {}),
+  });
   const candidates: Candidate[] = [];
   const boundary: Candidate[] = [];
   const approvalWaits: string[] = [];
@@ -1030,7 +1035,8 @@ async function select(
     }
     try {
       seen(meta.seen_feedback_comment_ids, string);
-    } catch {
+    } catch (error) {
+      pendingErrors.push(`${work.repo}#${work.number}: ${errorMessage(error)}`);
       throw new Error("Invalid seen_feedback_comment_ids");
     }
     const [top, inline, reviews] = await Promise.all([
@@ -1153,8 +1159,20 @@ async function select(
         };
       }
       try {
+        const onVerificationError = (error: unknown) => {
+          pendingErrors.push(`${work.repo}#${work.number}: ${errorMessage(error)}`);
+          recordDiagnostic(error, "queue-eligibility", work.repo, work.number);
+        };
         if (work.kind === "review" && work.review_authorization !== "label_added") {
-          const state = await decision(candidate, "RA", github, await issue(work), bot, member);
+          const state = await decision(
+            candidate,
+            "RA",
+            github,
+            await issue(work),
+            bot,
+            member,
+            onVerificationError,
+          );
           if (state !== "approved") {
             if (work.task_active) activeCount -= 1;
             approvalWaits.push(`${work.repo}#${work.number} (${state})`);
@@ -1163,7 +1181,10 @@ async function select(
         }
         const restore = await restoration(candidate, github, bot);
         if (typeof restore === "object") {
-          if (restore.diagnostic) logDiagnostic ??= restore.diagnostic;
+          if (restore.diagnostic) {
+            logDiagnostic ??= restore.diagnostic;
+            pendingErrors.push(`${work.repo}#${work.number}: ${restore.pendingBlocker}`);
+          }
           if (work.task_active) activeCount -= 1;
           pendingWaits.push(`${work.repo}#${work.number} (${restore.pendingBlocker})`);
           continue;
@@ -1173,7 +1194,15 @@ async function select(
           // fresh review — Python's restore_prior_ledger approval branch.
           if (work.kind !== "verify") {
             const top = await issue(work);
-            const recovered = await decision(candidate, "LR", github, top, bot, member);
+            const recovered = await decision(
+              candidate,
+              "LR",
+              github,
+              top,
+              bot,
+              member,
+              onVerificationError,
+            );
             if (recovered !== "approved") {
               if (work.task_active) activeCount -= 1;
               recoveryWaits.push(`${work.repo}#${work.number}`);

@@ -163,6 +163,9 @@ export interface LogOptions {
   errorMessage?: string;
   /** Fixed Jenkins code or structured execution diagnostic; never a result message. */
   logDiagnostic?: PreflightLogDiagnostic;
+  /** Raw error-only text, potentially sensitive; accepted only on preflight failures. */
+  preflightMessage?: string;
+  errorDetails?: readonly string[];
   discovery?: DiscoveryDiagnostic;
 }
 
@@ -345,9 +348,7 @@ export function sessionErrorMessageLogValue(value: unknown): string | undefined 
   return safe === "" ? undefined : safe;
 }
 
-/** Emits only fixed lifecycle identifiers, categories, and validated
- * diagnostics; arbitrary message text is rejected or redacted, never passed
- * through. */
+/** Error text is deliberately unredacted on preflight.error; other events retain their restrictions. */
 export function createLifecycleLogger(deps: {
   write?: (line: string) => void;
   now?: () => number;
@@ -392,6 +393,8 @@ export function createLifecycleLogger(deps: {
       const rpcStatus = options?.rpcStatus;
       const errorMessage = options?.errorMessage === undefined ? undefined : sessionErrorMessageLogValue(options.errorMessage);
       const logDiagnostic = options?.logDiagnostic;
+      const preflightMessage = options?.preflightMessage;
+      const errorDetails = options?.errorDetails;
       const execution = typeof logDiagnostic === "object" ? renderExecutionDiagnostic(logDiagnostic) : undefined;
       const discovery = options?.discovery;
       if (duration !== undefined && (typeof duration !== "number" || !Number.isFinite(duration))) return;
@@ -425,6 +428,8 @@ export function createLifecycleLogger(deps: {
       if (options?.errorMessage !== undefined && errorMessage === undefined) return;
       if (logDiagnostic !== undefined && !isPreflightLogDiagnostic(logDiagnostic)) return;
       if (typeof logDiagnostic === "object" && (execution === undefined || event !== "preflight.error" || status !== "failure")) return;
+      if (preflightMessage !== undefined && (typeof preflightMessage !== "string" || event !== "preflight.error" || status !== "failure")) return;
+      if (errorDetails !== undefined && (!Array.isArray(errorDetails) || !errorDetails.every((item) => typeof item === "string") || event !== "preflight.error" || status !== "failure")) return;
       if (discovery !== undefined && (
         discovery.file !== "instance.yaml"
         || !isMember(["duplicate-yaml-key", "invalid-yaml"], discovery.category)
@@ -463,6 +468,8 @@ export function createLifecycleLogger(deps: {
         record.message = execution.message;
         if (execution.pullRequest !== undefined) record.pullRequest = execution.pullRequest;
       }
+      if (preflightMessage !== undefined) record.message = preflightMessage;
+      if (errorDetails !== undefined) record.errorDetails = errorDetails;
       if (discovery !== undefined) {
         const { file, category, revision, line } = discovery;
         record.discovery = { file, category, revision, line };

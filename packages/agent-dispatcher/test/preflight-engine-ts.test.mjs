@@ -247,7 +247,7 @@ test("aggregation mirrors the Python contract: skip-only, start, all-error, and 
   assert.equal(errored.transcript, "agent: boom-one\n\nboom-two");
 });
 
-test("a thrown preflight is an execution error of that entry only, without exception detail", async () => {
+test("a thrown preflight is an execution error of that entry with exception detail", async () => {
   const { registry } = fakeRegistry({
     thrower: () => { throw new Error("secret upstream detail"); },
     starter: { status: "start", content: "work" },
@@ -256,8 +256,7 @@ test("a thrown preflight is an execution error of that entry only, without excep
   assert.equal(result.action, "start");
   assert.equal(result.prompt, "work");
   const thrown = result.scripts.find((script) => script.name === "thrower");
-  assert.deepEqual([thrown.status, thrown.content], ["error", "thrower failed to execute"]);
-  assert.ok(!JSON.stringify(result).includes("secret upstream detail"));
+  assert.deepEqual([thrown.status, thrown.content], ["error", "secret upstream detail"]);
   assert.deepEqual(thrown.logDiagnostic, { code: "execution-failed" });
 });
 
