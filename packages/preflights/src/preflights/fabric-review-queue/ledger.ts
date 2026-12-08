@@ -3,7 +3,7 @@ import { sha } from "./github.js";
 
 /**
  * Decode-side port of the Fabric `review_ledger.py` contract (parity
- * reference: Fabric commit 37d5263). The preflight never encodes ledgers —
+ * reference: Fabric commit a975a47). The preflight never encodes ledgers —
  * publication belongs to the runner — but it must restore exactly what the
  * Python preflight restored: `update_count`, the status summary, and the
  * revision-bound risk assessment, validated by the same rules, so a start
@@ -122,6 +122,65 @@ function reference(value: unknown, field: string): Reference {
   return result;
 }
 
+function avatarUrl(value: unknown, field: string): string {
+  const url = text(value, field);
+  if (!url.startsWith("https://avatars.githubusercontent.com/")) {
+    throw new LedgerError(`${field} must be a GitHub avatar URL`);
+  }
+  return url;
+}
+
+function humanDecision(value: unknown, field: string): Record<string, unknown> | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== "object" || Array.isArray(value)) {
+    throw new LedgerError(`${field} must be an object`);
+  }
+  const entry = value as Record<string, unknown>;
+  const status = entry.status;
+  if (status !== "accepted" && status !== "rejected") {
+    throw new LedgerError(`${field}.status must be accepted or rejected`);
+  }
+  const authorType = entry.author_type;
+  if (authorType !== "User") throw new LedgerError(`${field}.author_type must be User`);
+  const author = text(entry.author, `${field}.author`);
+  const url = text(entry.url, `${field}.url`);
+  if (!url.startsWith("https://github.com/")) {
+    throw new LedgerError(`${field}.url must be a GitHub URL`);
+  }
+  const commentKey = text(entry.comment_key, `${field}.comment_key`);
+  if (!/^review-comment:[1-9]\d*$/.test(commentKey)) {
+    throw new LedgerError(`${field}.comment_key must refer to an inline review comment`);
+  }
+  const updatedAt = text(entry.updated_at, `${field}.updated_at`);
+  const summary = text(entry.summary, `${field}.summary`);
+  const result: Record<string, unknown> = {
+    status,
+    author_type: authorType,
+    author,
+    url,
+    comment_key: commentKey,
+    updated_at: updatedAt,
+    summary,
+  };
+  if (entry.avatar_url !== null && entry.avatar_url !== undefined) {
+    result.avatar_url = avatarUrl(entry.avatar_url, `${field}.avatar_url`);
+  }
+  return result;
+}
+
+function statusEvidence(value: unknown, field: string): Record<string, unknown> | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== "object" || Array.isArray(value)) {
+    throw new LedgerError(`${field} must be an object`);
+  }
+  const entry = value as Record<string, unknown>;
+  if (!Array.isArray(entry.refs)) throw new LedgerError(`${field}.refs must be an array`);
+  return {
+    explanation: text(entry.explanation, `${field}.explanation`),
+    refs: entry.refs.map((ref, index) => reference(ref, `${field}.refs[${index}]`)),
+  };
+}
+
 /** Structural equality with Python `==` on decoded JSON (order-insensitive objects). */
 export function jsonEqual(a: unknown, b: unknown): boolean {
   if (a === b) return true;
@@ -162,8 +221,16 @@ export function publicLedger(ledger: unknown, label = "Ledger"): unknown[] {
     if (seen.has(ident)) throw new LedgerFindingIdError(index, "duplicate");
     seen.add(ident);
     const status = record.status ?? "open";
-    if (typeof status !== "string" || !["open", "addressed", "rejected"].includes(status)) {
-      throw new LedgerError(`${field}.status must be open, addressed, or rejected`);
+    if (
+      typeof status !== "string" ||
+      !["open", "addressed", "rejected", "informational", "superseded"].includes(status)
+    ) {
+      throw new LedgerError(
+        `${field}.status must be open, addressed, rejected, informational, or superseded`,
+      );
+    }
+    if (ident.startsWith("F") && !["open", "addressed", "rejected"].includes(status)) {
+      throw new LedgerError(`${field}.status is invalid for a code finding`);
     }
     const severity = record.severity ?? "not recorded";
     if (typeof severity !== "string" || severity.trim() === "") {
@@ -187,17 +254,86 @@ export function publicLedger(ledger: unknown, label = "Ledger"): unknown[] {
     if (typeof category === "string" && category.trim() !== "") {
       publicEntry.category = category.trim();
     }
+    const decision = humanDecision(record.human_decision, `${field}.human_decision`);
+    if (decision !== null) publicEntry.human_decision = decision;
+    const evidence = statusEvidence(record.status_evidence, `${field}.status_evidence`);
+    if (evidence !== null) publicEntry.status_evidence = evidence;
     for (const key of ["first_flagged_sha", "last_checked_sha"] as const) {
       if (key in record) publicEntry[key] = shaValue(record[key], `${field}.${key}`);
     }
-    if (status === "rejected") {
-      publicEntry.status_note = text(record.status_note, `${field}.status_note`);
-    }
 
-    ensurePublicContent(JSON.stringify(publicEntry), `Ledger finding ${ident}`);
-    if (status === "addressed" || status === "rejected") {
+    const hasFeedbackRecord =
+      ident.startsWith("C") &&
+      (record.category === "participant_feedback" ||
+        record.source_comment_key !== undefined ||
+        status === "informational" ||
+        status === "superseded");
+    if (hasFeedbackRecord) {
+      const sourceKey = text(record.source_comment_key, `${field}.source_comment_key`);
+      if (!/^(?:issue|review-comment|review):[1-9]\d*$/.test(sourceKey)) {
+        throw new LedgerError(`${field}.source_comment_key is invalid`);
+      }
+      const source = text(record.source, `${field}.source`);
+      const author = text(record.source_author, `${field}.source_author`);
+      const url = text(record.source_comment_url, `${field}.source_comment_url`);
+      if (!url.startsWith("https://github.com/")) {
+        throw new LedgerError(`${field}.source_comment_url must be a GitHub URL`);
+      }
+      const updatedAt = text(
+        record.source_comment_updated_at,
+        `${field}.source_comment_updated_at`,
+      );
+      const claim = text(record.claim, `${field}.claim`);
+      const disposition = record.disposition;
+      if (
+        !["accepted", "addressed", "rejected", "informational", "follow-up"].includes(
+          disposition as string,
+        )
+      ) {
+        throw new LedgerError(`${field}.disposition is invalid`);
+      }
+      Object.assign(publicEntry, {
+        category: "participant_feedback",
+        source,
+        source_author: author,
+        source_comment_key: sourceKey,
+        source_comment_url: url,
+        source_comment_updated_at: updatedAt,
+        claim,
+        disposition,
+      });
+      const sourceAuthorType = record.source_author_type;
+      if (sourceAuthorType !== undefined && sourceAuthorType !== null) {
+        if (sourceAuthorType !== "User" && sourceAuthorType !== "Bot") {
+          throw new LedgerError(`${field}.source_author_type must be User or Bot`);
+        }
+        publicEntry.source_author_type = sourceAuthorType;
+      }
+      if (record.source_avatar_url !== null && record.source_avatar_url !== undefined) {
+        publicEntry.source_avatar_url = avatarUrl(
+          record.source_avatar_url,
+          `${field}.source_avatar_url`,
+        );
+      }
+      if (record.status_note) {
+        publicEntry.status_note = text(record.status_note, `${field}.status_note`);
+      }
+      ensurePublicContent(JSON.stringify(publicEntry), `Ledger feedback ${ident}`);
       output.push(publicEntry);
       continue;
+    }
+
+    const humanRejection =
+      status === "rejected" && decision !== null && decision.status === "rejected";
+    const legacyAddressed = status === "addressed" && typeof record.claim !== "string";
+    if ((status === "rejected" && !humanRejection) || legacyAddressed) {
+      ensurePublicContent(JSON.stringify(publicEntry), `Ledger finding ${ident}`);
+      output.push(publicEntry);
+      continue;
+    }
+
+    if (record.status_note && (status !== "rejected" || humanRejection)) {
+      publicEntry.status_note = text(record.status_note, `${field}.status_note`);
     }
 
     const location = record.location;
