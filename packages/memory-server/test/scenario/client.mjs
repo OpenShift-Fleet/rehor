@@ -84,12 +84,12 @@ export async function api(method, path, status = 200, body) {
   return status === 500 ? response.text() : response.json();
 }
 
-export function request(method, path, body) {
+export function request(method, path, body, headers = { "content-type": "application/json" }) {
   return fetch(new URL(path, mainUrl), {
     method,
     ...(body !== undefined && {
       body: typeof body === "string" ? body : JSON.stringify(body),
-      headers: { "content-type": "application/json" },
+      headers,
     }),
     signal: AbortSignal.timeout(3000),
   });
