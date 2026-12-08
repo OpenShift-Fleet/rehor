@@ -19,6 +19,7 @@ import {
   keyOf,
   labels,
   parentKey,
+  plannerReceipt,
   type RecordData,
   record,
   sorted,
@@ -60,6 +61,13 @@ function newCoordinationComments(
     .filter(isCoordinationFeedback)
     .filter(({ id }) => !processedIds.has(id))
     .map(({ id, body, created }) => ({ id, body, created }));
+}
+
+function isPlannerActivity(comment: CommentRecord): boolean {
+  const heading = comment.body.trimStart().split(/\r?\n/, 1)[0]
+    .replace(/^#+/, "").trim();
+  return plannerReceipt(comment) !== null ||
+    (comment.botAuthor === true && /^PLANNER:\s*Planner update\b/i.test(heading));
 }
 
 function requireFields(issue: RecordData, names: readonly string[]): void {
@@ -222,13 +230,12 @@ export const fabricProjectState = definePreflight({
         ["key"],
       );
       let botId: string | undefined;
-      // Planner routing comes first: one unanswered /coord plan ends the
-      // scan before any memory read or project assessment, like the Python.
-      const controls: {
+      // Read every candidate's lightweight Jira control and comments first.
+      // This lets a planner command on a later control preempt coordination
+      // before any Bot Memory task/document reads or repository assessment.
+      const scannedControls: {
         control: RecordData;
         comments: CommentRecord[];
-        task: Awaited<ReturnType<typeof ctx.memory.getTaskByKey>>;
-        plannerDocument: Awaited<ReturnType<typeof ctx.memory.getTaskDocument>>;
       }[] = [];
       for (const candidate of candidates) {
         const controlKey = issueKey(candidate);
@@ -252,6 +259,33 @@ export const fabricProjectState = definePreflight({
         }
         operation = `read Jira comments for ${controlKey}`;
         const comments = issueComments(await reads.comments(controlKey), botId);
+        scannedControls.push({ control, comments });
+      }
+
+      // Most controls can route immediately from comments. If bot comments
+      // show earlier plan activity, defer that route until the task/document
+      // check below can enforce the explicit missing-state recovery gate.
+      for (const { control, comments } of scannedControls) {
+        const commentPlanActivity = comments.some(isPlannerActivity);
+        if (commentPlanActivity) continue;
+        operation = `route planner request for ${issueKey(control)}`;
+        const planner = pendingPlannerRequest(control, comments, controlLabel);
+        if (planner)
+          return {
+            status: "start",
+            content: JSON.stringify({ planner }),
+            ...(botId ? { runnerContext: { verifiedJiraAccountId: botId } } : {}),
+          };
+      }
+
+      const controls: {
+        control: RecordData;
+        comments: CommentRecord[];
+        task: Awaited<ReturnType<typeof ctx.memory.getTaskByKey>>;
+        plannerDocument: Awaited<ReturnType<typeof ctx.memory.getTaskDocument>>;
+      }[] = [];
+      for (const { control, comments } of scannedControls) {
+        const controlKey = issueKey(control);
         operation = `read coordinator task for ${controlKey}`;
         const task = await ctx.memory.getTaskByKey(controlKey, {
           scopeByInstance: true,
@@ -271,12 +305,7 @@ export const fabricProjectState = definePreflight({
           throw new Error("Invalid coordinator task metadata");
         const priorPlanActivity = Boolean(
           taskMetadata?.plan_snapshot || taskMetadata?.approved_plan_snapshot_hash ||
-            comments.some((comment) => {
-              const heading = comment.body.trimStart().split(/\r?\n/, 1)[0]
-                .replace(/^#+/, "").trim();
-              return plannerReceipt(comment) !== null ||
-                /^PLANNER:\s*Planner update\b/i.test(heading);
-            }),
+            comments.some(isPlannerActivity),
         );
         let requestComments = comments;
         if (!plannerDocument && priorPlanActivity) {
@@ -412,12 +441,7 @@ export const fabricProjectState = definePreflight({
         const planner_state_missing = plannerDocument === undefined;
         const prior_plan_activity = Boolean(
           previousPlanSnapshot || metadata?.approved_plan_snapshot_hash ||
-            comments.some((comment) => {
-              const heading = comment.body.trimStart().split(/\r?\n/, 1)[0]
-                .replace(/^#+/, "").trim();
-              return plannerReceipt(comment) !== null ||
-                /^PLANNER:\s*Planner update\b/i.test(heading);
-            }),
+            comments.some(isPlannerActivity),
         );
         const planner_reinitialization_action_id =
           `planner-state-reinit-${controlKey}-${plan_snapshot_hash.slice(0, 12)}`;

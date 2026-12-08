@@ -705,8 +705,12 @@ async function restoration(
   if (trackedReviewId !== undefined && !work.ignore_review_id)
     work.status_review_id = trackedReviewId;
   const pending = object(meta.pending_publication) ? meta.pending_publication : undefined;
-  if (pending && pending.head_sha === work.head_sha && pending.base_sha === work.base_sha)
+  if (pending && pending.head_sha === work.head_sha && pending.base_sha === work.base_sha) {
+    // The runner needs the pinned GitHub review to resume an interrupted
+    // publication. Never emit a retry reference that cannot identify it.
+    if (trackedReviewId === undefined || work.ignore_review_id) return false;
     work.ledger_restore_pending = true;
+  }
   return true;
 }
 
