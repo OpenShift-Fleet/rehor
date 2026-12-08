@@ -81,6 +81,9 @@ test("MCP tools/list matches the golden subset", {
   const { tools } = await client.listTools();
   const names = new Set(tools.map((tool) => tool.name));
   for (const name of [
+    "bot_status_update",
+    "progress_load",
+    "progress_store",
     "task_add",
     "task_check_capacity",
     "task_get",
@@ -91,7 +94,6 @@ test("MCP tools/list matches the golden subset", {
     assert.ok(names.has(name), `${name} is missing`);
   }
   assert.ok(!names.has("task_outcome_report"));
-  assert.ok(!names.has("bot_status_update"));
   for (const tool of tools) {
     assert.deepEqual(
       JSON.parse(JSON.stringify(normalizeTool(tool))),

@@ -7,7 +7,7 @@ import {
 } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { createLogger } from "./log.js";
-import { coerceBooleanArgs, formatArgIssues } from "./tool-input.js";
+import { coerceArgs, formatArgIssues } from "./tool-input.js";
 
 const logger = createLogger("bot_memory_server.tools");
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -20,6 +20,18 @@ export function resolveInstanceId(headers: Headers): string | undefined {
   } catch {
     return header;
   }
+}
+
+export function toolResult(value: object | null, wrap = false): CallToolResult {
+  return {
+    isError: false,
+    content:
+      value === null || (Array.isArray(value) && value.length === 0)
+        ? []
+        : [{ type: "text", text: JSON.stringify(value) }],
+    structuredContent: wrap ? { result: value } : value,
+    ...(wrap && { _meta: { fastmcp: { wrap_result: true } } }),
+  };
 }
 
 export function createToolRegistry() {
@@ -45,7 +57,7 @@ export function createToolRegistry() {
         description,
         inputSchema: inputSchema as ListToolsResult["tools"][number]["inputSchema"],
         async call(input, headers) {
-          const parsed = await schema.safeParseAsync(coerceBooleanArgs(input, inputSchema), {
+          const parsed = await schema.safeParseAsync(coerceArgs(input, inputSchema), {
             reportInput: true,
           });
           if (!parsed.success) {
