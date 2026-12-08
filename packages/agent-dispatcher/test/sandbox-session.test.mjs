@@ -541,6 +541,7 @@ test("an admitted profile gateway pins the service_gateway rules to the per-prof
     modelProxyUrl: new URL("https://model-gateway.example.test/v1"),
     memoryRuntime: true,
     profileGatewayEnabled: true,
+    registryGatewayEnabled: true,
   };
   const f = fixture(options);
   const result = await new SandboxSession({ raw: f.raw, memory: f.memory, ...options }).run(image, decision, {}, undefined, { profileGateway });
@@ -549,13 +550,17 @@ test("an admitted profile gateway pins the service_gateway rules to the per-prof
   const policy = f.calls.find((call) => call.name === "createSandbox").request.spec.policy;
   assert.deepEqual(Object.keys(policy.networkPolicies), [
     "memory_health", "memory_runtime", "service_gateway_jira", "service_gateway_executor",
-    "service_gateway_screenshots", "service_gateway_git", "model_proxy",
+    "service_gateway_screenshots", "service_gateway_git", "service_gateway_registry", "model_proxy",
   ]);
   for (const name of ["service_gateway_jira", "service_gateway_executor", "service_gateway_screenshots", "service_gateway_git"]) {
     const endpoint = policy.networkPolicies[name].endpoints[0];
     assert.equal(endpoint.host, "team-gateway.example.test", name);
     assert.equal(endpoint.port, 8454, name);
     assert.deepEqual(endpoint.credentialBinding, { provider: result.provider.name }, name);
+  }
+  for (const endpoint of policy.networkPolicies.service_gateway_registry.endpoints) {
+    assert.equal(endpoint.host, "team-gateway.example.test");
+    assert.equal(endpoint.port, 8454);
   }
   // Memory and model rules stay pinned to the deployment coordinates.
   assert.equal(policy.networkPolicies.memory_health.endpoints[0].host, "memory.example.test");
