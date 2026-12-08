@@ -20,8 +20,15 @@ export class LedgerError extends Error {}
 
 /** Safe structural position only; the invalid finding ID is never included. */
 export class LedgerFindingIdError extends LedgerError {
-  constructor(readonly index: number) {
-    super(`ledger[${index}].id must be unique and use F1, F2, ... format`);
+  constructor(
+    readonly index: number,
+    readonly reason: "format" | "duplicate",
+  ) {
+    super(
+      reason === "duplicate"
+        ? `ledger[${index}].id must be unique`
+        : `ledger[${index}].id must use F1, F2, ... or C1, C2, ... format`,
+    );
   }
 }
 
@@ -54,7 +61,7 @@ const RISK_MARKER_RE = /<!-- dev-review-bot:risk-assessment:v1:([A-Za-z0-9_-]+) 
 const REVISION_RE = /<!-- dev-review-bot:fabric-access-review:([0-9a-f]{40}):([0-9a-f]{40}) -->/g;
 const REVIEW_NUMBER_RE = /^## Review ([1-9]\d*)$/gm;
 const STATUS_SUMMARY_RE = /^## Review [1-9]\d*\r?\n\r?\n([^\r\n]+)/m;
-const FINDING_ID_RE = /^F[1-9]\d*$/;
+const LEDGER_ID_RE = /^(?:F|C)[1-9]\d*$/;
 const REFERENCE_ID_RE = /^R[1-9]\d*$/;
 const LEDGER_MARKER_PREFIX = "<!-- dev-review-bot:review-ledger:v1:";
 const RISK_MARKER_PREFIX = "<!-- dev-review-bot:risk-assessment:v1:";
@@ -151,9 +158,8 @@ export function publicLedger(ledger: unknown, label = "Ledger"): unknown[] {
     }
     const record = entry as Record<string, unknown>;
     const ident = text(record.id, `${field}.id`);
-    if (!FINDING_ID_RE.test(ident) || seen.has(ident)) {
-      throw new LedgerFindingIdError(index);
-    }
+    if (!LEDGER_ID_RE.test(ident)) throw new LedgerFindingIdError(index, "format");
+    if (seen.has(ident)) throw new LedgerFindingIdError(index, "duplicate");
     seen.add(ident);
     const status = record.status ?? "open";
     if (typeof status !== "string" || !["open", "addressed", "rejected"].includes(status)) {

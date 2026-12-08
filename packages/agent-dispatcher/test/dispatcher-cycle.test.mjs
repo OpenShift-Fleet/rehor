@@ -1302,7 +1302,9 @@ test("deployed fabric queue ledger failure reaches preflight.error with PR conte
   const findings = [
     { id: "F1", status: "addressed" },
     { id: "F2", status: "addressed" },
-    ...Array.from({ length: 20 }, (_, index) => ({ id: `C${index + 1}`, status: "addressed", secret: "secret-ledger-content" })),
+    { id: "C1", status: "rejected", status_note: "secret-ledger-content" },
+    { id: "C1", status: "addressed" },
+    ...Array.from({ length: 18 }, (_, index) => ({ id: `C${index + 2}`, status: "addressed" })),
   ];
   const payload = deflateSync(Buffer.from(JSON.stringify({ version: 1, repo, pr: number, head_sha: head, base_sha: base, update_count: 1, findings }))).toString("base64url");
   const body = `## Review 2\n\nSummary\n\n<!-- dev-review-bot:fabric-access-review:${head}:${base} -->\n<!-- dev-review-bot:review-ledger:v1:${payload} -->`;
@@ -1353,7 +1355,7 @@ preflights:
   const errors = lines.map(parsed).filter((item) => item.event === "preflight.error");
   assert.equal(errors.length, 1);
   assert.equal(errors[0].preflightId, "fabric-review-queue");
-  assert.equal(errors[0].message, `${repo}#${number}: ledger[2].id must be unique and use F1, F2, ... format`);
+  assert.equal(errors[0].message, `review-only:github:${repo}#${number} (${repo}#${number}): ledger[3].id must be unique`);
   assert.deepEqual(errors[0].pullRequest, { repository: repo, number });
   assert.doesNotMatch(JSON.stringify(lines), /secret|fixture-token|C1|127\.0\.0\.1/);
 });

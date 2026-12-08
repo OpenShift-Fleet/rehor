@@ -36,6 +36,7 @@ export type PreflightExecutionDiagnostic = {
     | "memory-http"
     | "upstream-http";
   readonly index?: number;
+  readonly reason?: "format" | "duplicate";
   readonly status?: number;
   /** Configured GitHub upstream and PR number; never derived from a response body. */
   readonly pullRequest?: { readonly repository: string; readonly number: number };
@@ -72,14 +73,15 @@ export function normalizeExecutionDiagnostic(
   if (!item) return undefined;
   if (typeof item.code !== "string") return undefined;
   const keys = Object.keys(item);
-  if (keys.some((key) => !["code", "index", "status", "pullRequest"].includes(key)))
+  if (keys.some((key) => !["code", "index", "reason", "status", "pullRequest"].includes(key)))
     return undefined;
   if (item.code === "ledger-finding-id") {
     if (
       !Number.isSafeInteger(item.index) ||
       (item.index as number) < 0 ||
       (item.index as number) > 999_999 ||
-      "status" in item
+      "status" in item ||
+      ("reason" in item && item.reason !== "format" && item.reason !== "duplicate")
     )
       return undefined;
   } else if (
@@ -91,11 +93,17 @@ export function normalizeExecutionDiagnostic(
       !Number.isInteger(item.status) ||
       (item.status as number) < 100 ||
       (item.status as number) > 599 ||
-      "index" in item
+      "index" in item ||
+      "reason" in item
     )
       return undefined;
   } else {
-    if (!Object.hasOwn(messages, item.code) || "index" in item || "status" in item)
+    if (
+      !Object.hasOwn(messages, item.code) ||
+      "index" in item ||
+      "reason" in item ||
+      "status" in item
+    )
       return undefined;
   }
   let pullRequest: PreflightExecutionDiagnostic["pullRequest"];
@@ -116,6 +124,7 @@ export function normalizeExecutionDiagnostic(
   return {
     code: item.code as PreflightExecutionDiagnostic["code"],
     ...("index" in item ? { index: item.index as number } : {}),
+    ...("reason" in item ? { reason: item.reason as "format" | "duplicate" } : {}),
     ...("status" in item ? { status: item.status as number } : {}),
     ...(pullRequest ? { pullRequest } : {}),
   };
@@ -125,9 +134,15 @@ export function renderExecutionDiagnostic(value: unknown): RenderedExecutionDiag
   const item = normalizeExecutionDiagnostic(value);
   if (!item) return undefined;
   let message: string;
-  if (item.code === "ledger-finding-id")
-    message = `ledger[${item.index}].id must be unique and use F1, F2, ... format`;
-  else if (
+  if (item.code === "ledger-finding-id") {
+    if (item.reason === "duplicate") {
+      message = `ledger[${item.index}].id must be unique`;
+    } else if (item.reason === "format") {
+      message = `ledger[${item.index}].id must use F1, F2, ... or C1, C2, ... format`;
+    } else {
+      message = `ledger[${item.index}].id must be unique and use F1, F2, ... or C1, C2, ... format`;
+    }
+  } else if (
     item.code === "github-http" ||
     item.code === "memory-http" ||
     item.code === "upstream-http"
