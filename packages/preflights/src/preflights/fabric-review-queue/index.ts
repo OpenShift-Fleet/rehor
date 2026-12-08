@@ -182,7 +182,7 @@ function executionDiagnostic(
 ): PreflightExecutionDiagnostic {
   let detail: PreflightExecutionDiagnostic;
   if (error instanceof LedgerFindingIdError)
-    detail = { code: "ledger-finding-id", index: error.index };
+    detail = { code: "ledger-finding-id", index: error.index, reason: error.reason };
   else if (error instanceof LedgerError) detail = { code: "ledger-invalid" };
   else if (error instanceof PreflightExecutionError && renderExecutionDiagnostic(error.diagnostic))
     detail = error.diagnostic;

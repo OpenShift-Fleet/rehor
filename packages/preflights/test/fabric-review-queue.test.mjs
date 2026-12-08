@@ -224,24 +224,56 @@ const labelTracked = {
   },
 };
 
-test("informational ledger IDs retain the original failure and produce safe PR diagnostics", async () => {
-  const findings = [
-    { id: "F1", status: "addressed" },
-    { id: "F2", status: "addressed" },
-    { id: "C1", status: "addressed", secret: "secret-ledger-content" },
-  ];
-  const result = await run({ task: tracked, reviewBody: ledgerBody({ findings }) });
-  assert.equal(result.status, "error");
+test("comment ledger IDs are accepted and ID errors are distinct and task-scoped", async () => {
+  const addressed = (id) => ({
+    id,
+    status: "addressed",
+    severity: "not recorded",
+    source_dimensions: [],
+  });
+  const accepted = await run({
+    task: tracked,
+    reviewBody: ledgerBody({ findings: [addressed("F1"), addressed("F2"), addressed("C1")] }),
+  });
+  assert.equal(accepted.status, "start");
+  assertRestoreReference(JSON.parse(accepted.content).work, { reviewId: 42 });
+
+  const invalid = await run({
+    task: tracked,
+    reviewBody: ledgerBody({
+      findings: [addressed("F1"), addressed("F2"), addressed("X1-secret-ledger-content")],
+    }),
+  });
+  assert.equal(invalid.status, "error");
   assert.equal(
-    result.content,
-    "org/repo#1: ledger[2].id must be unique and use F1, F2, ... format",
+    invalid.content,
+    "review-only:github:org/repo#1 (org/repo#1): ledger[2].id must use F1, F2, ... or C1, C2, ... format",
   );
-  assert.deepEqual(result.logDiagnostic, {
+  assert.deepEqual(invalid.logDiagnostic, {
     code: "ledger-finding-id",
     index: 2,
+    reason: "format",
     pullRequest: { repository: "org/repo", number: 1 },
   });
-  assert.doesNotMatch(JSON.stringify(result.logDiagnostic), /secret|C1/);
+  assert.doesNotMatch(JSON.stringify(invalid.logDiagnostic), /secret|X1/);
+
+  const duplicate = await run({
+    task: tracked,
+    reviewBody: ledgerBody({
+      findings: [addressed("F1"), addressed("F2"), addressed("C1"), addressed("C1")],
+    }),
+  });
+  assert.equal(duplicate.status, "error");
+  assert.equal(
+    duplicate.content,
+    "review-only:github:org/repo#1 (org/repo#1): ledger[3].id must be unique",
+  );
+  assert.deepEqual(duplicate.logDiagnostic, {
+    code: "ledger-finding-id",
+    index: 3,
+    reason: "duplicate",
+    pullRequest: { repository: "org/repo", number: 1 },
+  });
 });
 
 test("partial PR HTTP failure is retained when another candidate starts", async () => {
