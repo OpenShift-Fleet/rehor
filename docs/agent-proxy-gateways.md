@@ -102,7 +102,11 @@ The oauth-proxy sidecar is the public authentication boundary. There is no addit
 
 The optional Skopeo mirror exempts only the local registry ping and public
 digest lookaside files from oauth-services authentication. Registry pulls
-continue to require the same bearer and SAR.
+continue to require the same bearer and SAR. Enabling the mirror also replaces
+canonical `GET /v2/` discovery for every client on that mux. The
+[registry rollout prerequisites](redhat-registry-proxy.md#skopeo-through-the-sandbox-services-gateway)
+require checking existing consumers first and using a dedicated hostname
+with a separately configured gateway if any need the original behavior.
 
 Session and vendor rules: the session bearer must never reach a vendor or destination; long-lived vendor keys stay inside the existing Secret/Vault boundary in the proxy pod; a real bearer token must never be placed in workload env vars, files, specs, or URLs.
 

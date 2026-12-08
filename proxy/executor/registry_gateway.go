@@ -57,6 +57,8 @@ func newRegistryMirrorGateway(next http.Handler, registryConfigured bool, signat
 			// Skopeo discovers the authentication scheme anonymously, then
 			// sends its preset bearer on the pull requests. No realm call is
 			// needed when the client is configured with --registry-token.
+			// This replaces discovery for every client on this mux. Check
+			// canonical consumers before rollout; see docs/redhat-registry-proxy.md.
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			w.Header().Set("Docker-Distribution-API-Version", "registry/2.0")
 			w.WriteHeader(http.StatusUnauthorized)

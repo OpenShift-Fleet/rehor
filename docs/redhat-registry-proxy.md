@@ -109,10 +109,30 @@ routes on the selected services gateway, and OpenShell binds the bearer to
 the pull path. The proxy connects to `registry.redhat.io` and holds the
 registry service-account credentials.
 
-1. Deploy the proxy image with this support. With the existing registry
+1. **Check existing canonical `/v2/` consumers before enabling the mirror.**
+   Inventory registry clients using the target services-gateway hostname,
+   including CI jobs, scripts and health checks, and confirm with their owners
+   whether they depend on the existing backend discovery response. Enabling
+   the mirror replaces `GET /v2/` for every client on that gateway with a
+   local `401` and `WWW-Authenticate: Bearer` without a token realm. It works
+   with Skopeo's preset `--registry-token`, but clients without a preset token
+   may fail discovery. The direct registry listener on `:8451` is unaffected.
+   Do not enable the flag on a shared gateway until this check is complete.
+
+   If any consumers still require the existing discovery behavior, use a
+   **dedicated mirror hostname backed by a separately configured gateway
+   deployment**. Keep the mirror flag off and the existing OAuth configuration
+   on the original gateway. A second hostname pointing at the same enabled
+   mux does not isolate the change: this handler does not route by hostname.
+   Select the isolated services gateway for the consuming sandbox through
+   `PROXY_URL` (with the profile-gateway flag enabled), or through the
+   deployment-level services-gateway URL. This selects the sandbox's other
+   services routes too, so the isolated gateway must also provide those
+   required services.
+2. Deploy the proxy image with this support. With the existing registry
    backend configured, enable `AGENT_HTTP_GATEWAY_ENABLED` and
    `AGENT_HTTP_REGISTRY_GATEWAY_ENABLED` on the proxy deployment.
-2. In the enabling deployment template, add these two arguments to
+3. In the enabling deployment template, add these two arguments to
    **`oauth-services`**. Apply them only after the upgraded mux serves the
    local challenge and read-only signature handler. Skopeo's registry ping
    and lookaside client do not send a bearer. The manifest and blob subtree
@@ -123,7 +143,7 @@ registry service-account credentials.
    - '--skip-auth-regex=^/registry[.]redhat[.]io/containers/sigstore/registry[.]redhat[.]io/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*@sha256=[0-9a-f]{64}/signature-[1-9][0-9]*$'
    ```
 
-3. Deploy the dispatcher with `AGENT_DISPATCHER_REGISTRY_GATEWAY_ENABLED=true`.
+4. Deploy the dispatcher with `AGENT_DISPATCHER_REGISTRY_GATEWAY_ENABLED=true`.
    This is a deployment-level opt-in for the effective services gateway,
    including per-profile selection where configured. Both registry gateway
    flags default to `false`.
@@ -170,9 +190,11 @@ skopeo --registries-conf "$conf" --registries.d "$sigdir" copy \
 
 On stage, verify that an anonymous manifest request fails, an authenticated
 inspect returns a digest, and the copy verifies the signature and downloads
-the layers. For rollback, disable the dispatcher flag first. Remove the two
-sidecar arguments before disabling the proxy flag or rolling back the proxy
-image.
+the layers. Also exercise the existing canonical clients identified above;
+when using an isolated mirror, verify their discovery and pulls still work
+on the original hostname. For rollback, disable the dispatcher flag first.
+Remove the two sidecar arguments before disabling the proxy flag or rolling
+back the proxy image.
 
 ## References
 
