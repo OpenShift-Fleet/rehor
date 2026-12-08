@@ -18,6 +18,13 @@ import { sha } from "./github.js";
 
 export class LedgerError extends Error {}
 
+/** Safe structural position only; the invalid finding ID is never included. */
+export class LedgerFindingIdError extends LedgerError {
+  constructor(readonly index: number) {
+    super(`ledger[${index}].id must be unique and use F1, F2, ... format`);
+  }
+}
+
 /** The tracked review predates durable ledger payloads (Python class of the same name). */
 export class LedgerPayloadMissing extends LedgerError {}
 
@@ -145,7 +152,7 @@ export function publicLedger(ledger: unknown, label = "Ledger"): unknown[] {
     const record = entry as Record<string, unknown>;
     const ident = text(record.id, `${field}.id`);
     if (!FINDING_ID_RE.test(ident) || seen.has(ident)) {
-      throw new LedgerError(`${field}.id must be unique and use F1, F2, ... format`);
+      throw new LedgerFindingIdError(index);
     }
     seen.add(ident);
     const status = record.status ?? "open";

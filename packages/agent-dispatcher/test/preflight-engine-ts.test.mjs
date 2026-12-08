@@ -5,7 +5,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { createPreflightRegistry, definePreflight } from "@rehor/preflights";
+import { createPreflightRegistry, definePreflight, PreflightExecutionError } from "@rehor/preflights";
 import { createAgentStateCache } from "../../preflights/dist/shared/agent-state-cache.js";
 import { loadInstanceRepos, runTsPreflight } from "../dist/preflight-engine-ts.js";
 
@@ -247,7 +247,7 @@ test("aggregation mirrors the Python contract: skip-only, start, all-error, and 
   assert.equal(errored.transcript, "agent: boom-one\n\nboom-two");
 });
 
-test("a thrown preflight is an execution error of that entry only, without exception detail", async () => {
+test("a thrown preflight is an execution error of that entry with exception detail", async () => {
   const { registry } = fakeRegistry({
     thrower: () => { throw new Error("secret upstream detail"); },
     starter: { status: "start", content: "work" },
@@ -256,8 +256,25 @@ test("a thrown preflight is an execution error of that entry only, without excep
   assert.equal(result.action, "start");
   assert.equal(result.prompt, "work");
   const thrown = result.scripts.find((script) => script.name === "thrower");
-  assert.deepEqual([thrown.status, thrown.content], ["error", "thrower failed to execute"]);
-  assert.ok(!JSON.stringify(result).includes("secret upstream detail"));
+  assert.deepEqual([thrown.status, thrown.content], ["error", "secret upstream detail"]);
+  assert.deepEqual(thrown.logDiagnostic, { code: "execution-failed" });
+});
+
+test("safe typed and fixed failures propagate without trusting result or exception text", async () => {
+  const { registry } = fakeRegistry({
+    typed: () => { throw new PreflightExecutionError({ code: "upstream-http", status: 429 }); },
+    fixed: { status: "error", content: "jira client not wired in the run context" },
+    unsafe: { status: "error", content: "secret body", logDiagnostic: { code: "upstream-http", status: 403, body: "secret" } },
+    getter: { status: "error", content: "secret body", logDiagnostic: { get code() { return "secret"; } } },
+    starter: { status: "start", content: "secret prompt" },
+  });
+  const result = await runTsPreflight({ profile: profile({ preflights: ["typed", "fixed", "unsafe", "getter", "starter"] }), wiring: wiring(), registry });
+  assert.equal(result.action, "start");
+  assert.deepEqual(result.scripts.map((item) => item.logDiagnostic), [
+    { code: "upstream-http", status: 429 }, { code: "jira-unwired" },
+    { code: "error-result" }, { code: "error-result" }, undefined,
+  ]);
+  assert.doesNotMatch(JSON.stringify(result.scripts.map((item) => item.logDiagnostic)), /secret/);
 });
 
 test("skip transcripts carry the [PREFLIGHT ERROR] summary like the Python runner", async () => {
@@ -328,6 +345,7 @@ test("default entry budget is 120 seconds and cannot block later entries", async
   assert.equal(result.action, "start");
   assert.equal(result.prompt, "work");
   assert.equal(result.scripts[0].content, "slow timed out after 120000ms");
+  assert.deepEqual(result.scripts[0].logDiagnostic, { code: "execution-timeout" });
   assert.deepEqual(calls.map((call) => call.id), ["slow", "next"]);
 });
 

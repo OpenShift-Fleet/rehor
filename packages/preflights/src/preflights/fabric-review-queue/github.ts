@@ -41,6 +41,20 @@ export interface Pull {
 
 const WAITING_LABEL = "dev-bot-review-waiting-for-approval";
 
+/** The message stays compatible with the queue's existing result content. */
+export class QueueHttpError extends Error {
+  constructor(
+    readonly status: number,
+    membership = false,
+  ) {
+    super(
+      membership
+        ? `GitHub could not verify organization membership (HTTP ${status})`
+        : `GitHub queue request failed (HTTP ${status})`,
+    );
+  }
+}
+
 /** Queue-specific GitHub REST calls. Pagination reuses the original validated
  * endpoint; upstream Link URLs never become transport destinations. */
 export function reviewGitHub(proxy: ProxyRouteConfig) {
@@ -66,7 +80,7 @@ export function reviewGitHub(proxy: ProxyRouteConfig) {
     });
   }
   function requireOk(response: Response): void {
-    if (!response.ok) throw new Error(`GitHub queue request failed (HTTP ${response.status})`);
+    if (!response.ok) throw new QueueHttpError(response.status);
   }
   async function read(path: string): Promise<RecordData> {
     const response = await send(path);
@@ -160,7 +174,7 @@ export function reviewGitHub(proxy: ProxyRouteConfig) {
       const response = await send(`/orgs/${org}/members/${encodeURIComponent(user)}`);
       if (response.status === 204) return true;
       if (response.status === 404) return false;
-      throw new Error(`GitHub could not verify organization membership (HTTP ${response.status})`);
+      throw new QueueHttpError(response.status, true);
     },
     async postRequest(repo: string, number: number, body: string): Promise<void> {
       requireOk(await send(`${issue(repo, number)}/comments`, "POST", { body }));

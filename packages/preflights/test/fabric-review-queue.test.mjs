@@ -72,6 +72,9 @@ function run({
   labelEvents = {},
   commentsByNumber = {},
   pull = {},
+  failPullNumbers = [],
+  failMemory = false,
+  invalidMemoryJson = false,
 } = {}) {
   const writes = [];
   const paths = [];
@@ -84,6 +87,8 @@ function run({
     memory: {
       baseUrl: "https://memory.invalid",
       fetch: async (url) => {
+        if (failMemory) return new Response("secret upstream body", { status: 503 });
+        if (invalidMemoryJson) return new Response("secret invalid JSON", { status: 200 });
         const offset = Number(new URL(url).searchParams.get("offset"));
         return Response.json({
           items: allTasks.slice(offset, offset + 50),
@@ -109,6 +114,8 @@ function run({
         const pullMatch = new RegExp(`^/repos/${repo}/pulls/(\\d+)$`).exec(path);
         if (pullMatch) {
           const number = Number(pullMatch[1]);
+          if (failPullNumbers.includes(number))
+            return new Response("secret upstream body", { status: 403 });
           return Response.json({
             number,
             state: "open",
@@ -216,6 +223,39 @@ const labelTracked = {
     review_label_event_id: 1,
   },
 };
+
+test("informational ledger IDs retain the original failure and produce safe PR diagnostics", async () => {
+  const findings = [
+    { id: "F1", status: "addressed" },
+    { id: "F2", status: "addressed" },
+    { id: "C1", status: "addressed", secret: "secret-ledger-content" },
+  ];
+  const result = await run({ task: tracked, reviewBody: ledgerBody({ findings }) });
+  assert.equal(result.status, "error");
+  assert.equal(
+    result.content,
+    "org/repo#1: ledger[2].id must be unique and use F1, F2, ... format",
+  );
+  assert.deepEqual(result.logDiagnostic, {
+    code: "ledger-finding-id",
+    index: 2,
+    pullRequest: { repository: "org/repo", number: 1 },
+  });
+  assert.doesNotMatch(JSON.stringify(result.logDiagnostic), /secret|C1/);
+});
+
+test("partial PR HTTP failure is retained when another candidate starts", async () => {
+  const second = { ...tracked, external_key: `review-only:github:${repo}#2` };
+  const result = await run({ tasks: [second], numbers: [1, 2], failPullNumbers: [1] });
+  assert.equal(result.status, "start");
+  assert.deepEqual(result.logDiagnostic, {
+    code: "github-http",
+    status: 403,
+    pullRequest: { repository: repo, number: 1 },
+  });
+  assert.doesNotMatch(JSON.stringify(result.logDiagnostic), /secret/);
+  assert.deepEqual(result.errorDetails, ["org/repo#1: GitHub queue request failed (HTTP 403)"]);
+});
 
 test("a label-authorized tracked review sends only the sandbox restore reference", async () => {
   const result = await run({ task: labelTracked });
@@ -536,7 +576,17 @@ test("paused or archived work is not restarted and incomplete memory reads fail 
   }
   const incomplete = await run({ task: tracked, total: 2 });
   assert.equal(incomplete.status, "error");
+  assert.deepEqual(incomplete.logDiagnostic, { code: "memory-incomplete-task-list" });
   assert.deepEqual(incomplete.writes, []);
+  for (const [options, diagnostic] of [
+    [{ failMemory: true }, { code: "memory-http", status: 503 }],
+    [{ invalidMemoryJson: true }, { code: "memory-http", status: 200 }],
+  ]) {
+    const result = await run(options);
+    assert.equal(result.status, "error");
+    assert.deepEqual(result.logDiagnostic, diagnostic);
+    assert.doesNotMatch(JSON.stringify(result.logDiagnostic), /secret/);
+  }
 });
 
 const approvalId = (trigger = "revision") =>
@@ -660,10 +710,18 @@ test("a corrupt same-revision pending publication stays parked across queue scan
     const result = await run({ task, labelEvent: false });
     assert.equal(result.status, "skip");
     assert.match(result.content, /org\/repo#1.*Pending prepared publication digest does not match/);
+    assert.deepEqual(result.logDiagnostic, {
+      code: "ledger-invalid",
+      pullRequest: { repository: repo, number: 1 },
+    });
     assert.deepEqual(result.writes, []);
   }
   const unrelated = await run({ tasks: [task], numbers: [1, 2] });
   assert.equal(unrelated.status, "start");
+  assert.deepEqual(unrelated.logDiagnostic, {
+    code: "ledger-invalid",
+    pullRequest: { repository: repo, number: 1 },
+  });
   assert.equal(JSON.parse(unrelated.content).work.number, 2);
 
   task.metadata.pending_publication = pending;
@@ -894,6 +952,9 @@ test("approval decisions require a strictly later organization-member reply", as
   });
   assert.equal(unavailable.status, "skip");
   assert.match(unavailable.content, /\(verification_unavailable\)/);
+  assert.deepEqual(unavailable.errorDetails, [
+    "org/repo#1: GitHub could not verify organization membership (HTTP 503)",
+  ]);
   // The wait is not a decision: a later healthy cycle reaches the member
   // decision and starts.
   const retry = await run({ ...baseInput, issueComments: [request, fresh] });

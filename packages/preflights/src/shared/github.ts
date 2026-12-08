@@ -4,6 +4,7 @@ import type { z } from "zod";
 import type { Preflight } from "../core/registry.js";
 import { definePreflight } from "../core/registry.js";
 import type { PreflightExecutionResult } from "../core/results.js";
+import { FetchFailureError } from "./failure-policy.js";
 import type { CommentRecord } from "./format.js";
 import type { FetchLike, FetchRequestInit } from "./http.js";
 import { composeRoute, isPreflightHttpError, PreflightHttpError } from "./http.js";
@@ -1510,7 +1511,11 @@ export function defineGitHubPreflight<S extends z.ZodObject>(options: {
         );
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        return { status: "error", content: `${id}: ${message}` };
+        return {
+          status: "error",
+          content: `${id}: ${message}`,
+          ...(error instanceof FetchFailureError ? { errorDetails: error.errorDetails } : {}),
+        };
       }
     },
   });

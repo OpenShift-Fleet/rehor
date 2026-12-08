@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { definePreflight } from "../../core/registry.js";
+import { thrownMessage } from "../../core/results.js";
 import type { PreflightRunContext } from "../../shared/run-context.js";
 import { pyTruthy } from "../jira-common/shapes.js";
 import { mcpDescription, mcpSummaryText } from "./mcp.js";
@@ -436,7 +437,11 @@ export const fabricProjectState = definePreflight({
         };
       return { status: "skip", content: `No changed ${project} control tickets` };
     } catch (error) {
-      return { status: "error", content: `${id}: ${operation}: ${readError(error)}` };
+      return {
+        status: "error",
+        content: `${id}: ${operation}: ${readError(error)}`,
+        errorDetails: [thrownMessage(error)],
+      };
     }
   },
 });

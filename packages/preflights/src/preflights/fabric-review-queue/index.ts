@@ -1,7 +1,14 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import {
+  type PreflightExecutionDiagnostic,
+  PreflightExecutionError,
+  renderExecutionDiagnostic,
+} from "../../core/execution-diagnostic.js";
 import { definePreflight } from "../../core/registry.js";
 import type { PreflightExecutionResult } from "../../core/results.js";
+import { thrownMessage as errorMessage } from "../../core/results.js";
+import { PreflightHttpError } from "../../shared/http.js";
 import { ACTIVE_TASK_STATUSES, type MemoryTask } from "../../shared/memory-server.js";
 import type { PreflightRunContext } from "../../shared/run-context.js";
 import {
@@ -9,6 +16,7 @@ import {
   login,
   object,
   type Pull,
+  QueueHttpError,
   type RecordData,
   type ReviewGitHub,
   reviewGitHub,
@@ -17,6 +25,7 @@ import {
 import {
   decodeBody,
   LedgerError,
+  LedgerFindingIdError,
   type LedgerPayload,
   LedgerPayloadMissing,
   type RiskAssessment,
@@ -165,8 +174,36 @@ function seen<T>(value: unknown, valid: (item: unknown) => item is T): Set<T> {
 
 const string = (value: unknown): value is string => typeof value === "string";
 
-function errorMessage(error: unknown): string {
-  return error instanceof Error && error.message !== "" ? error.message : String(error);
+/** Structured context supplements the raw error text. */
+function executionDiagnostic(
+  error: unknown,
+  fallback: PreflightExecutionDiagnostic["code"],
+  pullRequest?: { repository: string; number: number },
+): PreflightExecutionDiagnostic {
+  let detail: PreflightExecutionDiagnostic;
+  if (error instanceof LedgerFindingIdError)
+    detail = { code: "ledger-finding-id", index: error.index };
+  else if (error instanceof LedgerError) detail = { code: "ledger-invalid" };
+  else if (error instanceof PreflightExecutionError && renderExecutionDiagnostic(error.diagnostic))
+    detail = error.diagnostic;
+  else if (
+    error instanceof QueueHttpError &&
+    Number.isInteger(error.status) &&
+    error.status >= 100 &&
+    error.status <= 599
+  )
+    detail = { code: "github-http", status: error.status };
+  else if (error instanceof PreflightHttpError)
+    detail =
+      error.status !== null &&
+      Number.isInteger(error.status) &&
+      error.status >= 100 &&
+      error.status <= 599
+        ? { code: "memory-http", status: error.status }
+        : { code: "memory-network" };
+  else detail = { code: fallback };
+  const contextual = pullRequest ? { ...detail, pullRequest } : detail;
+  return renderExecutionDiagnostic(contextual) ? contextual : detail;
 }
 
 /** The newest `labeled` event for the configured label (Python `_latest_review_label_event`). */
@@ -551,6 +588,7 @@ async function decision(
   issue: Comment[],
   bot: string,
   member: Member,
+  onVerificationError: (error: unknown) => void,
 ): Promise<ApprovalState> {
   const { work } = candidate;
   const key = decisionId(candidate, mode);
@@ -585,7 +623,8 @@ async function decision(
     let isMember: boolean;
     try {
       isMember = await member(work.repo, c.login);
-    } catch {
+    } catch (error) {
+      onVerificationError(error);
       return "verification_unavailable";
     }
     if (!isMember) continue;
@@ -620,7 +659,11 @@ async function decision(
   return "approved";
 }
 
-type RestoreResult = "ready" | "missing" | "older-draft" | { pendingBlocker: string };
+type RestoreResult =
+  | "ready"
+  | "missing"
+  | "older-draft"
+  | { pendingBlocker: string; diagnostic?: PreflightExecutionDiagnostic };
 
 /**
  * Restore the prior review state for a start, Python `restore_prior_ledger`.
@@ -651,7 +694,13 @@ async function restoration(
       prepared = pendingLedger(pending, work);
     } catch (error) {
       if (!(error instanceof LedgerError)) throw error;
-      return { pendingBlocker: error.message };
+      return {
+        pendingBlocker: error.message,
+        diagnostic: executionDiagnostic(error, "queue-restore", {
+          repository: work.repo,
+          number: work.number,
+        }),
+      };
     }
     if (meta.review_id === undefined || meta.review_id === null) {
       return { pendingBlocker: "Pending publication has no tracked review ID" };
@@ -863,9 +912,9 @@ export const fabricReviewQueue = definePreflight({
     params: z.infer<typeof input>,
   ): Promise<PreflightExecutionResult> {
     try {
-      if (!ctx.proxy) throw new Error("GitHub proxy is not wired");
+      if (!ctx.proxy) throw new PreflightExecutionError({ code: "queue-proxy-unwired" });
       if (Object.keys(ctx.repos).length === 0) {
-        throw new Error("No repositories in project-repos.json");
+        throw new PreflightExecutionError({ code: "queue-no-repositories" });
       }
       const github = reviewGitHub(
         typeof ctx.proxy === "string" ? { baseUrl: ctx.proxy } : ctx.proxy,
@@ -881,13 +930,17 @@ export const fabricReviewQueue = definePreflight({
         if (!name || name === "." || name === "..") continue;
         const repo = `${match[1]}/${name}`;
         if (identities.has(repo.toLowerCase()))
-          throw new Error("Duplicate GitHub upstream in review config");
+          throw new PreflightExecutionError({ code: "queue-duplicate-repositories" });
         identities.add(repo.toLowerCase());
         repos.set(repo, key);
       }
       return await select(ctx, params, github, repos);
     } catch (error) {
-      return { status: "error", content: errorMessage(error) };
+      return {
+        status: "error",
+        content: errorMessage(error),
+        logDiagnostic: executionDiagnostic(error, "queue-failed"),
+      };
     }
   },
 });
@@ -901,7 +954,7 @@ async function select(
   const memory = ctx.memory;
   const [bot, tasks] = await Promise.all([github.whoami(), memory.getAllTasks()]);
   if (bot !== params.bot_login.toLowerCase())
-    throw new Error("GitHub proxy identity does not match the review bot");
+    throw new PreflightExecutionError({ code: "queue-identity" });
   const label = params.review_label.toLowerCase();
   const member = memberCheck(github);
   const owned = new Map<string, MemoryTask>();
@@ -916,6 +969,27 @@ async function select(
   }
   let activeCount = [...owned.values()].filter((task) => ACTIVE.has(task.status ?? "")).length;
   const errors: string[] = [];
+  const pendingErrors: string[] = [];
+  let logDiagnostic: PreflightExecutionDiagnostic | undefined;
+  const recordDiagnostic = (
+    error: unknown,
+    fallback: PreflightExecutionDiagnostic["code"],
+    repo?: string,
+    number?: number,
+  ) => {
+    logDiagnostic ??= executionDiagnostic(
+      error,
+      fallback,
+      repo !== undefined && number !== undefined ? { repository: repo, number } : undefined,
+    );
+  };
+  const attachDiagnostics = (result: PreflightExecutionResult): PreflightExecutionResult => ({
+    ...result,
+    ...(logDiagnostic ? { logDiagnostic } : {}),
+    ...(errors.length || pendingErrors.length
+      ? { errorDetails: [...errors, ...pendingErrors] }
+      : {}),
+  });
   const candidates: Candidate[] = [];
   const boundary: Candidate[] = [];
   const approvalWaits: string[] = [];
@@ -944,6 +1018,7 @@ async function select(
         errors.push(
           `${work.repo}#${work.number}: cannot verify review-label event: ${errorMessage(error)}`,
         );
+        recordDiagnostic(error, "queue-label-event", work.repo, work.number);
       }
       if (added) {
         work.kind = "review";
@@ -960,7 +1035,8 @@ async function select(
     }
     try {
       seen(meta.seen_feedback_comment_ids, string);
-    } catch {
+    } catch (error) {
+      pendingErrors.push(`${work.repo}#${work.number}: ${errorMessage(error)}`);
       throw new Error("Invalid seen_feedback_comment_ids");
     }
     const [top, inline, reviews] = await Promise.all([
@@ -984,6 +1060,7 @@ async function select(
       numbers = await github.labeled(repo, params.review_label);
     } catch (error) {
       errors.push(`${repo}: ${errorMessage(error)}`);
+      recordDiagnostic(error, "queue-listing");
       continue;
     }
     const listed = new Set(numbers);
@@ -1053,6 +1130,7 @@ async function select(
         if (await inspect(item)) candidates.push(item);
       } catch (error) {
         errors.push(`${repo}#${number}: ${errorMessage(error)}`);
+        recordDiagnostic(error, "queue-eligibility", repo, number);
       }
     }
   }
@@ -1081,8 +1159,20 @@ async function select(
         };
       }
       try {
+        const onVerificationError = (error: unknown) => {
+          pendingErrors.push(`${work.repo}#${work.number}: ${errorMessage(error)}`);
+          recordDiagnostic(error, "queue-eligibility", work.repo, work.number);
+        };
         if (work.kind === "review" && work.review_authorization !== "label_added") {
-          const state = await decision(candidate, "RA", github, await issue(work), bot, member);
+          const state = await decision(
+            candidate,
+            "RA",
+            github,
+            await issue(work),
+            bot,
+            member,
+            onVerificationError,
+          );
           if (state !== "approved") {
             if (work.task_active) activeCount -= 1;
             approvalWaits.push(`${work.repo}#${work.number} (${state})`);
@@ -1091,6 +1181,10 @@ async function select(
         }
         const restore = await restoration(candidate, github, bot);
         if (typeof restore === "object") {
+          if (restore.diagnostic) {
+            logDiagnostic ??= restore.diagnostic;
+            pendingErrors.push(`${work.repo}#${work.number}: ${restore.pendingBlocker}`);
+          }
           if (work.task_active) activeCount -= 1;
           pendingWaits.push(`${work.repo}#${work.number} (${restore.pendingBlocker})`);
           continue;
@@ -1100,7 +1194,15 @@ async function select(
           // fresh review — Python's restore_prior_ledger approval branch.
           if (work.kind !== "verify") {
             const top = await issue(work);
-            const recovered = await decision(candidate, "LR", github, top, bot, member);
+            const recovered = await decision(
+              candidate,
+              "LR",
+              github,
+              top,
+              bot,
+              member,
+              onVerificationError,
+            );
             if (recovered !== "approved") {
               if (work.task_active) activeCount -= 1;
               recoveryWaits.push(`${work.repo}#${work.number}`);
@@ -1134,6 +1236,11 @@ async function select(
         }
         return { status: "start", content: JSON.stringify({ work, discovery_errors: errors }) };
       } catch (error) {
+        // The hard failure determines this result and outranks earlier partial errors.
+        logDiagnostic = executionDiagnostic(error, "queue-restore", {
+          repository: work.repo,
+          number: work.number,
+        });
         return { status: "error", content: `${work.repo}#${work.number}: ${errorMessage(error)}` };
       }
     }
@@ -1141,17 +1248,18 @@ async function select(
   }
 
   const primary = await choose(candidates);
-  if (primary) return primary;
+  if (primary) return attachDiagnostics(primary);
   // Only probe timestamp-boundary comments when no higher-priority work is
   // ready. These requests are independently authorized by the runner.
   for (const candidate of boundary.sort(order)) {
     try {
       if (await inspect(candidate)) {
         const result = await choose([candidate]);
-        if (result) return result;
+        if (result) return attachDiagnostics(result);
       }
     } catch (error) {
       errors.push(`${candidate.work.repo}#${candidate.work.number}: ${errorMessage(error)}`);
+      recordDiagnostic(error, "queue-boundary", candidate.work.repo, candidate.work.number);
     }
   }
   let detail = errors.length
@@ -1169,5 +1277,5 @@ async function select(
   if (pendingWaits.length) {
     detail = `Waiting for pending publication recovery on ${pendingWaits.join(", ")}; ${detail}`;
   }
-  return { status: errors.length ? "error" : "skip", content: detail };
+  return attachDiagnostics({ status: errors.length ? "error" : "skip", content: detail });
 }

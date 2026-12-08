@@ -1,3 +1,17 @@
+import {
+  type PreflightExecutionDiagnostic,
+  renderExecutionDiagnostic,
+} from "./execution-diagnostic.js";
+
+/** Preserve thrown messages while handling values with hostile string conversions. */
+export function thrownMessage(error: unknown): string {
+  try {
+    return error instanceof Error ? error.message : String(error);
+  } catch {
+    return "Unable to stringify thrown value";
+  }
+}
+
 /**
  * Execution results — the outcome of running a preflight after configuration
  * validation passed. Same semantics as the existing Python preflight protocol
@@ -5,8 +19,7 @@
  */
 
 /**
- * Fixed, non-sensitive diagnostics suitable for lifecycle logging.
- * Callers must allowlist these values rather than log arbitrary result content.
+ * Fixed diagnostics supplement error text in lifecycle logging.
  */
 const PREFLIGHT_LOG_DIAGNOSTICS = [
   "jenkins_not_configured",
@@ -15,15 +28,22 @@ const PREFLIGHT_LOG_DIAGNOSTICS = [
   "jenkins_snapshot_ambiguous",
 ] as const;
 
-export type PreflightLogDiagnostic = (typeof PREFLIGHT_LOG_DIAGNOSTICS)[number];
+export type PreflightLogDiagnostic =
+  | (typeof PREFLIGHT_LOG_DIAGNOSTICS)[number]
+  | PreflightExecutionDiagnostic;
 
-/** Runtime guard for untrusted preflight results; never accept arbitrary text. */
+/** Runtime guard for untrusted results; structured values contain only fixed codes and bounded context. */
 export function isPreflightLogDiagnostic(value: unknown): value is PreflightLogDiagnostic {
-  return typeof value === "string" && PREFLIGHT_LOG_DIAGNOSTICS.some((code) => code === value);
+  return typeof value === "string"
+    ? PREFLIGHT_LOG_DIAGNOSTICS.some((code) => code === value)
+    : renderExecutionDiagnostic(value) !== undefined;
 }
 
 interface PreflightResultMetadata {
+  /** Fixed Jenkins code or structured execution issue, including partial failures. */
   readonly logDiagnostic?: PreflightLogDiagnostic;
+  /** Caught error text only, never start/skip content. May contain sensitive data. */
+  readonly errorDetails?: readonly string[];
 }
 
 /** Dispatcher-verified identity passed to the runner outside prompt text. */

@@ -3,6 +3,7 @@ import { definePreflight } from "../../core/registry.js";
 import type { PreflightExecutionResult } from "../../core/results.js";
 import { type BlockedRetry, createBlockedRetry } from "../../shared/blocked-retry.js";
 import {
+  FetchFailureError,
   FetchTracker,
   failureEvidenceLines,
   totalFetchFailureError,
@@ -11,6 +12,7 @@ import type { CommentRecord } from "../../shared/format.js";
 import { fmtComments, fmtTaskHeader, getTaskPrs, isBotAuthor } from "../../shared/format.js";
 import type { GhPrData, GitHubClient } from "../../shared/github.js";
 import { createGitHubClient } from "../../shared/github.js";
+import { httpExecutionDiagnostic } from "../../shared/http.js";
 import type { MemoryServerClient, MemoryTask } from "../../shared/memory-server.js";
 import { ACTIVE_TASK_STATUSES } from "../../shared/memory-server.js";
 import type { ProjectReposMap } from "../../shared/repos.js";
@@ -580,6 +582,8 @@ export async function runGhPrStatus(
   if (commentOutage !== null) {
     throw commentOutage;
   }
+  const errorDetails = [...trackers.items.errorDetails, ...trackers.comments.errorDetails];
+  const partialErrors = errorDetails.length ? { errorDetails } : {};
 
   if (enrichedTasks.length === 0) {
     // Every attempted PR was either confirmed missing by the API (a
@@ -595,7 +599,7 @@ export async function runGhPrStatus(
       lines.push(...emptyRunFailures);
       lines.push("");
     }
-    return { status: "skip", content: lines.join("\n") };
+    return { status: "skip", content: lines.join("\n"), ...partialErrors };
   }
 
   const buckets = classifyBuckets(enrichedTasks, options);
@@ -646,7 +650,9 @@ export async function runGhPrStatus(
   if (actionable > 0) options.blockedRetry?.commit();
 
   const content = lines.join("\n");
-  return actionable > 0 ? { status: "start", content } : { status: "skip", content };
+  return actionable > 0
+    ? { status: "start", content, ...partialErrors }
+    : { status: "skip", content, ...partialErrors };
 }
 
 /**
@@ -700,7 +706,13 @@ export const ghPrStatus = definePreflight({
       );
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      return { status: "error", content: `gh-pr-status: ${message}` };
+      const diagnostic = httpExecutionDiagnostic(error);
+      return {
+        status: "error",
+        content: `gh-pr-status: ${message}`,
+        ...(error instanceof FetchFailureError ? { errorDetails: error.errorDetails } : {}),
+        ...(diagnostic ? { logDiagnostic: diagnostic } : {}),
+      };
     }
   },
 });

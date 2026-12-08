@@ -2,7 +2,14 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   createPreflightRunContext,
+  FetchFailureError,
+  httpExecutionDiagnostic,
   isPreflightLogDiagnostic,
+  knownExecutionDiagnostic,
+  normalizeExecutionDiagnostic,
+  PreflightExecutionError,
+  renderExecutionDiagnostic,
+  thrownMessage,
   validateConfig,
   validateResolvedParams,
   workflowDefaults,
@@ -39,12 +46,13 @@ export type WorkPreflightScriptResult = {
   status: "start" | "skip" | "error";
   content: string;
   logDiagnostic?: PreflightLogDiagnostic;
+  errorDetails?: readonly string[];
 };
 
 export type WorkPreflightResult =
   | { action: "no-scripts"; scripts: [] }
   | { action: "start"; prompt: string; scripts: WorkPreflightScriptResult[]; runnerContext?: CoordinatorRunnerContext }
-  | { action: "skip" | "error"; transcript: string; scripts: WorkPreflightScriptResult[]; reason?: "configuration" | "execution"; diagnostics?: PreflightDiagnostic[] };
+  | { action: "skip" | "error"; transcript: string; scripts: WorkPreflightScriptResult[]; reason?: "configuration" | "execution"; diagnostics?: PreflightDiagnostic[]; errorDetails?: readonly string[] };
 
 /**
  * The dispatcher runs reviewed `@rehor/preflights` implementations against
@@ -269,8 +277,8 @@ export async function runTsPreflight(options: TsPreflightOptions): Promise<WorkP
           }
         : {}),
     });
-  } catch {
-    return failure("Preflight run context could not be created", "configuration");
+  } catch (error) {
+    return { ...failure("Preflight run context could not be created", "configuration"), errorDetails: [thrownMessage(error)] };
   }
 
   const results: WorkPreflightScriptResult[] = [];
@@ -308,11 +316,9 @@ export async function runTsPreflight(options: TsPreflightOptions): Promise<WorkP
           onResolved: (reference, value) => { options.secretLedger!.observe(index, reference, value); },
         });
       } catch (error) {
-        // Fixed-message SecretRenderError only: rendered values, transport
-        // detail, and exception text never enter the result.
         const message = error instanceof SecretRenderError ? error.message : "Preflight secret rendering failed";
         const reason = error instanceof SecretRenderError && error.failure === "transport" ? "execution" : "configuration";
-        return renderFailure(message, reason);
+        return { ...renderFailure(message, reason), errorDetails: [thrownMessage(error)] };
       }
       // Abort while the reader was pending: never validate or execute the
       // entry; the cancelled result below carries the run's outcome.
@@ -330,13 +336,19 @@ export async function runTsPreflight(options: TsPreflightOptions): Promise<WorkP
     try {
       outcome = await transport.runEntry(() => preflight.run(context, params), options.signal, entryTimeoutMs);
     } catch (error) {
-      // A thrown preflight is an execution error of that entry only; the
-      // exception detail (URLs, upstream messages) never enters the result.
+      const diagnostic = error instanceof PreflightDeadlineError
+        ? { code: "execution-timeout" }
+        : error instanceof PreflightExecutionError && renderExecutionDiagnostic(error.diagnostic)
+          ? error.diagnostic : httpExecutionDiagnostic(error) ?? { code: "execution-failed" };
       outcome = { status: "error", content: error instanceof PreflightDeadlineError
         ? `${entry.id} timed out after ${entryTimeoutMs}ms`
-        : `${entry.id} failed to execute` };
+        : thrownMessage(error), logDiagnostic: diagnostic as PreflightLogDiagnostic,
+        ...(error instanceof FetchFailureError ? { errorDetails: error.errorDetails } : error instanceof PreflightDeadlineError ? { errorDetails: [thrownMessage(error)] } : {}) };
     }
-    const logDiagnostic = outcome.logDiagnostic;
+    const candidateLogDiagnostic = outcome.logDiagnostic;
+    const logDiagnostic = typeof candidateLogDiagnostic === "string" && isPreflightLogDiagnostic(candidateLogDiagnostic) ? candidateLogDiagnostic
+      : normalizeExecutionDiagnostic(candidateLogDiagnostic)
+        ?? (outcome.status === "error" ? knownExecutionDiagnostic(entry.id, outcome.content) ?? { code: "error-result" as const } : undefined);
     if (outcome.status === "start" && outcome.runnerContext !== undefined) {
       if (entry.id !== "fabric-project-state")
         return failure("Unexpected coordinator runner context source", "execution", results);
@@ -347,6 +359,7 @@ export async function runTsPreflight(options: TsPreflightOptions): Promise<WorkP
       status: outcome.status,
       content: outcome.content,
       ...(isPreflightLogDiagnostic(logDiagnostic) ? { logDiagnostic } : {}),
+      ...(Array.isArray(outcome.errorDetails) && outcome.errorDetails.every((item) => typeof item === "string") ? { errorDetails: outcome.errorDetails } : {}),
     });
   }
   if (options.signal?.aborted) {
@@ -373,7 +386,7 @@ export async function runTsPreflight(options: TsPreflightOptions): Promise<WorkP
         options.secretLedger.bindStartEntries(results.flatMap((result, position) => (result.status === "start" ? [position] : [])));
       } catch (error) {
         const message = error instanceof SecretRenderError ? error.message : "Preflight secret values changed during the run";
-        return failure(message, "execution", results);
+        return { ...failure(message, "execution", results), errorDetails: [thrownMessage(error)] };
       }
     }
     // The prompt carries start content only; skip and error content stays in
