@@ -56,3 +56,26 @@ $$;
 CREATE TRIGGER scenario_release_contended_lock AFTER INSERT ON session_locks
     REFERENCING NEW TABLE AS inserted_lock
     FOR EACH STATEMENT EXECUTE FUNCTION scenario_release_contended_lock();
+
+INSERT INTO tasks (external_key, source_type, status, title, repo)
+VALUES ('cycle-shared', 'jira', 'done', 'Jira task', 'org/jira'),
+       ('cycle-shared', 'github', 'pr_open', 'GitHub task', 'org/github'),
+       ('cycle-github-only', 'github', 'done', NULL, 'org/github'),
+       ('cycle-fk-race', 'jira', 'done', NULL, NULL);
+
+INSERT INTO cycle_runs (instance_id, started_at, created_at, progress, tool_calls, tokens_used)
+VALUES ('cycle-merge', '2025-01-01T00:00:00Z', NOW() - INTERVAL '3 hours', '{"last_step":"expired"}', NULL, NULL),
+       ('cycle-groups', '2025-01-01T00:00:00Z', '2025-01-01T00:00:00Z', '{"external_key":"cycle-shared"}', 2147483647, NULL),
+       ('cycle-groups', '2025-01-01T00:01:00Z', '2025-01-01T00:01:00Z', '{"external_key":"cycle-github-only","repo":"org/orphan"}', NULL, NULL),
+       ('cycle-groups', '2025-01-01T00:02:00Z', '2025-01-01T00:02:00Z', '{}', NULL, NULL);
+
+-- Force a real FK violation after the REST existence check; the failed INSERT rolls back the DELETE.
+CREATE FUNCTION scenario_lose_cycle_task() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    DELETE FROM tasks WHERE id = NEW.task_id AND external_key = 'cycle-fk-race';
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER scenario_lose_cycle_task BEFORE INSERT ON cycle_runs
+    FOR EACH ROW WHEN (NEW.task_id IS NOT NULL AND NEW.instance_id = 'cycle-race')
+    EXECUTE FUNCTION scenario_lose_cycle_task();
