@@ -646,10 +646,14 @@ export function createMemoryServerClient(config: MemoryServerClientConfig): Memo
     let rpcId = 0;
 
     const parseResponse = (source: string): Record<string, unknown> => {
-      const data = source.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trim());
+      const data = source
+        .split(/\r?\n/)
+        .filter((line) => line.startsWith("data:"))
+        .map((line) => line.slice(5).trim());
       const encoded = data.length ? data[data.length - 1] : source.trim();
       const value: unknown = JSON.parse(encoded);
-      if (!isRecord(value)) throw new Error("Bot Memory MCP returned a malformed JSON-RPC response");
+      if (!isRecord(value))
+        throw new Error("Bot Memory MCP returned a malformed JSON-RPC response");
       return value;
     };
 
@@ -669,17 +673,21 @@ export function createMemoryServerClient(config: MemoryServerClientConfig): Memo
           redirect: "error",
         });
       } catch (error) {
-        throw new Error(`Bot Memory MCP request failed: ${error instanceof Error ? error.name : "transport error"}`);
+        throw new Error(
+          `Bot Memory MCP request failed: ${error instanceof Error ? error.name : "transport error"}`,
+        );
       }
       if (!response.ok) {
         if (response.status === 401 || response.status === 403) {
-          throw new MemoryAuthRejectedError(new PreflightHttpError({
-            status: response.status,
-            method: "POST",
-            url: endpoint,
-            route: endpoint,
-            message: `authenticated MCP request rejected (${response.status})`,
-          }));
+          throw new MemoryAuthRejectedError(
+            new PreflightHttpError({
+              status: response.status,
+              method: "POST",
+              url: endpoint,
+              route: endpoint,
+              message: `authenticated MCP request rejected (${response.status})`,
+            }),
+          );
         }
         throw new Error(`Bot Memory MCP request failed with HTTP ${response.status}`);
       }
@@ -689,7 +697,10 @@ export function createMemoryServerClient(config: MemoryServerClientConfig): Memo
       return parseResponse(await response.text());
     };
 
-    const callTool = async (tool: string, arguments_: Record<string, unknown>): Promise<unknown> => {
+    const callTool = async (
+      tool: string,
+      arguments_: Record<string, unknown>,
+    ): Promise<unknown> => {
       const response = await request({
         jsonrpc: "2.0",
         id: ++rpcId,
@@ -721,7 +732,8 @@ export function createMemoryServerClient(config: MemoryServerClientConfig): Memo
           clientInfo: { name: "rehor-preflight", version: "1" },
         },
       });
-      if (!initialized || "error" in initialized) throw new Error("Bot Memory MCP initialization failed");
+      if (!initialized || "error" in initialized)
+        throw new Error("Bot Memory MCP initialization failed");
       await request({ jsonrpc: "2.0", method: "notifications/initialized" }, true);
       const listed = await callTool("task_document_list", {
         external_key: externalKey,
@@ -736,10 +748,15 @@ export function createMemoryServerClient(config: MemoryServerClientConfig): Memo
         name,
         source_type: sourceType,
       });
-      if (!isRecord(result) || result.name !== name || result.external_key !== externalKey
-          || result.source_type !== sourceType || !Number.isSafeInteger(result.revision)
-          || !(typeof result.id === "number" || typeof result.id === "string")
-          || !Object.hasOwn(result, "data")) {
+      if (
+        !isRecord(result) ||
+        result.name !== name ||
+        result.external_key !== externalKey ||
+        result.source_type !== sourceType ||
+        !Number.isSafeInteger(result.revision) ||
+        !(typeof result.id === "number" || typeof result.id === "string") ||
+        !Object.hasOwn(result, "data")
+      ) {
         throw new Error("Bot Memory returned an invalid task document");
       }
       return result as unknown as MemoryTaskDocument;
@@ -859,8 +876,15 @@ export function createMemoryServerClient(config: MemoryServerClientConfig): Memo
       name: string,
       options?: TaskKeyLookupOptions,
     ): Promise<MemoryTaskDocument | undefined> {
-      if (typeof externalKey !== "string" || externalKey === "" || typeof name !== "string" || name === "") {
-        return Promise.reject(new Error("getTaskDocument requires a non-empty external key and name"));
+      if (
+        typeof externalKey !== "string" ||
+        externalKey === "" ||
+        typeof name !== "string" ||
+        name === ""
+      ) {
+        return Promise.reject(
+          new Error("getTaskDocument requires a non-empty external key and name"),
+        );
       }
       const signature = JSON.stringify([externalKey, name, options?.sourceType ?? "jira"]);
       const inFlight = taskDocuments.get(signature);

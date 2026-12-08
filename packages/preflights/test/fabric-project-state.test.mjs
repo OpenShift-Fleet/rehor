@@ -104,17 +104,25 @@ async function run(options = {}) {
               {
                 jsonrpc: "2.0",
                 id: request.id,
-                result: { protocolVersion: "2025-03-26", capabilities: {}, serverInfo: { name: "memory", version: "1" } },
+                result: {
+                  protocolVersion: "2025-03-26",
+                  capabilities: {},
+                  serverInfo: { name: "memory", version: "1" },
+                },
               },
               { headers: { "mcp-session-id": "test-session" } },
             );
-          if (request.method === "notifications/initialized") return new Response(null, { status: 202 });
+          if (request.method === "notifications/initialized")
+            return new Response(null, { status: 202 });
           const { name, arguments: args } = request.params;
           const docs = options.taskDocuments ?? {};
           const document = docs[args.external_key];
-          const result = name === "task_document_list"
-            ? (document ? [{ id: 1, name: "planner-plan-v1", revision: 1 }] : [])
-            : document;
+          const result =
+            name === "task_document_list"
+              ? document
+                ? [{ id: 1, name: "planner-plan-v1", revision: 1 }]
+                : []
+              : document;
           return Response.json({
             jsonrpc: "2.0",
             id: request.id,
@@ -734,15 +742,18 @@ test("planner plan is restored from the task document, not comment payloads", as
   const digest = planDigest(plannerTicketSnapshot(childIssues, teamFieldId));
   const document = plannerTaskDocument(childIssues);
   const expectedAssignments = Object.fromEntries(
-    childIssues.map(({ key }) => [key, {
-      phase: "phase:01",
-      repository: "demo",
-      lane: "human",
-      dependencies: [],
-      criterion_ids: [],
-      definition_of_done: [],
-      touched_modules: [],
-    }]),
+    childIssues.map(({ key }) => [
+      key,
+      {
+        phase: "phase:01",
+        repository: "demo",
+        lane: "human",
+        dependencies: [],
+        criterion_ids: [],
+        definition_of_done: [],
+        touched_modules: [],
+      },
+    ]),
   );
 
   const none = project(await run());
@@ -782,7 +793,11 @@ test("planner plan is restored from the task document, not comment payloads", as
 
   // The stored document remains visible but is marked stale when live ticket
   // inputs diverge from its saved snapshot.
-  const olderChildren = [handedOff, ticket(4, { description: "Earlier scope" }), blockedByOtherTeam];
+  const olderChildren = [
+    handedOff,
+    ticket(4, { description: "Earlier scope" }),
+    blockedByOtherTeam,
+  ];
   const stale = project(
     await run({
       tasks: [task("prior-snapshot")],
@@ -792,7 +807,10 @@ test("planner plan is restored from the task document, not comment payloads", as
     }),
   );
   assert.equal(stale.planner_plan_current, false);
-  assert.equal(stale.planner_plan.input_snapshot_hash, plannerTaskDocument(childIssues, { snapshotChildren: olderChildren }).data.input_snapshot_hash);
+  assert.equal(
+    stale.planner_plan.input_snapshot_hash,
+    plannerTaskDocument(childIssues, { snapshotChildren: olderChildren }).data.input_snapshot_hash,
+  );
   assert.deepEqual(stale.planner_plan.assignments, expectedAssignments);
 });
 
@@ -1107,13 +1125,14 @@ test("start content is identical to the Fabric Python preflight reference output
     },
   });
   assert.equal(
-    (await parityRun({
-      control: activeControl,
-      children: [parityChild()],
-      tasks: [stored],
-      taskDocuments: { [control.key]: plannerTaskDocument([parityChild()]) },
-    }))
-      .status,
+    (
+      await parityRun({
+        control: activeControl,
+        children: [parityChild()],
+        tasks: [stored],
+        taskDocuments: { [control.key]: plannerTaskDocument([parityChild()]) },
+      })
+    ).status,
     "skip",
   );
 

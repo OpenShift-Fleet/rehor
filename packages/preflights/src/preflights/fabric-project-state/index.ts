@@ -64,10 +64,11 @@ function newCoordinationComments(
 }
 
 function isPlannerActivity(comment: CommentRecord): boolean {
-  const heading = comment.body.trimStart().split(/\r?\n/, 1)[0]
-    .replace(/^#+/, "").trim();
-  return plannerReceipt(comment) !== null ||
-    (comment.botAuthor === true && /^PLANNER:\s*Planner update\b/i.test(heading));
+  const heading = comment.body.trimStart().split(/\r?\n/, 1)[0].replace(/^#+/, "").trim();
+  return (
+    plannerReceipt(comment) !== null ||
+    (comment.botAuthor === true && /^PLANNER:\s*Planner update\b/i.test(heading))
+  );
 }
 
 function requireFields(issue: RecordData, names: readonly string[]): void {
@@ -304,7 +305,8 @@ export const fabricProjectState = definePreflight({
         if (task?.metadata != null && !taskMetadata)
           throw new Error("Invalid coordinator task metadata");
         const priorPlanActivity = Boolean(
-          taskMetadata?.plan_snapshot || taskMetadata?.approved_plan_snapshot_hash ||
+          taskMetadata?.plan_snapshot ||
+            taskMetadata?.approved_plan_snapshot_hash ||
             comments.some(isPlannerActivity),
         );
         let requestComments = comments;
@@ -314,15 +316,17 @@ export const fabricProjectState = definePreflight({
             .filter((comment) => comment.body.includes(marker) && /^[1-9][0-9]*$/.test(comment.id))
             .map((comment) => BigInt(comment.id));
           const latestReinitializationId = reinitializationIds.reduce(
-            (latest, value) => value > latest ? value : latest,
+            (latest, value) => (value > latest ? value : latest),
             0n,
           );
           // Existing plan history cannot be silently replaced. Only a human
           // planner request newer than the idempotent re-init marker can
           // create a fresh task document.
           requestComments = latestReinitializationId
-            ? comments.filter((comment) => /^[1-9][0-9]*$/.test(comment.id)
-                && BigInt(comment.id) > latestReinitializationId)
+            ? comments.filter(
+                (comment) =>
+                  /^[1-9][0-9]*$/.test(comment.id) && BigInt(comment.id) > latestReinitializationId,
+              )
             : [];
         }
         operation = `route planner request for ${controlKey}`;
@@ -440,16 +444,16 @@ export const fabricProjectState = definePreflight({
         const previousPlanSnapshot = record(metadata?.plan_snapshot);
         const planner_state_missing = plannerDocument === undefined;
         const prior_plan_activity = Boolean(
-          previousPlanSnapshot || metadata?.approved_plan_snapshot_hash ||
+          previousPlanSnapshot ||
+            metadata?.approved_plan_snapshot_hash ||
             comments.some(isPlannerActivity),
         );
-        const planner_reinitialization_action_id =
-          `planner-state-reinit-${controlKey}-${plan_snapshot_hash.slice(0, 12)}`;
+        const planner_reinitialization_action_id = `planner-state-reinit-${controlKey}-${plan_snapshot_hash.slice(0, 12)}`;
         const reinitialization_already_requested = comments.some((comment) =>
           comment.body.includes(`Coordinator action: ${planner_reinitialization_action_id}`),
         );
-        const planner_reinitialization_required = planner_state_missing && prior_plan_activity &&
-          !reinitialization_already_requested;
+        const planner_reinitialization_required =
+          planner_state_missing && prior_plan_activity && !reinitialization_already_requested;
         Object.assign(planner_plan, {
           state_missing: planner_state_missing,
           reinitialization_required: planner_reinitialization_required,

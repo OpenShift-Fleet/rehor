@@ -97,27 +97,39 @@ function run({
               {
                 jsonrpc: "2.0",
                 id: request.id,
-                result: { protocolVersion: "2025-03-26", capabilities: {}, serverInfo: { name: "memory", version: "1" } },
+                result: {
+                  protocolVersion: "2025-03-26",
+                  capabilities: {},
+                  serverInfo: { name: "memory", version: "1" },
+                },
               },
               { headers: { "mcp-session-id": "test-session" } },
             );
-          if (request.method === "notifications/initialized") return new Response(null, { status: 202 });
+          if (request.method === "notifications/initialized")
+            return new Response(null, { status: 202 });
           const { name, arguments: args } = request.params;
-          const documents = taskDocuments ?? Object.fromEntries(allTasks.map((item) => [
-            item.external_key,
-            {
-              id: 1,
-              name: "review-ledger-v1",
-              revision: 1,
-              external_key: item.external_key,
-              source_type: "github",
-              data: { schema_version: 1 },
-            },
-          ]));
+          const documents =
+            taskDocuments ??
+            Object.fromEntries(
+              allTasks.map((item) => [
+                item.external_key,
+                {
+                  id: 1,
+                  name: "review-ledger-v1",
+                  revision: 1,
+                  external_key: item.external_key,
+                  source_type: "github",
+                  data: { schema_version: 1 },
+                },
+              ]),
+            );
           const document = documents[args.external_key];
-          const result = name === "task_document_list"
-            ? (document ? [{ id: document.id, name: document.name, revision: document.revision }] : [])
-            : document;
+          const result =
+            name === "task_document_list"
+              ? document
+                ? [{ id: document.id, name: document.name, revision: document.revision }]
+                : []
+              : document;
           return Response.json({
             jsonrpc: "2.0",
             id: request.id,
@@ -270,7 +282,9 @@ test("review status comments are not decoded as task state", async () => {
   });
   const malformedLegacyPayload = await run({
     task: tracked,
-    reviewBody: ledgerBody({ findings: [addressed("F1"), addressed("F2"), addressed("X1-secret-ledger-content")] }),
+    reviewBody: ledgerBody({
+      findings: [addressed("F1"), addressed("F2"), addressed("X1-secret-ledger-content")],
+    }),
   });
   assert.equal(malformedLegacyPayload.status, "start");
   assertRestoreReference(JSON.parse(malformedLegacyPayload.content).work, { reviewId: 42 });
@@ -1094,13 +1108,10 @@ test("missing task documents require a fresh re-review request, not comment reco
   const repeated = await run({
     task: labelTracked,
     taskDocuments: {},
-    issueComments: [
-      comment(20, bot, "<!-- dev-review-bot:task-state-reinit:v1 -->", after),
-    ],
+    issueComments: [comment(20, bot, "<!-- dev-review-bot:task-state-reinit:v1 -->", after)],
   });
   assert.equal(repeated.status, "skip");
   assert.equal(repeated.writes.filter((write) => write.path.endsWith("/comments")).length, 0);
-
 });
 
 test("Python skip and wait message formats are preserved", async () => {

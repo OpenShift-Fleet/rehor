@@ -73,20 +73,34 @@ export function currentPlannerPlan(
     current_snapshot_hash: currentHash,
   });
   const state = record(document);
-  if (!state || state.schema_version !== 1 || state.status !== "published"
-      || state.task_key !== controlKey || state.control_key !== controlKey
-      || typeof state.parent_key !== "string"
-      || typeof state.request_comment_id !== "string" || !COMMENT_ID.test(state.request_comment_id)
-      || typeof state.published_comment_id !== "string" || !COMMENT_ID.test(state.published_comment_id)
-      || typeof state.plan_version !== "number" || !Number.isSafeInteger(state.plan_version)
-      || typeof state.input_snapshot_hash !== "string") return empty();
+  if (
+    !state ||
+    state.schema_version !== 1 ||
+    state.status !== "published" ||
+    state.task_key !== controlKey ||
+    state.control_key !== controlKey ||
+    typeof state.parent_key !== "string" ||
+    typeof state.request_comment_id !== "string" ||
+    !COMMENT_ID.test(state.request_comment_id) ||
+    typeof state.published_comment_id !== "string" ||
+    !COMMENT_ID.test(state.published_comment_id) ||
+    typeof state.plan_version !== "number" ||
+    !Number.isSafeInteger(state.plan_version) ||
+    typeof state.input_snapshot_hash !== "string"
+  )
+    return empty();
   const plan = record(state.plan);
   const sourceSnapshot = ticketSnapshot(state.ticket_snapshot);
-  if (!plan || !sourceSnapshot || plan.schema_version !== 1
-      || plan.plan_version !== state.plan_version
-      || plan.epic_key !== state.parent_key
-      || plan.input_snapshot_hash !== state.input_snapshot_hash
-      || planDigest(sourceSnapshot) !== state.input_snapshot_hash) return empty();
+  if (
+    !plan ||
+    !sourceSnapshot ||
+    plan.schema_version !== 1 ||
+    plan.plan_version !== state.plan_version ||
+    plan.epic_key !== state.parent_key ||
+    plan.input_snapshot_hash !== state.input_snapshot_hash ||
+    planDigest(sourceSnapshot) !== state.input_snapshot_hash
+  )
+    return empty();
   const planTickets = Array.isArray(plan.tickets)
     ? plan.tickets.map(record).filter((item): item is RecordData => item !== undefined)
     : [];
@@ -100,8 +114,14 @@ export function currentPlannerPlan(
     next.add(id);
     const ticket = byId.get(id);
     const dependencies = Array.isArray(ticket?.dependencies) ? ticket.dependencies.map(String) : [];
-    const phase = 1 + Math.max(0, ...dependencies.filter((dependency) => byId.has(dependency))
-      .map((dependency) => phaseOf(dependency, next)));
+    const phase =
+      1 +
+      Math.max(
+        0,
+        ...dependencies
+          .filter((dependency) => byId.has(dependency))
+          .map((dependency) => phaseOf(dependency, next)),
+      );
     phaseCache.set(id, phase);
     return phase;
   };
@@ -120,13 +140,20 @@ export function currentPlannerPlan(
       touched_modules: Array.isArray(ticket.touched_modules) ? ticket.touched_modules : [],
     };
   }
-  const proposals = new Set(planTickets.map((ticket) => String(ticket.id ?? "")).filter((id) => PROPOSAL_ID.test(id)));
-  const removed = new Set(planTickets.filter((ticket) => ticket.action === "remove_from_epic")
-    .map((ticket) => String(ticket.id ?? "")).filter((id) => REMOVED_ID.test(id)));
+  const proposals = new Set(
+    planTickets.map((ticket) => String(ticket.id ?? "")).filter((id) => PROPOSAL_ID.test(id)),
+  );
+  const removed = new Set(
+    planTickets
+      .filter((ticket) => ticket.action === "remove_from_epic")
+      .map((ticket) => String(ticket.id ?? ""))
+      .filter((id) => REMOVED_ID.test(id)),
+  );
   const generated = new Map<string, string>();
   for (const child of children) {
     for (const label of labels(child)) {
-      if (label.startsWith(PLAN_TICKET_LABEL)) generated.set(label.slice(PLAN_TICKET_LABEL.length), issueKey(child));
+      if (label.startsWith(PLAN_TICKET_LABEL))
+        generated.set(label.slice(PLAN_TICKET_LABEL.length), issueKey(child));
     }
   }
   const generatedKeys = new Set(generated.values());
@@ -136,41 +163,80 @@ export function currentPlannerPlan(
   currentHash = planDigest(liveSnapshot);
   const expectedPlanIds = new Set([...originalKeys, ...proposals, ...removed]);
   const assignmentKeys = Object.keys(assignments);
-  let valid = assignmentKeys.length === expectedPlanIds.size
-    && assignmentKeys.every((key) => expectedPlanIds.has(key));
+  let valid =
+    assignmentKeys.length === expectedPlanIds.size &&
+    assignmentKeys.every((key) => expectedPlanIds.has(key));
   const snapshotKeys = Object.keys(sourceSnapshot);
-  valid = valid && snapshotKeys.length === new Set([...originalKeys, ...removed]).size
-    && snapshotKeys.every((key) => originalKeys.has(key) || removed.has(key));
+  valid =
+    valid &&
+    snapshotKeys.length === new Set([...originalKeys, ...removed]).size &&
+    snapshotKeys.every((key) => originalKeys.has(key) || removed.has(key));
   const plannedDependencies = (id: string): Set<string> => {
     const assignment = record(assignments[id]);
-    const dependencies = Array.isArray(assignment?.dependencies) ? assignment.dependencies.map(String) : [];
-    return new Set(dependencies.map((dependency) => generated.get(dependency) ?? dependency)
-      .filter((dependency) => expected.has(dependency)));
+    const dependencies = Array.isArray(assignment?.dependencies)
+      ? assignment.dependencies.map(String)
+      : [];
+    return new Set(
+      dependencies
+        .map((dependency) => generated.get(dependency) ?? dependency)
+        .filter((dependency) => expected.has(dependency)),
+    );
   };
   for (const key of originalKeys) {
     const source = record(sourceSnapshot[key]);
     const live = record(liveSnapshot[key]);
     const planned = byId.get(key);
-    if (!source || !live) { valid = false; continue; }
+    if (!source || !live) {
+      valid = false;
+      continue;
+    }
     const normalized = { ...source };
     if (planned && (planned.action === "refine" || planned.action === "split")) {
       if (typeof planned.summary === "string") normalized.summary = planned.summary.trim();
       if (typeof planned.description === "string") normalized.description = planned.description;
     }
-    const stableFields = ["summary", "description", "priority", "issue_type", "team_id", "assignee", "related"];
-    if (stableFields.some((field) => JSON.stringify(normalized[field] ?? null) !== JSON.stringify(live[field] ?? null)))
+    const stableFields = [
+      "summary",
+      "description",
+      "priority",
+      "issue_type",
+      "team_id",
+      "assignee",
+      "related",
+    ];
+    if (
+      stableFields.some(
+        (field) =>
+          JSON.stringify(normalized[field] ?? null) !== JSON.stringify(live[field] ?? null),
+      )
+    )
       valid = false;
-    const setEqual = (a: Set<string>, b: Set<string>) => a.size === b.size && [...a].every((item) => b.has(item));
-    const sourceBlockers = new Set(Array.isArray(source.blockers) ? source.blockers.map(String) : []);
+    const setEqual = (a: Set<string>, b: Set<string>) =>
+      a.size === b.size && [...a].every((item) => b.has(item));
+    const sourceBlockers = new Set(
+      Array.isArray(source.blockers) ? source.blockers.map(String) : [],
+    );
     const liveBlockers = new Set(Array.isArray(live.blockers) ? live.blockers.map(String) : []);
-    if (!setEqual(liveBlockers, sourceBlockers) && !setEqual(liveBlockers, plannedDependencies(key))) valid = false;
+    if (
+      !setEqual(liveBlockers, sourceBlockers) &&
+      !setEqual(liveBlockers, plannedDependencies(key))
+    )
+      valid = false;
   }
-  for (const key of removed) if (!originalKeys.has(key) && !Object.hasOwn(sourceSnapshot, key)) valid = false;
+  for (const key of removed)
+    if (!originalKeys.has(key) && !Object.hasOwn(sourceSnapshot, key)) valid = false;
   for (const assignment of Object.values(assignments)) {
     const item = record(assignment);
-    if (!item || !PHASE.test(String(item.phase ?? ""))
-        || typeof item.repository !== "string" || !repositoryNames.has(item.repository)
-        || !["agent", "human"].includes(String(item.lane ?? ""))) { valid = false; break; }
+    if (
+      !item ||
+      !PHASE.test(String(item.phase ?? "")) ||
+      typeof item.repository !== "string" ||
+      !repositoryNames.has(item.repository) ||
+      !["agent", "human"].includes(String(item.lane ?? ""))
+    ) {
+      valid = false;
+      break;
+    }
   }
   const mappedAssignments: RecordData = {};
   for (const [planId, raw] of Object.entries(assignments)) {
@@ -180,7 +246,9 @@ export function currentPlannerPlan(
     mappedAssignments[generated.get(planId) ?? planId] = {
       ...item,
       dependencies: Array.isArray(item.dependencies)
-        ? item.dependencies.map((dependency) => generated.get(String(dependency)) ?? String(dependency))
+        ? item.dependencies.map(
+            (dependency) => generated.get(String(dependency)) ?? String(dependency),
+          )
         : [],
     };
   }

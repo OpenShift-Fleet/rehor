@@ -310,13 +310,16 @@ const within = (value: number, since: number, through: number) =>
   since <= value && value <= through;
 
 function hasBotStatusReview(rows: readonly RecordData[], bot: string): boolean {
-  return rows.some((review) =>
-    object(review.user) && login(review.user.login) &&
-    review.user.login.toLowerCase() === bot && review.state === "COMMENTED" &&
-    typeof review.body === "string" &&
-    (/^## Review\s+[1-9][0-9]*/m.test(review.body) ||
-      review.body.includes("dev-review-bot:review-ledger:") ||
-      review.body.includes("dev-review-bot:risk-assessment:")),
+  return rows.some(
+    (review) =>
+      object(review.user) &&
+      login(review.user.login) &&
+      review.user.login.toLowerCase() === bot &&
+      review.state === "COMMENTED" &&
+      typeof review.body === "string" &&
+      (/^## Review\s+[1-9][0-9]*/m.test(review.body) ||
+        review.body.includes("dev-review-bot:review-ledger:") ||
+        review.body.includes("dev-review-bot:risk-assessment:")),
   );
 }
 
@@ -469,7 +472,7 @@ async function scanFeedback(
 }
 
 function decisionId(candidate: Candidate): string {
-  const { work, meta } = candidate;
+  const { work } = candidate;
   const ids = work.rereview_comment_ids;
   const parts = [
     work.repo,
@@ -569,8 +572,7 @@ async function decision(
   const marked = issue
     .filter(
       (c) =>
-        c.login === bot &&
-        /<!-- dev-review-bot:review-approval:RA-[0-9a-f]{12} -->/.test(c.body),
+        c.login === bot && /<!-- dev-review-bot:review-approval:RA-[0-9a-f]{12} -->/.test(c.body),
     )
     .sort(chronological);
   const matching = marked.filter((c) => c.body.includes(marker));
@@ -633,21 +635,23 @@ async function restoration(
         sourceType: "github",
       })
     : undefined;
-  const historical = Boolean(work.task_exists ||
-    candidate.prior_bot_status_review ||
-    meta.review_id ||
+  const historical = Boolean(
+    work.task_exists ||
+      candidate.prior_bot_status_review ||
+      meta.review_id ||
       meta.last_reviewed_sha ||
       meta.update_count ||
-    status === "pr_open" ||
-    status === "pr_changes" ||
-    document,
+      status === "pr_open" ||
+      status === "pr_changes" ||
+      document,
   );
   if (work.kind === "review" && !historical && !document) {
     work.update_count = 0;
     return true;
   }
   if (!document) {
-    const approvedRereview = work.kind === "review" &&
+    const approvedRereview =
+      work.kind === "review" &&
       work.review_authorization === "organization_member_approved" &&
       (work.rereview_comment_ids?.length ?? 0) > 0;
     if (approvedRereview) {
@@ -658,8 +662,9 @@ async function restoration(
     }
 
     const marker = "<!-- dev-review-bot:task-state-reinit:v1 -->";
-    const alreadyAsked = issueComments.some((comment) =>
-      comment.source === "issue" && comment.login === bot && comment.body.includes(marker),
+    const alreadyAsked = issueComments.some(
+      (comment) =>
+        comment.source === "issue" && comment.login === bot && comment.body.includes(marker),
     );
     if (!alreadyAsked) {
       await github.postRequest(
@@ -969,7 +974,8 @@ async function select(
       if (work.kind !== "feedback_check") work.feedback_comment_ids = [];
       if (work.kind === "review")
         candidate.prior_bot_status_review = hasBotStatusReview(
-          await github.reviews(work.repo, work.number), bot,
+          await github.reviews(work.repo, work.number),
+          bot,
         );
       return work.kind !== "feedback_check";
     }
