@@ -10,6 +10,7 @@ import { createMemoryPolicy } from "./memory-policy.js";
 import { withProfileEgress, withPublicEgress } from "./egress-policy.js";
 import { resolveProfileGatewayUrl } from "./profile-gateway.js";
 import { connectRpcStatus, sessionErrorMessageLogValue } from "./logging.js";
+import { withProfileFilesystem } from "./profile-filesystem-policy.js";
 import { isNormalizedAbsolutePath, pathsOverlap, type RuntimeLayout } from "./runtime-layout.js";
 
 type Raw = Pick<OpenShellClient["raw"], "createWorkspace" | "getWorkspace" | "deleteWorkspace" | "listWorkspaceMembers" | "createSandbox" | "getSandbox" | "listSandboxes" | "deleteSandbox" | "execSandbox" | "importProviderProfiles" | "getProviderProfile" | "deleteProviderProfile" | "listProviderProfiles" | "getProvider" | "createProvider" | "deleteProvider" | "listProviders" | "getSandboxProviderStatus" | "getSandboxConfig">;
@@ -60,6 +61,8 @@ export type SandboxRunOptions = {
    * launch and revalidated, with the collision and flag gates, at policy
    * construction before anything is created. */
   profileGateway?: string;
+  /** Untrusted sandbox.filesystem.read_write requests, revalidated before allocation. */
+  profileReadWrite?: unknown;
 };
 type ResourceState = "not-attempted" | "unknown" | "created" | "deleted";
 type SessionStage = "input" | "policy" | "workspace" | "provider" | "sandbox" | "readiness" | "write" | "runner" | "complete";
@@ -331,9 +334,10 @@ export class SandboxSession {
         }),
         this.publicEgress,
       );
-      const policy = withProfileEgress(basePolicy, this.publicEgress, options?.profileEgress);
+      const egressPolicy = withProfileEgress(basePolicy, this.publicEgress, options?.profileEgress);
       // The policy builder preserves the original object when it adds no profile rule.
-      const hasProfileEgress = policy !== basePolicy;
+      const hasProfileEgress = egressPolicy !== basePolicy;
+      const { policy, readWrite: profileReadWrite } = withProfileFilesystem(egressPolicy, options?.profileReadWrite);
       record.stage = "workspace";
       workspace.state = "unknown";
       const createdWorkspace = (await this.raw.createWorkspace({ name: workspace.name, labels, requestId: workspace.requestId }, callOptions(signal))).workspace;
@@ -487,7 +491,10 @@ export class SandboxSession {
               // Landlock grants are additive: a read-only rule cannot revoke
               // an overlapping write grant. Permit only exact, disjoint additions.
               || filesystem.readWrite.some((path) => !isNormalizedAbsolutePath(path)
-                || expected.filesystem?.readOnly.some((readOnly) => pathsOverlap(path, readOnly)))) throw new Error();
+                || expected.filesystem?.readOnly.some((readOnly) => pathsOverlap(path, readOnly)))
+              // Gateway read-only additions cannot revoke profile write grants.
+              || (profileReadWrite.length > 0 && filesystem.readOnly.some((readOnly) =>
+                !isNormalizedAbsolutePath(readOnly) || profileReadWrite.some((path) => pathsOverlap(path, readOnly))))) throw new Error();
             providerReady = true;
             break;
           }

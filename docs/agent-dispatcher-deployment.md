@@ -102,6 +102,14 @@ Validation is fail-closed at two points, both before any OpenShell resource is a
 
 When admitted, the `service_gateway_jira`, `service_gateway_executor`, `service_gateway_screenshots`, and `service_gateway_git` rules pin the per-profile origin's hostname and port instead of the deployment `AGENT_DISPATCHER_SERVICE_GATEWAY_URL`, and the derived sandbox coordinates `JIRA_MCP_URL`, `EXECUTOR_HTTP_URL`, and `GH_RELEASE_UPLOAD_URL` derive from the per-profile origin. The memory and model rules and every other policy rule are unchanged, and `REHOR_MODEL_PROXY_URL` stays deployment-global. `PROXY_URL` itself is delivered into the sandbox environment like any other `sandbox.env` value — resolved values are intentionally agent-visible by design. Session readiness verifies the per-profile rules against the gateway-reported effective policy exactly as for the deployment gateway: a missing or changed rule, host, port, or credential binding prevents input delivery and runner execution.
 
+### Profile-requested writable filesystem paths
+
+An instance profile may request additional writable filesystem paths through `sandbox.filesystem.read_write`; see [Instance Configuration](presets/instance-config.md#additional-writable-paths) for the profile syntax. The field is optional, and an absent or empty list leaves core filesystem policy unchanged. Each entry must be a canonical absolute literal path other than `/`; globs, traversal components, control characters, and duplicates are invalid. Requests lexically overlapping protected read-only core paths are rejected.
+
+Path syntax and known read-only conflicts are checked before OpenShell resources are created. Gateway-added read-only conflicts are checked at readiness, after sandbox creation but before the runner starts. Checks are lexical and do not resolve symlinks. Paths are profile-owned; there is no central per-path approval list. Each grant is additive and applies only to the requesting sandbox. It does not create paths or mounts. Writable access applies to every process in that sandbox, not only the agent, so profiles should request only paths appropriate for their workload.
+
+For example, a profile may request `/dev/shm` when its workload needs it. The request does not create a shared-memory mount or guarantee symlink, mount, or IPC isolation; those boundaries depend on the deployed sandbox.
+
 ## Deployment semantics
 
 - **Fail-closed startup**: partial, empty, or malformed auth/Gateway/config-repo configuration exits the process at startup. The Deployment restart policy (`Always`) surfaces misconfiguration as CrashLoopBackOff.

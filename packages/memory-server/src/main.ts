@@ -5,13 +5,25 @@ import fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import type { Pool } from "pg";
 import { loadConfig } from "./config.js";
 import { initPool } from "./db.js";
+import { createEventBus, mountEvents } from "./events.js";
 import { createLogger, setupLogging } from "./log.js";
+import { mountMcp } from "./mcp.js";
 import { recordRequest, registry, startGaugeRefresh } from "./metrics.js";
+import { registerProgressTools } from "./progress-tools.js";
+import { createReadonlyServer } from "./readonly.js";
+import { mountSessionRoutes } from "./session-routes.js";
+import { mountStatusRoutes } from "./status-routes.js";
+import { registerStatusTools } from "./status-tools.js";
+import { registerTaskDocumentTools } from "./task-document-tools.js";
+import { mountTaskRoutes } from "./task-routes.js";
+import { registerTaskTools } from "./task-tools.js";
+import { createToolRegistry } from "./tools.js";
 
 const logger = createLogger("bot_memory_server.server");
 const access = createLogger("access");
 const host = "0.0.0.0";
 const mainPort = 8080;
+const readonlyPort = 8081;
 const metricsPort = 9091;
 
 function logAccess(request: FastifyRequest, reply: FastifyReply): string {
@@ -24,7 +36,14 @@ async function main(): Promise<void> {
   const config = loadConfig();
   setupLogging(config.debug);
   const app = fastify();
+  const readonlyKey = process.env.READONLY_API_KEY;
+  const readonly = createReadonlyServer(readonlyKey);
   const metrics = fastify();
+  if (readonlyKey) logger.info("Readonly server: API key authentication enabled");
+  else
+    logger.warn(
+      "Readonly server: READONLY_API_KEY not set, task-outcome endpoints will return 401",
+    );
   const shutdown = new AbortController();
   process.once("SIGTERM", () => shutdown.abort());
   process.once("SIGINT", () => shutdown.abort());
@@ -36,6 +55,8 @@ async function main(): Promise<void> {
     const path = logAccess(request, reply);
     recordRequest(request.method, path, reply.statusCode, reply.elapsedTime / 1000);
   });
+  const bus = createEventBus();
+  mountEvents(app, bus);
   app.register(fastifyStatic, { root: config.staticDir, prefix: "/static/", index: false });
   app.register(fastifyStatic, {
     root: join(config.staticDir, "assets"),
@@ -45,6 +66,9 @@ async function main(): Promise<void> {
   });
   app.get("/", (_request, reply) => reply.sendFile("index.html"));
   app.get("/health", async () => ({ status: "ok" }));
+  readonly.addHook("onResponse", async (request, reply) => {
+    logAccess(request, reply);
+  });
   metrics.addHook("onResponse", async (request, reply) => {
     logAccess(request, reply);
   });
@@ -59,16 +83,28 @@ async function main(): Promise<void> {
     pool = await initPool(config.databaseUrl);
     logger.info("Database ready");
     if (shutdown.signal.aborted) return;
+    const tools = createToolRegistry();
+    registerTaskTools(tools, pool, bus);
+    registerStatusTools(tools, pool, bus);
+    registerProgressTools(tools, pool, bus);
+    registerTaskDocumentTools(tools, pool);
+    mountMcp(app, tools);
+    mountTaskRoutes(app, pool, bus);
+    mountStatusRoutes(app, pool, bus);
+    mountSessionRoutes(app, pool, bus);
     stopGauges = startGaugeRefresh(pool);
     await app.listen({ host, port: mainPort });
     logger.info(`Main server listening on port ${mainPort}`);
+    if (shutdown.signal.aborted) return;
+    await readonly.listen({ host, port: readonlyPort });
+    logger.info(`Readonly server listening on port ${readonlyPort}`);
     if (shutdown.signal.aborted) return;
     await metrics.listen({ host, port: metricsPort });
     logger.info(`Metrics server listening on port ${metricsPort}`);
     await stopped;
   } finally {
     try {
-      await Promise.all([app.close(), metrics.close()]);
+      await Promise.all([app.close(), readonly.close(), metrics.close()]);
     } finally {
       await stopGauges?.();
       await pool?.end();

@@ -72,6 +72,42 @@ test("MCP tools/list matches the agent-facing golden", async () => {
   assert.deepEqual(JSON.parse(json), JSON.parse(readFileSync(golden, "utf8")));
 });
 
+test("MCP tools/list matches the golden subset", {
+  skip: process.env.MCP_GOLDEN_SUBSET !== "1",
+}, async () => {
+  const expected = new Map(
+    JSON.parse(readFileSync(golden, "utf8")).map((tool) => [tool.name, tool]),
+  );
+  const { tools } = await client.listTools();
+  const names = new Set(tools.map((tool) => tool.name));
+  for (const name of [
+    "bot_status_update",
+    "progress_load",
+    "progress_store",
+    "task_add",
+    "task_check_capacity",
+    "task_document_create",
+    "task_document_delete",
+    "task_document_get",
+    "task_document_list",
+    "task_document_update",
+    "task_get",
+    "task_list",
+    "task_remove",
+    "task_update",
+  ]) {
+    assert.ok(names.has(name), `${name} is missing`);
+  }
+  assert.ok(!names.has("task_outcome_report"));
+  for (const tool of tools) {
+    assert.deepEqual(
+      JSON.parse(JSON.stringify(normalizeTool(tool))),
+      expected.get(tool.name),
+      tool.name,
+    );
+  }
+});
+
 for (const [name, request, status] of [
   [
     "invalid tool argument",
@@ -114,3 +150,24 @@ for (const [name, request, status] of [
     else assert.equal(typeof reply?.error?.code, "number");
   });
 }
+
+test("MCP stateless 2026-07-28 tools/list", {
+  skip: process.env.MCP_STATELESS !== "1",
+}, async () => {
+  const revision = "2026-07-28";
+  const stateless = new Client(
+    { name: "memory-server-contract", version: "0.0.0" },
+    { versionNegotiation: { mode: { pin: revision } }, supportedProtocolVersions: [revision] },
+  );
+  const statelessTransport = new StreamableHTTPClientTransport(url);
+  try {
+    await stateless.connect(statelessTransport);
+    const { tools } = await stateless.listTools();
+    assert.ok(Array.isArray(tools));
+    assert.equal(stateless.getServerVersion()?.name, "Bot Memory");
+    assert.equal(statelessTransport.protocolVersion, revision);
+    assert.equal(statelessTransport.sessionId, undefined);
+  } finally {
+    await stateless.close();
+  }
+});

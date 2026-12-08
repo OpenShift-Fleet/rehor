@@ -22,6 +22,7 @@ const image = "registry.example.test/team/runner:latest";
 const absent = () => { throw new ConnectError("private error", Code.NotFound); };
 const profileEgress = [{ host: "api.example.com", port: 443 }];
 const profileGateway = "https://team-gateway.example.test:8454/";
+const profileReadWrite = ["/dev/shm"];
 
 function fixture(options = {}) {
   const calls = [];
@@ -367,6 +368,101 @@ test("invalid and denied profile requests fail at policy construction before any
   }
 });
 
+test("profile filesystem paths are scoped to each sandbox and preserve other policy", async () => {
+  const runId = randomUUID();
+  const f = fixture();
+  const runtime = { kind: "private", source: "/opt/rehor/app", parent: "/tmp" };
+  const session = new SandboxSession({ raw: f.raw, memory: f.memory, runtime });
+  assert.equal((await session.run(image, decision, {}, undefined, { runId })).outcome, "passed");
+  assert.equal((await session.run(image, decision, {}, undefined, { runId, profileReadWrite: ["/dev/shm", "/var/cache/tool"] })).outcome, "passed");
+  assert.equal((await session.run(image, decision, {}, undefined, { runId })).outcome, "passed");
+  assert.equal((await session.run(image, decision, {}, undefined, { runId, profileReadWrite: [] })).outcome, "passed");
+  assert.equal((await session.run(image, decision, {}, undefined, { runId, profileReadWrite: ["/tmp"] })).outcome, "passed");
+  const policies = f.calls.filter(({ name }) => name === "createSandbox").map(({ request }) => request.spec.policy);
+  assert.deepEqual(policies[0].filesystem.readWrite, ["/tmp"]);
+  assert.deepEqual(policies[1], { ...policies[0], filesystem: { ...policies[0].filesystem, readWrite: ["/tmp", "/dev/shm", "/var/cache/tool"] } });
+  assert.deepEqual(policies[2], policies[0]);
+  assert.deepEqual(policies[3], policies[0]);
+  assert.deepEqual(policies[4], policies[0]);
+});
+
+test("invalid and protected profile filesystem paths fail before gateway resources or credentials", async (t) => {
+  for (const [name, paths, code] of [
+    ...[null, {}, "x", ["/"], ["relative"], ["/tmp/../etc"], ["/tmp//x"], ["/tmp/"], ["/tmp/*"], ["/tmp/[a]"], ["/tmp/$HOME"], ["/tmp/a\nb"], ["/tmp/a\\b"], ["/dev/shm", "/dev/shm"], [1], Array.from({ length: 33 }, (_, i) => `/tmp/${i}`), [`/${"a".repeat(4096)}`]].map((paths, i) => [`invalid ${i}`, paths, "invalid_argument"]),
+    ...["/home", "/home/botuser/app", "/home/botuser/app/file", "/usr", "/usr/bin", "/lib", "/etc", "/var", "/var/log/app", "/proc", "/dev/urandom"].map((path) => [path, [path], "permission_denied"]),
+  ]) {
+    await t.test(name, async () => {
+      const f = fixture();
+      const result = await f.session.run(image, decision, {}, undefined, { profileReadWrite: paths });
+      assert.equal(result.stage, "policy");
+      assert.equal(result.errorCode, code);
+      assert.equal(result.completion, "not-created");
+      assert.equal(result.cleanup, "not-needed");
+      assert.equal(f.minted(), 0);
+      assert.deepEqual(f.calls, []);
+    });
+  }
+});
+
+test("profile filesystem grant still requires effective filesystem policy at readiness", async () => {
+  const f = fixture({ enrichPolicy: (policy) => { policy.filesystem.readWrite = policy.filesystem.readWrite.filter((path) => path !== "/dev/shm"); } });
+  const result = await f.session.run(image, decision, {}, undefined, { profileReadWrite });
+  assert.equal(result.stage, "readiness");
+  assert.equal(result.completion, "gone");
+  assert.equal(result.cleanup, "deleted");
+  assert.ok(!f.calls.some(({ name }) => name === "execSandbox"));
+});
+
+test("gateway read-only additions cannot be overridden by profile write grants", async (t) => {
+  for (const [readOnly, paths] of [
+    ...["/dev", "/dev/shm", "/dev/shm/child", "/some/../dev", "/some/*"].map((path) => [path, profileReadWrite]),
+    ["/custom", ["/custom/writable"]], ["/custom/writable/child", ["/custom/writable"]],
+  ]) {
+    await t.test(readOnly, async () => {
+      const f = fixture({ enrichPolicy: (policy) => policy.filesystem.readOnly.push(readOnly) });
+      const result = await f.session.run(image, decision, {}, undefined, { profileReadWrite: paths });
+      assert.equal(result.stage, "readiness");
+      assert.equal(result.completion, "gone");
+      assert.equal(result.cleanup, "deleted");
+      assert.ok(!f.calls.some(({ name }) => name === "execSandbox"));
+    });
+  }
+});
+
+test("profile filesystem paths coexist with profile egress and gateway", async () => {
+  const f = fixture({ publicEgress: true, profileGatewayEnabled: true });
+  const result = await f.session.run(image, decision, {}, undefined, { profileReadWrite, profileEgress, profileGateway });
+  assert.equal(result.outcome, "passed");
+  const policy = f.calls.find(({ name }) => name === "createSandbox").request.spec.policy;
+  assert.ok(policy.filesystem.readWrite.includes("/dev/shm"));
+  assert.ok(policy.networkPolicies.profile_egress);
+  assert.ok(Object.values(policy.networkPolicies).some((rule) => rule.endpoints?.some((endpoint) => endpoint.host === "team-gateway.example.test")));
+});
+
+test("profile filesystem grant rejects overlapping read-only runtime before allocation", async () => {
+  const f = fixture();
+  const session = new SandboxSession({ raw: f.raw, memory: f.memory, runtime: { kind: "private", source: "/dev/shm/app", parent: "/tmp" } });
+  const result = await session.run(image, decision, {}, undefined, { profileReadWrite });
+  assert.equal(result.stage, "policy");
+  assert.equal(result.errorCode, "permission_denied");
+  assert.deepEqual(f.calls, []);
+  assert.equal(f.minted(), 0);
+});
+
+test("profile filesystem grant preserves profile egress readiness verification", async () => {
+  const f = fixture({
+    publicEgress: true,
+    enrichPolicy: ({ networkPolicies }) => {
+      const key = Object.keys(networkPolicies).find((name) => name.startsWith("_provider_"));
+      networkPolicies[key].endpoints.push(networkPolicies.public_egress.endpoints[0]);
+    },
+  });
+  const result = await f.session.run(image, decision, {}, undefined, { profileEgress, profileReadWrite });
+  assert.equal(result.stage, "readiness");
+  assert.equal(result.completion, "gone");
+  assert.ok(!f.calls.some(({ name }) => name === "execSandbox"));
+});
+
 test("a missing or changed effective profile rule prevents input delivery and runner execution", async (t) => {
   for (const [name, mutate] of [
     ["missing rule", (rules) => { delete rules.profile_egress; }],
@@ -400,6 +496,10 @@ test("only sessions with profile egress reject endpoints in the reserved provide
   const globalOnly = fixture({ publicEgress: true, enrichPolicy });
   const globalResult = await globalOnly.session.run(image, decision, {});
   assert.equal(globalResult.outcome, "passed");
+
+  const filesystemOnly = fixture({ publicEgress: true, enrichPolicy });
+  const filesystemResult = await filesystemOnly.session.run(image, decision, {}, undefined, { profileReadWrite });
+  assert.equal(filesystemResult.outcome, "passed");
 });
 
 // Deterministic serialization for the fallback-parity baseline: object keys
