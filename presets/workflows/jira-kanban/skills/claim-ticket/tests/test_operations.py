@@ -1,6 +1,6 @@
 """Unit tests for claim-ticket operations with MCP."""
 
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import pytest
 from scripts.claim_ticket_operations import (
@@ -16,14 +16,6 @@ def operations():
         memory_url="https://test-memory.example.com",
         dry_run=False,
     )
-
-
-@pytest.fixture(autouse=True)
-def clear_bot_account_cache():
-    """Clear bot account ID cache before each test."""
-    ClaimTicketOperations._bot_account_id_cache = None
-    yield
-    ClaimTicketOperations._bot_account_id_cache = None
 
 
 class TestGetBotEmail:
@@ -187,14 +179,119 @@ class TestResolveBoard:
         assert "No board found" in result.message
 
     def test_resolve_board_no_env_vars(self, operations, monkeypatch):
-        """Test board resolution when no env vars set."""
+        """Test board resolution is skipped when no env vars set."""
         monkeypatch.delenv("BOT_BOARD_ID", raising=False)
         monkeypatch.delenv("BOT_BOARD_NAME", raising=False)
 
         result = operations.resolve_board("RHCLOUD-12345")
 
-        assert result.status == OperationStatus.FAILED
+        assert result.status == OperationStatus.SKIPPED
         assert "Neither BOT_BOARD_ID nor BOT_BOARD_NAME" in result.message
+
+
+class TestResolveRepo:
+    """Test resolve_repo operation."""
+
+    @patch("scripts.claim_ticket_operations.jira_call")
+    def test_resolve_repo_from_label(self, mock_jira_call, operations):
+        """Test repo derived from the ticket's repo: label."""
+        mock_jira_call.return_value = {"fields": {"labels": ["repo:pdf-generator"], "summary": "Fix thing"}}
+
+        result = operations.resolve_repo("RHCLOUD-12345")
+
+        assert result.status == OperationStatus.SUCCESS
+        assert operations.repo == "pdf-generator"
+        assert operations.title == "Fix thing"
+        mock_jira_call.assert_called_once_with(
+            "jira_get_issue", {"issue_key": "RHCLOUD-12345", "fields": "labels,summary"}
+        )
+
+    @patch("scripts.claim_ticket_operations.jira_call")
+    def test_resolve_repo_org_prefixed_label(self, mock_jira_call, operations):
+        """Test org-prefixed repo label is normalized to its short name."""
+        mock_jira_call.return_value = {"fields": {"labels": ["repo:RedHatInsights/insights-chrome"]}}
+
+        result = operations.resolve_repo("RHCLOUD-12345")
+
+        assert result.status == OperationStatus.SUCCESS
+        assert operations.repo == "insights-chrome"
+
+    @patch("scripts.claim_ticket_operations.jira_call")
+    def test_resolve_repo_multiple_labels_ambiguous(self, mock_jira_call, operations):
+        """Test multiple repo labels fail as ambiguous instead of picking an arbitrary primary."""
+        mock_jira_call.return_value = {"fields": {"labels": ["repo:beta-repo", "repo:alpha-repo"]}}
+
+        result = operations.resolve_repo("RHCLOUD-12345")
+
+        assert result.status == OperationStatus.FAILED
+        assert "ambiguous" in result.message
+        assert "explicit" in result.message
+        assert operations.repo is None
+
+    @patch("scripts.claim_ticket_operations.jira_call")
+    def test_resolve_repo_invalid_explicit_override(self, mock_jira_call, operations):
+        """Test an explicit repo that normalizes to empty fails instead of producing a blank repo."""
+        result = operations.resolve_repo("RHCLOUD-12345", repo_override="/")
+
+        assert result.status == OperationStatus.FAILED
+        assert "invalid" in result.message
+        assert operations.repo is None
+        mock_jira_call.assert_not_called()
+
+    @patch("scripts.claim_ticket_operations.jira_call")
+    def test_resolve_repo_blank_labels_invalid(self, mock_jira_call, operations):
+        """Test blank/slash repo labels are discarded, leaving no valid repo."""
+        mock_jira_call.return_value = {"fields": {"labels": ["repo:", "repo:/", "unrelated"]}}
+
+        result = operations.resolve_repo("RHCLOUD-12345")
+
+        assert result.status == OperationStatus.FAILED
+        assert "No valid 'repo:' label" in result.message
+        assert operations.repo is None
+
+    @patch("scripts.claim_ticket_operations.jira_call")
+    def test_resolve_repo_label_variants_deduplicated(self, mock_jira_call, operations):
+        """Test the same repo expressed as multiple label variants is one repo, not ambiguity."""
+        mock_jira_call.return_value = {
+            "fields": {"labels": ["repo:insights-chrome", "repo:RedHatInsights/insights-chrome"]}
+        }
+
+        result = operations.resolve_repo("RHCLOUD-12345")
+
+        assert result.status == OperationStatus.SUCCESS
+        assert operations.repo == "insights-chrome"
+
+    @patch("scripts.claim_ticket_operations.jira_call")
+    def test_resolve_repo_no_label(self, mock_jira_call, operations):
+        """Test failure when the ticket has no repo: label and no override."""
+        mock_jira_call.return_value = {"fields": {"labels": ["unrelated"]}}
+
+        result = operations.resolve_repo("RHCLOUD-12345")
+
+        assert result.status == OperationStatus.FAILED
+        assert "refusing to claim" in result.message
+        assert operations.repo is None
+
+    @patch("scripts.claim_ticket_operations.jira_call")
+    def test_resolve_repo_explicit_override(self, mock_jira_call, operations):
+        """Test explicit repo override skips the Jira label lookup."""
+        result = operations.resolve_repo("RHCLOUD-12345", repo_override="org/custom-name", branch_override="custom")
+
+        assert result.status == OperationStatus.SUCCESS
+        assert operations.repo == "custom-name"
+        assert operations.branch == "custom"
+        mock_jira_call.assert_not_called()
+
+    @patch("scripts.claim_ticket_operations.jira_call")
+    def test_resolve_repo_dry_run(self, mock_jira_call):
+        """Test dry run resolves a placeholder repo without a Jira call."""
+        ops = ClaimTicketOperations(memory_url="https://test.example.com", dry_run=True)
+
+        result = ops.resolve_repo("RHCLOUD-12345")
+
+        assert result.status == OperationStatus.SUCCESS
+        assert ops.repo == "dry-run-repo"
+        mock_jira_call.assert_not_called()
 
 
 class TestGetActiveSprint:
@@ -283,20 +380,82 @@ class TestAddToSprint:
 class TestTaskAdd:
     """Test task_add operation."""
 
-    @patch("scripts.claim_ticket_operations.httpx.Client")
-    def test_task_add_success(self, mock_client_class, operations):
-        """Test successful task addition to memory server."""
-        operations.bot_account_id = "bot-123"
+    @patch("scripts.claim_ticket_operations.memory_call")
+    def test_task_add_success(self, mock_memory_call, operations):
+        """Test successful task registration via the shared memory MCP client."""
+        operations.bot_account_id = "bot@example.com"
+        operations.repo = "9297-repo"
+        operations.title = "Test ticket"
         operations.board_id = "9297"
         operations.sprint_id = 12345
-
-        mock_client = Mock()
-        mock_client_class.return_value.__enter__.return_value = mock_client
-        mock_response = Mock()
-        mock_response.raise_for_status = Mock()
-        mock_client.post.return_value = mock_response
+        mock_memory_call.return_value = {"id": 1, "external_key": "RHCLOUD-12345"}
 
         result = operations.task_add("RHCLOUD-12345")
 
         assert result.status == OperationStatus.SUCCESS
-        mock_client.post.assert_called_once()
+        mock_memory_call.assert_called_once()
+        tool_name, payload = mock_memory_call.call_args.args
+        assert tool_name == "task_add"
+        assert payload["external_key"] == "RHCLOUD-12345"
+        assert payload["repo"] == "9297-repo"
+        assert payload["branch"] == "bot/RHCLOUD-12345"
+        assert payload["status"] == "in_progress"
+        assert payload["title"] == "Test ticket"
+        assert payload["metadata"]["board_id"] == "9297"
+        assert payload["metadata"]["sprint_id"] == 12345
+        assert payload["metadata"]["assigned_to"] == "bot@example.com"
+
+    @patch("scripts.claim_ticket_operations.memory_call")
+    def test_task_add_passes_instance_id(self, mock_memory_call, operations, monkeypatch):
+        """Test BOT_INSTANCE_ID is passed explicitly for server-side task row instance isolation."""
+        monkeypatch.setenv("BOT_INSTANCE_ID", "test-instance")
+        operations.repo = "test-repo"
+        mock_memory_call.return_value = {}
+
+        result = operations.task_add("RHCLOUD-12345")
+
+        assert result.status == OperationStatus.SUCCESS
+        assert mock_memory_call.call_args.args[1]["instance_id"] == "test-instance"
+
+    @patch("scripts.claim_ticket_operations.memory_call")
+    def test_task_add_omits_instance_id_when_unset(self, mock_memory_call, operations, monkeypatch):
+        """Test instance_id is omitted when BOT_INSTANCE_ID is not set (global task)."""
+        monkeypatch.delenv("BOT_INSTANCE_ID", raising=False)
+        operations.repo = "test-repo"
+        mock_memory_call.return_value = {}
+
+        result = operations.task_add("RHCLOUD-12345")
+
+        assert result.status == OperationStatus.SUCCESS
+        assert "instance_id" not in mock_memory_call.call_args.args[1]
+
+    @patch("scripts.claim_ticket_operations.memory_call")
+    def test_task_add_failure(self, mock_memory_call, operations):
+        """Test failure when the memory MCP call returns None (error/transport)."""
+        operations.repo = "test-repo"
+        mock_memory_call.return_value = None
+
+        result = operations.task_add("RHCLOUD-12345")
+
+        assert result.status == OperationStatus.FAILED
+        assert "failed" in result.message
+
+    @patch("scripts.claim_ticket_operations.memory_call")
+    def test_task_add_missing_repo(self, mock_memory_call, operations):
+        """Test failure when no repo was resolved."""
+        result = operations.task_add("RHCLOUD-12345")
+
+        assert result.status == OperationStatus.FAILED
+        assert "Repo not available" in result.message
+        mock_memory_call.assert_not_called()
+
+    @patch("scripts.claim_ticket_operations.memory_call")
+    def test_task_add_dry_run(self, mock_memory_call):
+        """Test dry run skips the memory MCP call."""
+        ops = ClaimTicketOperations(memory_url="https://test.example.com", dry_run=True)
+        ops.repo = "dry-run-repo"
+
+        result = ops.task_add("RHCLOUD-12345")
+
+        assert result.status == OperationStatus.SUCCESS
+        mock_memory_call.assert_not_called()
