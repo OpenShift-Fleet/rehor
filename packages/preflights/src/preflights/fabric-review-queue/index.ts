@@ -22,29 +22,13 @@ import {
   reviewGitHub,
   timestamp,
 } from "./github.js";
-import {
-  decodeBody,
-  LedgerError,
-  LedgerFindingIdError,
-  type LedgerPayload,
-  LedgerPayloadMissing,
-  type RiskAssessment,
-  riskAssessmentFromBody,
-  statusSummary,
-} from "./ledger.js";
-import { pendingLedger } from "./pending-publication.js";
 
 /**
- * Port of the Fabric review-only preflight `01-review-queue.py` (parity
- * reference: Fabric commit 37d5263). When this preflight `start`s, the start
- * content — `{"work": …, "discovery_errors": […]}` — carries the same fields
- * and values the Python preflight emitted, because the migrated agent runner
- * parses it unchanged; the approval, resume, recovery, and
- * pending-publication paths are pinned field-for-field (and their consent
- * comments byte-for-byte) against the static Python goldens in
- * `test/fixtures/fabric-review-queue-golden.json`. Deliberate deviations
- * (the runner ledger hand-off, input hardening, and the documented
- * reused-approval ABA parity) are listed in the package README.
+ * Select review work and hand existing state to the runner from the
+ * `review-ledger-v1` Bot Memory task document. This preflight reads comments
+ * only for commands, approval replies, and idempotency markers; it never
+ * restores findings or risk data from a status-review body. A missing task
+ * document requires a fresh, member-approved re-review.
  */
 
 const ID = "fabric-review-queue";
@@ -136,15 +120,9 @@ interface Work {
   ledger_restore?: "runner";
   ledger_restore_pending?: true;
   update_count?: number;
-  pr_summary?: string;
-  risk_assessment?: RiskAssessment;
   ignore_review_id?: true;
-  ledger_recovery_approved?: true;
-  /** Python sets this on the chosen work before every recovery outcome; only
-   * "approved" survives into a start (`chosen` is the emitted work dict). */
-  ledger_recovery_state?: "approved";
-  ledger_recovery_response_comment_id?: number;
-  ledger_recovery_responder?: string;
+  /** Start an empty ledger only after the requested re-review was approved. */
+  ledger_reinitialize?: true;
 }
 
 interface Candidate {
@@ -155,6 +133,7 @@ interface Candidate {
   meta: RecordData;
   pull: Pull;
   work: Work;
+  prior_bot_status_review?: boolean;
 }
 
 function metadata(task?: MemoryTask): RecordData {
@@ -181,10 +160,7 @@ function executionDiagnostic(
   pullRequest?: { repository: string; number: number },
 ): PreflightExecutionDiagnostic {
   let detail: PreflightExecutionDiagnostic;
-  if (error instanceof LedgerFindingIdError)
-    detail = { code: "ledger-finding-id", index: error.index, reason: error.reason };
-  else if (error instanceof LedgerError) detail = { code: "ledger-invalid" };
-  else if (error instanceof PreflightExecutionError && renderExecutionDiagnostic(error.diagnostic))
+  if (error instanceof PreflightExecutionError && renderExecutionDiagnostic(error.diagnostic))
     detail = error.diagnostic;
   else if (
     error instanceof QueueHttpError &&
@@ -332,6 +308,17 @@ const byCommandOrder = (a: Comment, b: Comment) =>
   a.created - b.created || (a.source < b.source ? -1 : a.source > b.source ? 1 : 0) || a.id - b.id;
 const within = (value: number, since: number, through: number) =>
   since <= value && value <= through;
+
+function hasBotStatusReview(rows: readonly RecordData[], bot: string): boolean {
+  return rows.some((review) =>
+    object(review.user) && login(review.user.login) &&
+    review.user.login.toLowerCase() === bot && review.state === "COMMENTED" &&
+    typeof review.body === "string" &&
+    (/^## Review\s+[1-9][0-9]*/m.test(review.body) ||
+      review.body.includes("dev-review-bot:review-ledger:") ||
+      review.body.includes("dev-review-bot:risk-assessment:")),
+  );
+}
 
 /** Python `parse_request` with `allow_special` derived from the source. */
 function parseCommandRequest(
@@ -481,20 +468,17 @@ async function scanFeedback(
   return !(work.kind === "feedback_check" && feedback.length === 0);
 }
 
-function decisionId(candidate: Candidate, mode: "RA" | "LR"): string {
+function decisionId(candidate: Candidate): string {
   const { work, meta } = candidate;
   const ids = work.rereview_comment_ids;
   const parts = [
     work.repo,
     work.number,
-    ...(mode === "LR" ? [meta.review_id, meta.last_reviewed_sha, meta.last_reviewed_base_sha] : []),
     work.head_sha,
     work.base_sha,
-    ...(mode === "RA"
-      ? [ids?.length ? `rereview:${[...ids].sort((a, b) => a - b).join(",")}` : "revision"]
-      : []),
+    ids?.length ? `rereview:${[...ids].sort((a, b) => a - b).join(",")}` : "revision",
   ];
-  return `${mode}-${createHash("sha256")
+  return `RA-${createHash("sha256")
     .update(parts.map((part) => part || "").join("|"))
     .digest("hex")
     .slice(0, 12)}`;
@@ -515,15 +499,10 @@ function withFooter(body: string, reviewUrl: string | null): string {
   const steps: string[] = [];
   const question = /<!-- dev-review-bot:missing-context:(Q-[0-9a-f]{12}) -->/.exec(body);
   const approval = /<!-- dev-review-bot:review-approval:(RA-[0-9a-f]{12}) -->/.exec(body);
-  const recovery = /<!-- dev-review-bot:ledger-recovery:(LR-[0-9a-f]{12}) -->/.exec(body);
   if (question) steps.push(`- Answer this question with \`Answer ${question[1]}: ...\`.`);
   if (approval)
     steps.push(
       `- Approve with \`Review bot: yes ${approval[1]}\` or decline with \`Review bot: no ${approval[1]}\`.`,
-    );
-  if (recovery)
-    steps.push(
-      `- Approve a fresh review with \`Review bot: yes ${recovery[1]}\` or decline with \`Review bot: no ${recovery[1]}\`.`,
     );
   steps.push(
     "- Comment `/review-bot <question or request>` for an answer based on the pinned PR and review context.",
@@ -551,27 +530,22 @@ function withFooter(body: string, reviewUrl: string | null): string {
   return `${body}\n\n${footer}`;
 }
 
-/** Python `_approval_request_body` / `_request_ledger_recovery`'s request body. */
-function botRequest(candidate: Candidate, mode: "RA" | "LR", key: string): string {
+/** Python `_approval_request_body` for a revision-bound review approval. */
+function botRequest(candidate: Candidate, key: string): string {
   const { work, meta } = candidate;
-  const marker = `<!-- dev-review-bot:${mode === "RA" ? "review-approval" : "ledger-recovery"}:${key} -->`;
-  const body =
-    mode === "RA"
-      ? `### Review approval required\n\n**Request:** \`${key}\`\n\n**Reason:** ${
-          work.rereview_comment_ids?.length
-            ? "A re-review was requested without a new review-label event."
-            : meta.last_reviewed_sha
-              ? "The PR head or base changed since the last review."
-              : "The configured review label has no new label-add event."
-        }\n\n**Target revision**\n- **Head:** \`${work.head_sha.slice(0, 12)}\`\n- **Base:** \`${work.base_sha.slice(0, 12)}\`\n\nNo review will run until an organization member approves this exact revision.\n\n**Reply with one option:**\n- \`Review bot: yes ${key}\` — approve and start the review.\n- \`Review bot: no ${key}\` — decline the review.\n\n${marker}`
-      : `**Review history needs recovery (${key}).**\n\nI could not find a usable ledger in the status review, saved publication, or local ledger. A fresh review will restart the finding history and may assign new finding IDs. Should a fresh re-review run? Any member of the repository's GitHub organization can include \`Review bot: yes ${key}\` to approve, or \`Review bot: no ${key}\` to decline, anywhere in their comment.\n\n${marker}`;
+  const marker = `<!-- dev-review-bot:review-approval:${key} -->`;
+  const body = `### Review approval required\n\n**Request:** \`${key}\`\n\n**Reason:** ${
+    work.rereview_comment_ids?.length
+      ? "A re-review was requested without a new review-label event."
+      : meta.last_reviewed_sha
+        ? "The PR head or base changed since the last review."
+        : "The configured review label has no new label-add event."
+  }\n\n**Target revision**\n- **Head:** \`${work.head_sha.slice(0, 12)}\`\n- **Base:** \`${work.base_sha.slice(0, 12)}\`\n\nNo review will run until an organization member approves this exact revision.\n\n**Reply with one option:**\n- \`Review bot: yes ${key}\` — approve and start the review.\n- \`Review bot: no ${key}\` — decline the review.\n\n${marker}`;
   return withFooter(body, statusReviewUrl(meta, work.repo, work.number));
 }
 
 /**
- * Request and evaluate one organization-member decision (review approval or
- * ledger recovery), Python `_request_review_approval` /
- * `_request_ledger_recovery`. Semantics mirror Python exactly: the request
+ * Request and evaluate one organization-member review approval. The request
  * comment is rebound in place with PATCH only when no existing request
  * carries the current decision id; a reply counts when it is strictly later
  * than the request's creation, carries exactly one decision, and comes from
@@ -583,7 +557,6 @@ function botRequest(candidate: Candidate, mode: "RA" | "LR", key: string): strin
  */
 async function decision(
   candidate: Candidate,
-  mode: "RA" | "LR",
   github: ReviewGitHub,
   issue: Comment[],
   bot: string,
@@ -591,23 +564,21 @@ async function decision(
   onVerificationError: (error: unknown) => void,
 ): Promise<ApprovalState> {
   const { work } = candidate;
-  const key = decisionId(candidate, mode);
-  const marker = `<!-- dev-review-bot:${mode === "RA" ? "review-approval" : "ledger-recovery"}:${key} -->`;
+  const key = decisionId(candidate);
+  const marker = `<!-- dev-review-bot:review-approval:${key} -->`;
   const marked = issue
     .filter(
       (c) =>
         c.login === bot &&
-        (mode === "LR"
-          ? c.body.includes(marker)
-          : /<!-- dev-review-bot:review-approval:RA-[0-9a-f]{12} -->/.test(c.body)),
+        /<!-- dev-review-bot:review-approval:RA-[0-9a-f]{12} -->/.test(c.body),
     )
     .sort(chronological);
-  const matching = mode === "RA" ? marked.filter((c) => c.body.includes(marker)) : marked;
+  const matching = marked.filter((c) => c.body.includes(marker));
   const request = matching[0] ?? marked[0];
-  const rebind = mode === "RA" && matching.length === 0 && marked.length > 0;
+  const rebind = matching.length === 0 && marked.length > 0;
   if (!request || rebind) {
-    if (mode === "RA") await github.waitingLabel(work.repo, work.number, true);
-    const body = botRequest(candidate, mode, key);
+    await github.waitingLabel(work.repo, work.number, true);
+    const body = botRequest(candidate, key);
     if (rebind) await github.updateRequest(work.repo, request.id, body);
     else await github.postRequest(work.repo, work.number, body);
     return "waiting";
@@ -634,99 +605,84 @@ async function decision(
     }
   }
   if (!reply) {
-    if (mode === "RA") await github.waitingLabel(work.repo, work.number, true);
+    await github.waitingLabel(work.repo, work.number, true);
     return "waiting";
   }
-  if (mode === "RA") await github.waitingLabel(work.repo, work.number, false);
-  if (!yes) {
-    if (mode === "LR") {
-      work.ledger_recovery_response_comment_id = reply.id;
-      work.ledger_recovery_responder = reply.login;
-    }
-    return "declined";
-  }
-  if (mode === "RA") {
-    work.review_authorization = "organization_member_approved";
-    work.review_approval_id = key;
-    work.review_approval_response_comment_id = reply.id;
-    work.review_approval_responder = reply.login;
-  } else {
-    work.ledger_recovery_approved = true;
-    work.ledger_recovery_state = "approved";
-    work.ledger_recovery_response_comment_id = reply.id;
-    work.ledger_recovery_responder = reply.login;
-  }
+  await github.waitingLabel(work.repo, work.number, false);
+  if (!yes) return "declined";
+  work.review_authorization = "organization_member_approved";
+  work.review_approval_id = key;
+  work.review_approval_response_comment_id = reply.id;
+  work.review_approval_responder = reply.login;
   return "approved";
 }
 
-type RestoreResult =
-  | "ready"
-  | "missing"
-  | "older-draft"
-  | { pendingBlocker: string; diagnostic?: PreflightExecutionDiagnostic };
-
-/**
- * Restore the prior review state for a start, Python `restore_prior_ledger`.
- * Decodes the same payloads with the same validation so `update_count`,
- * `pr_summary`, and `risk_assessment` carry Python's values. A same-revision
- * pending publication must pass the runner hand-off's integrity checks;
- * a blocked retry parks this candidate without resetting its ledger. The Python
- * `work.ledger_path` file hand-off is replaced by the runner-restoration
- * contract (Fabric `restore_review_ledger.py` + its SKILL.md): restored
- * starts carry `ledger_restore: "runner"`, `status_review_id` (the tracked
- * review the CLI must re-read — a deliberate deviation from Python, which
- * emits that field only on command_reply work), and `ledger_restore_pending`
- * for a matching pending publication (the CLI's `--pending` retry path). A
- * legacy `metadata.ledger_path` from the pre-migration runtime is not
- * readable and falls through to ledger recovery.
- */
+/** Read task-document availability and hand restoration to the runner. */
 async function restoration(
   candidate: Candidate,
   github: ReviewGitHub,
   bot: string,
-): Promise<RestoreResult> {
+  memory: PreflightRunContext["memory"],
+  issueComments: Comment[],
+): Promise<boolean> {
   const { work, meta, status } = candidate;
-  if (!["review", "resume", "feedback_check", "verify"].includes(work.kind)) return "ready";
-  const pending = meta.pending_publication;
-  let prepared: LedgerPayload | undefined;
-  if (object(pending) && pending.head_sha === work.head_sha && pending.base_sha === work.base_sha) {
-    try {
-      prepared = pendingLedger(pending, work);
-    } catch (error) {
-      if (!(error instanceof LedgerError)) throw error;
-      return {
-        pendingBlocker: error.message,
-        diagnostic: executionDiagnostic(error, "queue-restore", {
-          repository: work.repo,
-          number: work.number,
-        }),
-      };
-    }
-    if (meta.review_id === undefined || meta.review_id === null) {
-      return { pendingBlocker: "Pending publication has no tracked review ID" };
-    }
-  }
-  const historical = Boolean(
+  if (!["review", "resume", "feedback_check", "verify"].includes(work.kind)) return true;
+  const document = work.task_exists
+    ? await memory.getTaskDocument(work.task_key, "review-ledger-v1", {
+        scopeByInstance: true,
+        sourceType: "github",
+      })
+    : undefined;
+  const historical = Boolean(work.task_exists ||
+    candidate.prior_bot_status_review ||
     meta.review_id ||
       meta.last_reviewed_sha ||
       meta.update_count ||
-      status === "pr_open" ||
-      status === "pr_changes",
+    status === "pr_open" ||
+    status === "pr_changes" ||
+    document,
   );
-  if (!historical) {
-    if (work.kind === "verify") return "missing";
+  if (work.kind === "review" && !historical && !document) {
     work.update_count = 0;
-    return "ready";
+    return true;
   }
+  if (!document) {
+    const approvedRereview = work.kind === "review" &&
+      work.review_authorization === "organization_member_approved" &&
+      (work.rereview_comment_ids?.length ?? 0) > 0;
+    if (approvedRereview) {
+      work.ledger_restore = "runner";
+      work.ledger_reinitialize = true;
+      work.ignore_review_id = true;
+      return true;
+    }
+
+    const marker = "<!-- dev-review-bot:task-state-reinit:v1 -->";
+    const alreadyAsked = issueComments.some((comment) =>
+      comment.source === "issue" && comment.login === bot && comment.body.includes(marker),
+    );
+    if (!alreadyAsked) {
+      await github.postRequest(
+        work.repo,
+        work.number,
+        [
+          "The saved review task document is missing, so I cannot safely restore prior finding IDs, decisions, or verification state. I will not import review data from comments.",
+          "",
+          "To initialize a fresh review record, comment `/review-bot re-review`. The usual organization-member approval is still required.",
+          "",
+          marker,
+        ].join("\n"),
+      );
+    }
+    return false;
+  }
+
+  // The runner validates the document schema and semantic invariants before
+  // using it. No ledger is decoded from the status-review comment here.
+  work.ledger_restore = "runner";
   if (meta.review_id !== undefined && meta.review_id !== null && !id(meta.review_id))
     throw new Error("Tracked review ID is invalid");
-  // The runner-restoration CLI (Fabric restore_review_ledger.py) is invoked
-  // with work.status_review_id and requires it to equal the task's tracked
-  // metadata.review_id, so every ledger_restore start must carry it.
   const trackedReviewId = id(meta.review_id) ? meta.review_id : undefined;
-
-  let emptyPending: { reusable: boolean } | undefined;
-  let payload: LedgerPayload | undefined;
   if (trackedReviewId !== undefined) {
     const review = await github.review(work.repo, work.number, trackedReviewId);
     if (
@@ -743,37 +699,15 @@ async function restoration(
       if ((await github.draftComments(work.repo, work.number, trackedReviewId)).length) {
         throw new Error("Tracked pending review has comments and cannot safely be reused");
       }
-      emptyPending = { reusable: review.commit_id === work.head_sha };
-    } else {
-      try {
-        payload = decodeBody(review.body, work.repo, work.number);
-      } catch (error) {
-        // The upgrade path for reviews predating durable payloads.
-        if (!(error instanceof LedgerPayloadMissing)) throw error;
-      }
-      if (payload) {
-        const summary = statusSummary(review.body);
-        if (summary !== null) payload.status_summary = summary;
-        const risk = riskAssessmentFromBody(review.body);
-        if (risk !== null) payload.risk_assessment = risk;
-      }
+      if (review.commit_id !== work.head_sha) work.ignore_review_id = true;
     }
   }
-  if (prepared && emptyPending && !emptyPending.reusable) {
-    return { pendingBlocker: "Tracked pending review targets another head" };
-  }
-  payload ??= prepared;
-  if (payload) {
-    work.ledger_restore = "runner";
+  if (trackedReviewId !== undefined && !work.ignore_review_id)
     work.status_review_id = trackedReviewId;
-    if (prepared) work.ledger_restore_pending = true;
-    work.update_count = payload.update_count;
-    if (typeof payload.status_summary === "string") work.pr_summary = payload.status_summary;
-    if (payload.risk_assessment) work.risk_assessment = payload.risk_assessment;
-    return "ready";
-  }
-  if (work.kind === "verify") return "missing";
-  return emptyPending && !emptyPending.reusable ? "older-draft" : "missing";
+  const pending = object(meta.pending_publication) ? meta.pending_publication : undefined;
+  if (pending && pending.head_sha === work.head_sha && pending.base_sha === work.base_sha)
+    work.ledger_restore_pending = true;
+  return true;
 }
 
 /**
@@ -993,9 +927,7 @@ async function select(
   const candidates: Candidate[] = [];
   const boundary: Candidate[] = [];
   const approvalWaits: string[] = [];
-  const recoveryWaits: string[] = [];
-  const verificationWaits: string[] = [];
-  const pendingWaits: string[] = [];
+  const reinitializationWaits: string[] = [];
   const issueCache = new Map<string, Promise<Comment[]>>();
   const issue = (work: Work) => {
     const pending =
@@ -1031,6 +963,10 @@ async function select(
       // item is still found, with empty feedback ids, unless it is a
       // feedback_check with nothing to check.
       if (work.kind !== "feedback_check") work.feedback_comment_ids = [];
+      if (work.kind === "review")
+        candidate.prior_bot_status_review = hasBotStatusReview(
+          await github.reviews(work.repo, work.number), bot,
+        );
       return work.kind !== "feedback_check";
     }
     try {
@@ -1044,6 +980,7 @@ async function select(
       github.inlineComments(work.repo, work.number),
       github.reviews(work.repo, work.number),
     ]);
+    candidate.prior_bot_status_review = hasBotStatusReview(reviews, bot);
     return await scanFeedback(
       candidate,
       [...top, ...comments(inline, "review-comment"), ...comments(reviews, "review")],
@@ -1166,7 +1103,6 @@ async function select(
         if (work.kind === "review" && work.review_authorization !== "label_added") {
           const state = await decision(
             candidate,
-            "RA",
             github,
             await issue(work),
             bot,
@@ -1179,60 +1115,10 @@ async function select(
             continue;
           }
         }
-        const restore = await restoration(candidate, github, bot);
-        if (typeof restore === "object") {
-          if (restore.diagnostic) {
-            logDiagnostic ??= restore.diagnostic;
-            pendingErrors.push(`${work.repo}#${work.number}: ${restore.pendingBlocker}`);
-          }
-          if (work.task_active) activeCount -= 1;
-          pendingWaits.push(`${work.repo}#${work.number} (${restore.pendingBlocker})`);
+        const ready = await restoration(candidate, github, bot, ctx.memory, await issue(work));
+        if (!ready) {
+          reinitializationWaits.push(`${work.repo}#${work.number}`);
           continue;
-        }
-        if (restore !== "ready") {
-          // Recovery consent resets history and converts the work into a
-          // fresh review — Python's restore_prior_ledger approval branch.
-          if (work.kind !== "verify") {
-            const top = await issue(work);
-            const recovered = await decision(
-              candidate,
-              "LR",
-              github,
-              top,
-              bot,
-              member,
-              onVerificationError,
-            );
-            if (recovered !== "approved") {
-              if (work.task_active) activeCount -= 1;
-              recoveryWaits.push(`${work.repo}#${work.number}`);
-              continue;
-            }
-            work.kind = "review";
-            work.update_count = 0;
-            if (restore === "older-draft") work.ignore_review_id = true;
-            work.feedback_comment_ids = (work.feedback_comment_ids ?? []).filter(
-              (ident) => ident !== `issue:${work.ledger_recovery_response_comment_id}`,
-            );
-          } else {
-            if (work.task_active) activeCount -= 1;
-            // Python never offers ledger recovery to a verify command: with
-            // no durable payload the wait is permanent. Say so with the
-            // concrete cause and the recovery path instead of a bare PR
-            // name — a pre-migration legacy ledger file is never reachable
-            // from this dispatcher (a deliberate reporting enrichment over
-            // Python's uniform wait message; the outcome stays Python's
-            // skip, and no ledger is fabricated and no review restarted).
-            const legacy =
-              typeof candidate.meta.ledger_path === "string" && candidate.meta.ledger_path !== "";
-            const cause = legacy
-              ? "tracked review has no durable ledger payload and its legacy ledger file is not reachable from this dispatcher"
-              : "tracked review has no durable ledger payload";
-            verificationWaits.push(
-              `${work.repo}#${work.number} (${cause}; a member-approved re-review rebuilds the durable ledger)`,
-            );
-            continue;
-          }
         }
         return { status: "start", content: JSON.stringify({ work, discovery_errors: errors }) };
       } catch (error) {
@@ -1268,17 +1154,11 @@ async function select(
   let detail = errors.length
     ? errors.join("; ")
     : "No labeled PR needs review or feedback handling";
-  if (recoveryWaits.length) {
-    detail = `Waiting for organization-member ledger-recovery decisions on ${recoveryWaits.join(", ")}; ${detail}`;
-  }
   if (approvalWaits.length) {
     detail = `Waiting for organization-member review approvals on ${approvalWaits.join(", ")}; ${detail}`;
   }
-  if (verificationWaits.length) {
-    detail = `Verification commands need a recoverable prior ledger on ${verificationWaits.join(", ")}; ${detail}`;
-  }
-  if (pendingWaits.length) {
-    detail = `Waiting for pending publication recovery on ${pendingWaits.join(", ")}; ${detail}`;
+  if (reinitializationWaits.length) {
+    detail = `Asked for a fresh /review-bot re-review before restoring missing task state on ${reinitializationWaits.join(", ")}; ${detail}`;
   }
   return attachDiagnostics({ status: errors.length ? "error" : "skip", content: detail });
 }

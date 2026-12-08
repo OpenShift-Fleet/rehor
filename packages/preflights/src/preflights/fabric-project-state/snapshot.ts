@@ -336,27 +336,6 @@ export function plannerReceipt(comment: CommentRecord): string | null {
   return marker ? marker[1] : null;
 }
 
-const PLANNER_HEADING = "planner: planner update - technical plan";
-const COORDINATION_BLOCK = /```planner-coordination\s*([\s\S]*?)\s*```/i;
-
-/** project_coordinator.planner_coordination: the planner's machine-readable assignments. */
-export function plannerCoordination(comment: CommentRecord): RecordData | null {
-  if (!plannerReceipt(comment)) return null;
-  // Python reads the first line of the UNtrimmed body here, so a leading
-  // blank line hides the heading even though planner_receipt trims first.
-  const first = pySplitlines(comment.body)[0] ?? "";
-  if (!first.trim().toLowerCase().startsWith(PLANNER_HEADING)) return null;
-  const match = COORDINATION_BLOCK.exec(comment.body);
-  if (!match) return null;
-  try {
-    const parsed: unknown = JSON.parse(match[1]);
-    return record(parsed) ?? null;
-  } catch (error) {
-    if (!(error instanceof SyntaxError)) throw error;
-    return null;
-  }
-}
-
 /** The Coordinator handles user comments by default. */
 export function isCoordinationFeedback(comment: CommentRecord): boolean {
   return (
