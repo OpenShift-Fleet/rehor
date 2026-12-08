@@ -306,13 +306,15 @@ async function start(): Promise<void> {
           const environment = sandboxEnvironment(
             hostEnvironment, profile.preflightEnv, serviceGatewayUrl, modelProxyUrl, sandboxEnv, profileGateway?.url,
           );
-          // Declared egress requests and the rendered PROXY_URL value ride
-          // the run options; repository and profile identity stay in
-          // lifecycle logging only.
+          // Egress requests and the rendered gateway value ride the run
+          // options; semaphore approval also requires repository and profile identity.
           const runOptions = {
             sandboxEnv,
             ...(profileGateway !== undefined ? { profileGateway: profileGateway.origin } : {}),
             ...(profile.sandboxEgress !== undefined ? { profileEgress: profile.sandboxEgress } : {}),
+            ...(profile.sandboxPosixSemaphores ? {
+              posixSemaphores: { repository, profile: profile.name },
+            } : {}),
           };
           // The run ID is minted here so the registry record can exist before
           // the session starts; the session reuses it for names and labels.

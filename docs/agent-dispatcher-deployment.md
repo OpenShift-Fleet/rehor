@@ -102,6 +102,14 @@ Validation is fail-closed at two points, both before any OpenShell resource is a
 
 When admitted, the `service_gateway_jira`, `service_gateway_executor`, `service_gateway_screenshots`, and `service_gateway_git` rules pin the per-profile origin's hostname and port instead of the deployment `AGENT_DISPATCHER_SERVICE_GATEWAY_URL`, and the derived sandbox coordinates `JIRA_MCP_URL`, `EXECUTOR_HTTP_URL`, and `GH_RELEASE_UPLOAD_URL` derive from the per-profile origin. The memory and model rules and every other policy rule are unchanged, and `REHOR_MODEL_PROXY_URL` stays deployment-global. `PROXY_URL` itself is delivered into the sandbox environment like any other `sandbox.env` value — resolved values are intentionally agent-visible by design. Session readiness verifies the per-profile rules against the gateway-reported effective policy exactly as for the deployment gateway: a missing or changed rule, host, port, or credential binding prevents input delivery and runner execution.
 
+### Profile-requested POSIX semaphores
+
+`sandbox.posix_semaphores: true` requests read/write access to the session sandbox's existing `/dev/shm` mount for POSIX semaphores. An absent or `false` setting leaves sandbox policy unchanged. A `true` request requires platform-controlled approval for the exact configured repository URL and profile directory name; missing or mismatched approval fails the session before sandbox creation.
+
+Initial approval targets repository `https://github.com/RedHatInsights/fabric-access-ai-dev.git`, profile `rbac-config-pr-label`. Approval does not update or enable configuration in that external repository; enabling the profile option requires a separate repository change. Deploy a dispatcher build supporting the option before declaring it in `instance.yaml`.
+
+The request uses the existing shared-memory mount; it does not create or replace that mount or change IPC isolation. Read/write access applies to every process in the sandbox, not only the agent process. Security depends on the actual `/dev/shm` mount and IPC isolation in the deployed sandbox; this option does not guarantee either is isolated. Setting `TMPDIR` does not relocate Linux POSIX semaphore storage.
+
 ## Deployment semantics
 
 - **Fail-closed startup**: partial, empty, or malformed auth/Gateway/config-repo configuration exits the process at startup. The Deployment restart policy (`Always`) surfaces misconfiguration as CrashLoopBackOff.

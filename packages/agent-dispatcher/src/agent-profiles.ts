@@ -49,6 +49,8 @@ export type AgentProfile = {
    * none, so discovery output keeps its former shape.
    */
   sandboxEgress?: SandboxEgressRequest[];
+  /** Explicit request for POSIX semaphore support; absent and false grant nothing. */
+  sandboxPosixSemaphores?: true;
   /**
    * Parsed `preflights:` entries for the preflight engine:
    * shorthand strings or `{ id, with }` objects, already shape-validated
@@ -150,18 +152,21 @@ function profileEnvironment(value: unknown, legacy: unknown): Record<string, str
 }
 
 /** Mirrors the `preflight` category shape: the `sandbox` object accepts only
- * the `env` and `egress` keys, and either may be the sole key. Every `env`
+ * the `env`, `egress`, and `posix_semaphores` keys. Every `env`
  * entry must be an allowed sandbox environment name with a non-empty string
  * value; placeholder syntax is validated at dispatch time by the renderer.
  * `egress` destinations are exact host/port requests validated strictly by
  * `parseSandboxEgress`. Discovery fails closed on shape only: a `null`,
  * array, empty `{}`, or unknown-key `sandbox` stays invalid exactly as
  * before, and raw policy fields are never accepted. */
-function sandboxConfiguration(value: unknown): { env: Record<string, string>; egress: SandboxEgressRequest[] | undefined } {
-  if (value === undefined) return { env: {}, egress: undefined };
+function sandboxConfiguration(value: unknown): { env: Record<string, string>; egress: SandboxEgressRequest[] | undefined; posixSemaphores: boolean } {
+  if (value === undefined) return { env: {}, egress: undefined, posixSemaphores: false };
   if (!object(value) || Object.keys(value).length === 0
-    || Object.keys(value).some((key) => key !== "env" && key !== "egress")) {
+    || Object.keys(value).some((key) => key !== "env" && key !== "egress" && key !== "posix_semaphores")) {
     throw new Error("Invalid sandbox configuration");
+  }
+  if (Object.hasOwn(value, "posix_semaphores") && typeof value.posix_semaphores !== "boolean") {
+    throw new Error("Invalid sandbox.posix_semaphores");
   }
   const env: Record<string, string> = {};
   if (value.env !== undefined) {
@@ -176,7 +181,7 @@ function sandboxConfiguration(value: unknown): { env: Record<string, string>; eg
   // An absent or empty list omits `sandboxEgress`, so profiles without
   // destinations keep their exact former discovery output.
   const requests = parseSandboxEgress(value.egress);
-  return { env, egress: requests.length > 0 ? requests : undefined };
+  return { env, egress: requests.length > 0 ? requests : undefined, posixSemaphores: value.posix_semaphores === true };
 }
 
 /** Strict `preflights:` parsing: undefined passes through (the
@@ -248,7 +253,7 @@ export async function discoverAgentProfiles(checkout: string): Promise<AgentProf
     const workflow = workflowFrom(config.workflow);
     const image = imageFrom(config.image);
     const preflightEnv = profileEnvironment(config.env, config.preflight);
-    const { env: sandboxEnv, egress: sandboxEgress } = sandboxConfiguration(config.sandbox);
+    const { env: sandboxEnv, egress: sandboxEgress, posixSemaphores } = sandboxConfiguration(config.sandbox);
     const preflights = preflightsFrom(config.preflights, name);
     const schedule = scheduleFrom(config.schedule, name);
     const workflowBoundary = workflow.startsWith("./") ? instanceDir : botRoot;
@@ -256,7 +261,7 @@ export async function discoverAgentProfiles(checkout: string): Promise<AgentProf
       ? join(instanceDir, workflow.slice(2))
       : join(botRoot, "presets", "workflows", workflow);
     const workflowDir = await checkedPath(workflowPath, workflowBoundary, "directory");
-    profiles.push({ name, configPath, botRoot, instanceDir, workflow, workflowDir, image, preflightEnv, sandboxEnv, ...(sandboxEgress === undefined ? {} : { sandboxEgress }), ...(preflights === undefined ? {} : { preflights }), ...(schedule === undefined ? {} : { schedule }) });
+    profiles.push({ name, configPath, botRoot, instanceDir, workflow, workflowDir, image, preflightEnv, sandboxEnv, ...(sandboxEgress === undefined ? {} : { sandboxEgress }), ...(posixSemaphores ? { sandboxPosixSemaphores: true } : {}), ...(preflights === undefined ? {} : { preflights }), ...(schedule === undefined ? {} : { schedule }) });
   }
   if (!profiles.length) throw new Error("No agent profiles found in checkout");
   return profiles;

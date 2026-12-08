@@ -10,6 +10,7 @@ import { createMemoryPolicy } from "./memory-policy.js";
 import { withProfileEgress, withPublicEgress } from "./egress-policy.js";
 import { resolveProfileGatewayUrl } from "./profile-gateway.js";
 import { connectRpcStatus, sessionErrorMessageLogValue } from "./logging.js";
+import { withPosixSemaphores, type PosixSemaphoresContext } from "./profile-filesystem-policy.js";
 import { isNormalizedAbsolutePath, pathsOverlap, type RuntimeLayout } from "./runtime-layout.js";
 
 type Raw = Pick<OpenShellClient["raw"], "createWorkspace" | "getWorkspace" | "deleteWorkspace" | "listWorkspaceMembers" | "createSandbox" | "getSandbox" | "listSandboxes" | "deleteSandbox" | "execSandbox" | "importProviderProfiles" | "getProviderProfile" | "deleteProviderProfile" | "listProviderProfiles" | "getProvider" | "createProvider" | "deleteProvider" | "listProviders" | "getSandboxProviderStatus" | "getSandboxConfig">;
@@ -59,6 +60,8 @@ export type SandboxRunOptions = {
    * launch and revalidated, with the collision and flag gates, at policy
    * construction before anything is created. */
   profileGateway?: string;
+  /** Opt-in request bound to the dispatcher's repository and profile identity. */
+  posixSemaphores?: PosixSemaphoresContext;
 };
 type ResourceState = "not-attempted" | "unknown" | "created" | "deleted";
 type SessionStage = "input" | "policy" | "workspace" | "provider" | "sandbox" | "readiness" | "write" | "runner" | "complete";
@@ -323,9 +326,10 @@ export class SandboxSession {
         createMemoryPolicy(this.memory.url, record.provider.name, this.runtime, this.modelProxyUrl, { memoryRuntime: this.memoryRuntime, ...(serviceGatewayUrl ? { serviceGatewayUrl } : {}) }),
         this.publicEgress,
       );
-      const policy = withProfileEgress(basePolicy, this.publicEgress, options?.profileEgress);
+      const egressPolicy = withProfileEgress(basePolicy, this.publicEgress, options?.profileEgress);
       // The policy builder preserves the original object when it adds no profile rule.
-      const hasProfileEgress = policy !== basePolicy;
+      const hasProfileEgress = egressPolicy !== basePolicy;
+      const policy = withPosixSemaphores(egressPolicy, options?.posixSemaphores);
       record.stage = "workspace";
       workspace.state = "unknown";
       const createdWorkspace = (await this.raw.createWorkspace({ name: workspace.name, labels, requestId: workspace.requestId }, callOptions(signal))).workspace;

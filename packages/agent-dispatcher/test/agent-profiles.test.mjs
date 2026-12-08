@@ -231,6 +231,23 @@ sandbox:
   assert.deepEqual(profile.sandboxEgress, [{ host: "downloads.example.com", port: 443 }]);
 });
 
+test("POSIX semaphore request accepts only booleans and defaults to no request", async (t) => {
+  const { root, config } = await fixture(t);
+  const base = "workflow: onboarding\nimage: {repository: registry.example/team/name}\n";
+  for (const [declaration, expected] of [
+    ["", undefined], ["sandbox: {posix_semaphores: false}\n", undefined],
+    ["sandbox: {posix_semaphores: true}\n", true],
+    ["sandbox: {env: {SOME_STATIC_FLAG: value}, egress: [], posix_semaphores: true}\n", true],
+  ]) {
+    await writeFile(config, base + declaration);
+    assert.equal((await discoverAgentProfiles(root))[0].sandboxPosixSemaphores, expected);
+  }
+  for (const value of ["null", "'true'", "1", "[]", "{}", ""]) {
+    await writeFile(config, `${base}sandbox:\n  posix_semaphores: ${value}\n`);
+    await assert.rejects(discoverAgentProfiles(root), /Invalid sandbox\.posix_semaphores/, value);
+  }
+});
+
 test("sandbox egress rejects malformed destinations and raw policy fields", async (t) => {
   const { root, config } = await fixture(t);
   const image = "image: { repository: registry.example/team/name }\n";

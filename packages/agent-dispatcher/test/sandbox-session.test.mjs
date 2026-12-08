@@ -22,6 +22,7 @@ const image = "registry.example.test/team/runner:latest";
 const absent = () => { throw new ConnectError("private error", Code.NotFound); };
 const profileEgress = [{ host: "api.example.com", port: 443 }];
 const profileGateway = "https://team-gateway.example.test:8454/";
+const posixSemaphores = { repository: "https://github.com/RedHatInsights/fabric-access-ai-dev.git", profile: "rbac-config-pr-label" };
 
 function fixture(options = {}) {
   const calls = [];
@@ -367,6 +368,72 @@ test("invalid and denied profile requests fail at policy construction before any
   }
 });
 
+test("POSIX semaphore approval adds only /dev/shm for the opted-in profile", async () => {
+  const runId = randomUUID();
+  const f = fixture();
+  const runtime = { kind: "private", source: "/opt/rehor/app", parent: "/tmp" };
+  const session = new SandboxSession({ raw: f.raw, memory: f.memory, runtime });
+  assert.equal((await session.run(image, decision, {}, undefined, { runId })).outcome, "passed");
+  assert.equal((await session.run(image, decision, {}, undefined, { runId, posixSemaphores })).outcome, "passed");
+  assert.equal((await session.run(image, decision, {}, undefined, { runId })).outcome, "passed");
+  const policies = f.calls.filter(({ name }) => name === "createSandbox").map(({ request }) => request.spec.policy);
+  assert.deepEqual(policies[0].filesystem.readWrite, ["/tmp"]);
+  assert.deepEqual(policies[1], { ...policies[0], filesystem: { ...policies[0].filesystem, readWrite: ["/tmp", "/dev/shm"] } });
+  assert.deepEqual(policies[2], policies[0]);
+});
+
+test("unapproved POSIX semaphore requests fail before gateway resources or credentials", async (t) => {
+  for (const [name, context] of [
+    ["other profile", { ...posixSemaphores, profile: "rbac-config" }],
+    ["other repository", { ...posixSemaphores, repository: "https://github.com/example/other.git" }],
+    ["non-exact repository", { ...posixSemaphores, repository: posixSemaphores.repository.replace(/\.git$/, "") }],
+  ]) {
+    await t.test(name, async () => {
+      const f = fixture();
+      const result = await f.session.run(image, decision, {}, undefined, { posixSemaphores: context });
+      assert.equal(result.stage, "policy");
+      assert.equal(result.errorCode, "permission_denied");
+      assert.equal(result.completion, "not-created");
+      assert.equal(result.cleanup, "not-needed");
+      assert.equal(f.minted(), 0);
+      assert.deepEqual(f.calls, []);
+    });
+  }
+});
+
+test("POSIX semaphore grant still requires effective filesystem policy at readiness", async () => {
+  const f = fixture({ enrichPolicy: (policy) => { policy.filesystem.readWrite = policy.filesystem.readWrite.filter((path) => path !== "/dev/shm"); } });
+  const result = await f.session.run(image, decision, {}, undefined, { posixSemaphores });
+  assert.equal(result.stage, "readiness");
+  assert.equal(result.completion, "gone");
+  assert.equal(result.cleanup, "deleted");
+  assert.ok(!f.calls.some(({ name }) => name === "execSandbox"));
+});
+
+test("POSIX semaphore grant rejects overlapping read-only runtime before allocation", async () => {
+  const f = fixture();
+  const session = new SandboxSession({ raw: f.raw, memory: f.memory, runtime: { kind: "private", source: "/dev/shm/app", parent: "/tmp" } });
+  const result = await session.run(image, decision, {}, undefined, { posixSemaphores });
+  assert.equal(result.stage, "policy");
+  assert.equal(result.errorCode, "permission_denied");
+  assert.deepEqual(f.calls, []);
+  assert.equal(f.minted(), 0);
+});
+
+test("POSIX semaphore grant preserves profile egress readiness verification", async () => {
+  const f = fixture({
+    publicEgress: true,
+    enrichPolicy: ({ networkPolicies }) => {
+      const key = Object.keys(networkPolicies).find((name) => name.startsWith("_provider_"));
+      networkPolicies[key].endpoints.push(networkPolicies.public_egress.endpoints[0]);
+    },
+  });
+  const result = await f.session.run(image, decision, {}, undefined, { profileEgress, posixSemaphores });
+  assert.equal(result.stage, "readiness");
+  assert.equal(result.completion, "gone");
+  assert.ok(!f.calls.some(({ name }) => name === "execSandbox"));
+});
+
 test("a missing or changed effective profile rule prevents input delivery and runner execution", async (t) => {
   for (const [name, mutate] of [
     ["missing rule", (rules) => { delete rules.profile_egress; }],
@@ -400,6 +467,10 @@ test("only sessions with profile egress reject endpoints in the reserved provide
   const globalOnly = fixture({ publicEgress: true, enrichPolicy });
   const globalResult = await globalOnly.session.run(image, decision, {});
   assert.equal(globalResult.outcome, "passed");
+
+  const semaphoreOnly = fixture({ publicEgress: true, enrichPolicy });
+  const semaphoreResult = await semaphoreOnly.session.run(image, decision, {}, undefined, { posixSemaphores });
+  assert.equal(semaphoreResult.outcome, "passed");
 });
 
 // Deterministic serialization for the fallback-parity baseline: object keys
