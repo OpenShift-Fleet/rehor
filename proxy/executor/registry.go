@@ -16,10 +16,11 @@ import (
 
 const redHatRegistry = "https://registry.redhat.io"
 const redHatRegistryAuth = redHatRegistry + "/auth/realms/rhcc/protocol/redhat-docker-v2/auth"
+const registryRepository = `[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*`
 
 // Only the Registry V2 operations needed to pull images are exposed. In
 // particular, clients cannot reach the token endpoint or request push scopes.
-var registryPullPath = regexp.MustCompile(`^/v2/([a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*)/(?:manifests/[A-Za-z0-9_][A-Za-z0-9_.:-]*|blobs/[A-Za-z0-9_][A-Za-z0-9_.:-]*|tags/list)$`)
+var registryPullPath = regexp.MustCompile(`^/v2/(` + registryRepository + `)/(?:manifests/[A-Za-z0-9_][A-Za-z0-9_.:-]*|blobs/[A-Za-z0-9_][A-Za-z0-9_.:-]*|tags/list)$`)
 
 type registryToken struct {
 	value   string

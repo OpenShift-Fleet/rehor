@@ -106,6 +106,10 @@ type GatewayConfig struct {
 	// http://127.0.0.1:9090. No extra loopback listener is needed.
 	Executor string
 
+	// RegistryMirror enables the Skopeo mirror, local V2 challenge and public
+	// lookaside signatures. The oauth-services sidecar still authenticates pulls.
+	RegistryMirror bool
+
 	// REHOR-263 pathname-routed direct destinations: external upstreams
 	// selected by gateway path prefix (/jira, /github, /gitlab) with the
 	// credential injected by the gateway itself on the upstream leg. The
@@ -399,7 +403,7 @@ func NewHTTPGateway(cfg GatewayConfig) (http.Handler, error) {
 		}
 	}
 
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		if r.Method == http.MethodConnect {
 			http.Error(w, "CONNECT is not supported by the http gateway", http.StatusMethodNotAllowed)
@@ -472,7 +476,11 @@ func NewHTTPGateway(cfg GatewayConfig) (http.Handler, error) {
 			return
 		}
 		http.NotFound(w, r)
-	}), nil
+	})
+	if cfg.RegistryMirror {
+		return newRegistryMirrorGateway(handler, targets["registry"] != nil, http.DefaultTransport), nil
+	}
+	return handler, nil
 }
 
 // routeRejection is one request guard's fail-closed verdict: a fixed HTTP

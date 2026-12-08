@@ -102,6 +102,78 @@ these four CDN hosts; `sso.redhat.com` is covered by the existing `.redhat.com` 
 Unexpected redirect destinations fail closed. Token exchange failures return a
 generic 502 without exposing the upstream response or credential values.
 
+## Skopeo through the sandbox services gateway
+
+Sandbox images need `/usr/bin/skopeo`. Only that binary can use the registry
+routes on the selected services gateway, and OpenShell binds the bearer to
+the pull path. The proxy connects to `registry.redhat.io` and holds the
+registry service-account credentials.
+
+1. Deploy the proxy image with this support. With the existing registry
+   backend configured, enable `AGENT_HTTP_GATEWAY_ENABLED` and
+   `AGENT_HTTP_REGISTRY_GATEWAY_ENABLED` on the proxy deployment.
+2. In the enabling deployment template, add these two arguments to
+   **`oauth-services`**. Apply them only after the upgraded mux serves the
+   local challenge and read-only signature handler. Skopeo's registry ping
+   and lookaside client do not send a bearer. The manifest and blob subtree
+   remains behind the existing TokenReview and SAR.
+
+   ```yaml
+   - '--skip-auth-regex=^/v2/$'
+   - '--skip-auth-regex=^/registry[.]redhat[.]io/containers/sigstore/registry[.]redhat[.]io/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*@sha256=[0-9a-f]{64}/signature-[1-9][0-9]*$'
+   ```
+
+3. Deploy the dispatcher with `AGENT_DISPATCHER_REGISTRY_GATEWAY_ENABLED=true`.
+   This is a deployment-level opt-in for the effective services gateway,
+   including per-profile selection where configured. Both registry gateway
+   flags default to `false`.
+
+The local `GET /v2/` returns a `401` Bearer challenge without contacting the
+registry. Authenticated `GET` and `HEAD` of manifests and blobs under
+`/v2/registry.redhat.io/` drop the mirror prefix and use the existing pull
+backend. Lookaside requests go to the fixed public Red Hat signature store
+at `https://access.redhat.com/webassets/docker/content/sigstore/` without
+ingress headers or credentials. A `404` from the store ends the signature list.
+
+Using the HTTPS origin from `EXECUTOR_HTTP_URL`, create a task-local
+`registries.conf` and add a lookaside entry to a task-local copy of the existing
+`registries.d` directory. Replace `gateway.example.org` with that origin's
+host (including any explicit port):
+
+```toml
+[[registry]]
+prefix = "registry.redhat.io"
+location = "gateway.example.org/registry.redhat.io"
+```
+
+```yaml
+docker:
+  "gateway.example.org/registry.redhat.io":
+    sigstore: https://gateway.example.org/registry.redhat.io/containers/sigstore
+```
+
+Set `$conf` and `$sigdir` to the configuration file and directory above,
+and `$image_dir` to a writable destination directory. Use the runtime-supplied
+`EXECUTOR_TOKEN` placeholder and retain the system signature policy. Inspect
+the tag with `--no-tags`, then copy the resolved digest to a local OCI layout.
+`--remove-signatures` omits the signatures from the OCI destination; the
+source signature policy still applies during `copy`.
+
+```sh
+digest=$(skopeo --registries-conf "$conf" --registries.d "$sigdir" inspect --no-tags \
+  --registry-token "$EXECUTOR_TOKEN" --format '{{.Digest}}' \
+  docker://registry.redhat.io/ubi9/ubi:latest) || exit 1
+skopeo --registries-conf "$conf" --registries.d "$sigdir" copy \
+  --src-registry-token "$EXECUTOR_TOKEN" --remove-signatures \
+  "docker://registry.redhat.io/ubi9/ubi@$digest" "oci:$image_dir/image:scan"
+```
+
+On stage, verify that an anonymous manifest request fails, an authenticated
+inspect returns a digest, and the copy verifies the signature and downloads
+the layers. For rollback, disable the dispatcher flag first. Remove the two
+sidecar arguments before disabling the proxy flag or rolling back the proxy
+image.
+
 ## References
 
 - [Red Hat Container Registry Authentication](https://access.redhat.com/articles/RegistryAuthentication)

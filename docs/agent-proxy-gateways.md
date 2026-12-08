@@ -52,7 +52,7 @@ A single authenticated Route fronts a fixed path-prefix multiplexer (`http_gatew
 | `/jira/rest/...` | Jira REST `:8445` | strips `/jira/rest` | |
 | `/git/...` | git auth `:8447` | strips `/git` | host-prefixed git smart HTTP, see [git auth proxy](git-auth-proxy.md) |
 | `/vertex/...` | Vertex `:8443` | strips `/vertex` | |
-| `/v2/...` | registry `:8451` | none — canonical root | Docker Registry API has native fixed paths; docker cannot use a path-prefixed registry base URL, see [Red Hat registry proxy](redhat-registry-proxy.md) |
+| `/v2/...` | registry `:8451` | canonical root by default | Optional [Skopeo mirror](redhat-registry-proxy.md#skopeo-through-the-sandbox-services-gateway) adds a local challenge, a pull prefix and public lookaside signatures |
 | `/registry/v2/...` | registry `:8451` | strips `/registry` | optional alias for `/v2` |
 | `/screenshots/...` | screenshots `:8446` | strips `/screenshots` | |
 | `/glitchtip/...` | GlitchTip `:8448` | strips `/glitchtip` | |
@@ -96,9 +96,13 @@ The public gateway reuses the identity rule already proven by the model-gateway 
 
 | Path | Credential transport | Who consumes it | Vendor credentials |
 |---|---|---|---|
-| Services HTTP (all paths, incl. `/executor/execute`) | `Authorization: Bearer` at the Route | oauth-proxy sidecar (TokenReview + SAR); the Go mux then strips `Authorization`, `Proxy-Authorization`, `Cookie`, and all `X-Forwarded-*` identity headers before dispatch | injected by the existing backend handlers, unchanged; the executor endpoint adds none (its internal leg carries no bearer) |
+| Authenticated services paths, incl. `/executor/execute` and registry pulls | `Authorization: Bearer` at the Route | oauth-proxy sidecar (TokenReview + SAR); the Go mux then strips `Authorization`, `Proxy-Authorization`, `Cookie`, and all `X-Forwarded-*` identity headers before dispatch | injected by the existing backend handlers, unchanged; the executor endpoint adds none (its internal leg carries no bearer) |
 
 The oauth-proxy sidecar is the public authentication boundary. There is no additional Go token-review service or gateway-auth environment configuration. The Go mux is loopback-only and consumes ingress credentials before calling existing backends; it must never be exposed directly.
+
+The optional Skopeo mirror exempts only the local registry ping and public
+digest lookaside files from oauth-services authentication. Registry pulls
+continue to require the same bearer and SAR.
 
 Session and vendor rules: the session bearer must never reach a vendor or destination; long-lived vendor keys stay inside the existing Secret/Vault boundary in the proxy pod; a real bearer token must never be placed in workload env vars, files, specs, or URLs.
 

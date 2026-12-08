@@ -27,6 +27,7 @@ export type SandboxSessionOptions = {
   /** Per-profile services-gateway rollout flag — the deployment kill-switch;
    * default false. */
   profileGatewayEnabled?: boolean;
+  registryGatewayEnabled?: boolean;
   /** Debug retention (REHOR-245): ms to hold gateway resources after a session
    * before cleanup so failed sandboxes stay inspectable; default 0. */
   sandboxRetentionMs?: number;
@@ -222,6 +223,7 @@ export class SandboxSession {
   private readonly serviceGatewayUrl: URL | undefined;
   private readonly publicEgress: boolean;
   private readonly profileGatewayEnabled: boolean;
+  private readonly registryGatewayEnabled: boolean;
   private readonly sandboxRetentionMs: number;
   private readonly onRetention: ((info: SandboxRetentionInfo) => void) | undefined;
 
@@ -235,6 +237,7 @@ export class SandboxSession {
     serviceGatewayUrl,
     publicEgress = false,
     profileGatewayEnabled = false,
+    registryGatewayEnabled = false,
     sandboxRetentionMs = 0,
     onRetention,
   }: SandboxSessionOptions) {
@@ -247,6 +250,7 @@ export class SandboxSession {
     this.serviceGatewayUrl = serviceGatewayUrl;
     this.publicEgress = publicEgress;
     this.profileGatewayEnabled = profileGatewayEnabled;
+    this.registryGatewayEnabled = registryGatewayEnabled;
     this.sandboxRetentionMs = sandboxRetentionMs;
     this.onRetention = onRetention;
   }
@@ -320,7 +324,11 @@ export class SandboxSession {
       // policy construction, and only under the deployment-owned flag; it is
       // never sourced from profiles, preflightEnv, or any per-agent input.
       const basePolicy = withPublicEgress(
-        createMemoryPolicy(this.memory.url, record.provider.name, this.runtime, this.modelProxyUrl, { memoryRuntime: this.memoryRuntime, ...(serviceGatewayUrl ? { serviceGatewayUrl } : {}) }),
+        createMemoryPolicy(this.memory.url, record.provider.name, this.runtime, this.modelProxyUrl, {
+          memoryRuntime: this.memoryRuntime,
+          ...(serviceGatewayUrl ? { serviceGatewayUrl } : {}),
+          ...(this.registryGatewayEnabled ? { registryGatewayEnabled: true } : {}),
+        }),
         this.publicEgress,
       );
       const policy = withProfileEgress(basePolicy, this.publicEgress, options?.profileEgress);
