@@ -24,6 +24,7 @@ permissions:
   contents: read
 
 env:
+  UPLOAD_MEMORY_PASSWORD: contract-upload-password
   INSTANCE_NAVIGATION: '[{"instance_id":"Řehoř Hrubý z Jelení","handle":"devbot-framework","jira_label":"hcc-ai-bot"},{"instance_id":"navigation-only","handle":"later"}]'
 
 jobs:
@@ -64,6 +65,7 @@ jobs:
         run: |
           pip install uv
           uv sync --frozen
+          uv run --frozen python -c 'from bot_memory_server.embeddings import load_model; load_model()'
 
       - name: Set up Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
@@ -102,6 +104,7 @@ jobs:
           PGSQL_PASSWORD: devbot_test
           PGSQL_DATABASE: devbot_contract
           JIRA_URL: https://jira.example.test
+          HF_HUB_OFFLINE: '1'
         run: |
           READONLY_API_KEY=$(openssl rand -hex 32)
           export READONLY_API_KEY
@@ -199,7 +202,7 @@ jobs:
             http://127.0.0.1:8080/health http://127.0.0.1:8081/health http://127.0.0.1:9091/metrics
           # Deferred: full tools/list golden, readonly right key, other REST OpenAPI routes.
           node --test --test-timeout=15000 \
-            --test-name-pattern=' /health is open$|^readonly task outcomes with (no|wrong) key$|^readonly /.* is hidden|^metrics|^MCP (negotiates|invalid tool argument|malformed envelope|stateless|tools/list matches the golden subset)|^GET /api/(tasks|bot-status|instances|locks|session-registry|cycle-runs(/by-task)?) matches OpenAPI$' \
+            --test-name-pattern=' /health is open$|^readonly task outcomes with (no|wrong) key$|^readonly /.* is hidden|^metrics|^MCP (negotiates|invalid tool argument|malformed envelope|stateless|tools/list matches the golden subset)|^GET /api/(tasks|bot-status|instances|locks|session-registry|cycle-runs(/by-task)?|memories(/embeddings)?|tags) matches OpenAPI$' \
             test/contract/*.test.mjs
           PGPASSWORD="$PGSQL_PASSWORD" psql -v ON_ERROR_STOP=1 -h "$PGSQL_HOSTNAME" -p "$PGSQL_PORT" \
             -U "$PGSQL_USER" -d "$PGSQL_DATABASE" -f test/scenario/fixtures.sql

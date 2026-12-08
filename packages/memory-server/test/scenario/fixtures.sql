@@ -34,7 +34,7 @@ INSERT INTO cycle_runs (task_id, instance_id, progress, created_at)
 SELECT id, 'progress-bot', '{"last_step":"expired"}', NOW() - (n || ' hours')::interval
 FROM tasks CROSS JOIN generate_series(3, 52) AS n WHERE external_key = 'progress-task';
 
--- Seed without task events: the task and document suites run in parallel.
+-- Seed directly without emitting task events.
 INSERT INTO tasks (external_key, source_type, status, instance_id)
 VALUES ('document-scenario', 'jira', 'done', 'document-fixtures'),
        ('document-scenario', 'manual', 'archived', 'document-fixtures');
@@ -79,3 +79,10 @@ $$;
 CREATE TRIGGER scenario_lose_cycle_task BEFORE INSERT ON cycle_runs
     FOR EACH ROW WHEN (NEW.task_id IS NOT NULL AND NEW.instance_id = 'cycle-race')
     EXECUTE FUNCTION scenario_lose_cycle_task();
+
+-- Fixed float32 vectors isolate exact small embedding maps from model differences.
+INSERT INTO memories (id, category, title, content, tags, embedding, created_at, metadata)
+VALUES (-1, 'projection', 'Newest preset', 'First', NULL,
+        (ARRAY[0.01::real, 0.25::real] || array_fill(0::real, ARRAY[382]))::vector, '2025-01-02 03:04:06+00', NULL),
+       (-2, 'projection', 'Oldest preset', 'Second', ARRAY['projection'],
+        (ARRAY[0.05::real, -0.25::real] || array_fill(0::real, ARRAY[382]))::vector, '2025-01-02 03:04:05+00', 'null');
