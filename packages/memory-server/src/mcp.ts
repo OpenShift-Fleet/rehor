@@ -10,6 +10,7 @@ import {
   WebStandardStreamableHTTPServerTransport,
 } from "@modelcontextprotocol/server";
 import type { FastifyInstance } from "fastify";
+import { parseMcpJson } from "./document-json.js";
 import { createLogger } from "./log.js";
 import { recordMcpRequest } from "./metrics.js";
 import type { createToolRegistry } from "./tools.js";
@@ -17,6 +18,7 @@ import type { createToolRegistry } from "./tools.js";
 const legacyVersion = "2025-11-25";
 const modernVersion = "2026-07-28";
 const logger = createLogger("bot_memory_server.mcp");
+const utf8 = new TextDecoder("utf-8", { fatal: true });
 
 function reportSdkError(): void {
   // SDK callbacks can carry the entire invalid message, even at debug level.
@@ -37,7 +39,10 @@ const rejectionMessages: Partial<Record<number, string>> = {
   [-32020]: "Bad Request: the request headers and body disagree",
 };
 
-async function sanitizeRejection(response: Response): Promise<Response> {
+async function sanitizeRejection(
+  response: Response,
+  documentRejection?: string,
+): Promise<Response> {
   if (!response.headers.get("content-type")?.startsWith("application/json")) return response;
   const text = await response.text();
   const { jsonrpc, id, error } = JSON.parse(text);
@@ -51,7 +56,10 @@ async function sanitizeRejection(response: Response): Promise<Response> {
       id,
       error: {
         code,
-        message: rejectionMessages[code] ?? "MCP request failed",
+        message:
+          code === ProtocolErrorCode.InvalidParams && error.message === documentRejection
+            ? documentRejection
+            : (rejectionMessages[code] ?? "MCP request failed"),
         ...(code === ProtocolErrorCode.UnsupportedProtocolVersion && {
           data: { supported: [modernVersion] },
         }),
@@ -62,12 +70,14 @@ async function sanitizeRejection(response: Response): Promise<Response> {
 }
 
 export function mountMcp(app: FastifyInstance, tools: ReturnType<typeof createToolRegistry>): void {
+  // Associate the guard result with the SDK's request context, not its session.
+  const requestRejections = new WeakMap<Request, string>();
   const makeServer = (version: string) => {
     const server = new Server(
       { name: "Bot Memory", version: "0.0.0" },
       { capabilities: { tools: {} }, supportedProtocolVersions: [version] },
     );
-    tools.attach(server);
+    tools.attach(server, requestRejections);
     server.onerror = reportSdkError;
     return server;
   };
@@ -96,16 +106,25 @@ export function mountMcp(app: FastifyInstance, tools: ReturnType<typeof createTo
           async fetch(webRequest) {
             const isPost = webRequest.method === "POST";
             let body: unknown;
+            let rejection: ReturnType<typeof parseMcpJson>["rejection"];
             if (isPost && isJsonContentType(webRequest.headers.get("content-type"))) {
-              body = await webRequest
-                .clone()
-                .json()
-                .catch(() => undefined);
+              const bytes = await webRequest.clone().arrayBuffer();
+              try {
+                ({ body, rejection } = parseMcpJson(utf8.decode(bytes)));
+              } catch (error) {
+                // Invalid UTF-8 or excessive nesting must not reach the SDK's lossy decoder.
+                if (!(error instanceof SyntaxError)) return rpcError(400, -32700, "Parse error");
+                // Let the SDK handle malformed JSON as before.
+              }
             }
+            if (rejection) requestRejections.set(webRequest, rejection);
             // Let the modern handler reject missing, malformed or non-JSON POST bodies.
             if ((isPost && body === undefined) || !(await isLegacyRequest(webRequest, body))) {
               version = modernVersion;
-              return sanitizeRejection(await modern.fetch(webRequest, { parsedBody: body }));
+              return sanitizeRejection(
+                await modern.fetch(webRequest, { parsedBody: body }),
+                rejection,
+              );
             }
 
             const sessionId = webRequest.headers.get("mcp-session-id");

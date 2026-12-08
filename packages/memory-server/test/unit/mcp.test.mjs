@@ -246,6 +246,10 @@ test("both MCP eras sanitize tool and envelope errors and count protocol version
 
   const list = rpc("tools/list", { _meta: meta });
   const modernList = { ...modernHeaders, "mcp-method": "tools/list" };
+  const stateless = await post(url, list, { ...modernList, "mcp-session-id": "unknown-session" });
+  assert.equal(stateless.response.status, 200);
+  assert.equal(stateless.response.headers.get("mcp-session-id"), null);
+  assert.equal(stateless.message.result.tools[0].name, "fixture");
   for (const headers of [
     { ...modernList, "mcp-method": fixture },
     { ...modernList, "mcp-protocol-version": fixture },
@@ -324,7 +328,7 @@ test("both MCP eras sanitize tool and envelope errors and count protocol version
 
   const metrics = await registry.metrics();
   assert.match(metrics, /mcp_requests_total\{protocol_version="2025-11-25"\} 8\n/);
-  assert.match(metrics, /mcp_requests_total\{protocol_version="2026-07-28"\} 13\n/);
+  assert.match(metrics, /mcp_requests_total\{protocol_version="2026-07-28"\} 14\n/);
   assert.match(metrics, /mcp_requests_total\{protocol_version="unknown"\} 2\n/);
   assert.match(metrics, /http_requests_total\{method="POST",path="\/mcp",code="400"\}/);
   assert.ok(

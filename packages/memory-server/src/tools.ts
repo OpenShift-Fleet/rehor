@@ -82,7 +82,7 @@ export function createToolRegistry() {
         },
       });
     },
-    attach(server: Server): void {
+    attach(server: Server, requestRejections?: WeakMap<Request, string>): void {
       server.setRequestHandler("tools/list", () => ({
         tools: [...tools].map(([name, { description, inputSchema }]) => ({
           name,
@@ -91,6 +91,9 @@ export function createToolRegistry() {
         })),
       }));
       server.setRequestHandler("tools/call", async ({ params }, ctx) => {
+        const request = ctx.http?.req;
+        const rejection = request && requestRejections?.get(request);
+        if (rejection) throw new ProtocolError(ProtocolErrorCode.InvalidParams, rejection);
         const tool = tools.get(params.name);
         if (!tool) throw new ProtocolError(ProtocolErrorCode.InvalidParams, "Tool not found");
         const result = await tool.call(
