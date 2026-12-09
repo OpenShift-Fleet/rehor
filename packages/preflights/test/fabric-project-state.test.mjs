@@ -90,7 +90,7 @@ async function run(options = {}) {
     return new Response(body, { headers: { "content-type": "application/json" } });
   };
   const ctx = createPreflightRunContext({
-    instanceId,
+    instanceId: options.instanceId ?? instanceId,
     instanceEnv: options.instanceEnv,
     repos: options.repos ?? repos,
     memory: {
@@ -143,7 +143,7 @@ async function run(options = {}) {
         }
         assert.equal(init.method, "GET");
         assert.equal(pathname, "/api/tasks");
-        assert.equal(searchParams.get("instance_id"), instanceId);
+        assert.equal(searchParams.get("instance_id"), options.instanceId ?? instanceId);
         assert.equal(searchParams.get("exclude_status"), null);
         if (options.memoryFailure) return Response.json({}, { status: 403 });
         const tasks = options.tasks ?? [];
@@ -831,6 +831,128 @@ test("the preflight fails closed when dispatcher Jira identity cannot be verifie
   const result = await run({ myselfFailure: true });
   assert.equal(result.status, "error");
   assert.match(result.content, /verify Jira bot account/);
+});
+
+// --- planner blocked-retry pacing (REHOR-289 machinery on the planner route) ---
+
+test("identical failed planner request is paced until the window, a new comment, or new blockers", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-07T10:00:00Z") });
+  const scope = "planner-pacing";
+  // The coordination fingerprint ignores planner commands, so a snapshot
+  // captured without comments also matches a scan that only adds one.
+  const captured = await run({ instanceId: scope, comments: [] });
+  assert.equal(captured.status, "start", captured.content);
+  const snapshotHash = JSON.parse(captured.content).projects[0].snapshot_hash;
+  const blockedTask = (blockers) => ({
+    external_key: control.key,
+    source_type: "jira",
+    instance_id: scope,
+    status: "in_progress",
+    metadata: { snapshot_hash: snapshotHash, blockers },
+  });
+  const scan = (over = {}) =>
+    run({
+      instanceId: scope,
+      comments: [plannerCommand("12")],
+      tasks: [blockedTask(["Could not verify the coordinator Jira account"])],
+      params: { blocked_retry_minutes: 120 },
+      ...over,
+    });
+  // First attempt: the request is offered and the offer is recorded.
+  const offered = await scan();
+  assert.deepEqual(JSON.parse(offered.content).planner, {
+    control_key: control.key,
+    parent_key: parentKey,
+    comment_id: "12",
+  });
+  // Same planner comment, same recorded blockers, unchanged snapshot, inside
+  // the window: the planner route is not re-offered and the control is
+  // unchanged, so the scan degrades to a plain skip.
+  assert.equal((await scan()).status, "skip");
+  assert.equal((await scan()).status, "skip");
+  // Window expiry is a valid wakeup: the request is offered again.
+  t.mock.timers.tick(120 * 60_000);
+  const reoffered = await scan();
+  assert.deepEqual(JSON.parse(reoffered.content).planner, {
+    control_key: control.key,
+    parent_key: parentKey,
+    comment_id: "12",
+  });
+  // A new human planner command on the control ticket wakes immediately
+  // even inside the fresh window (the oldest unanswered request is still
+  // routed; the new comment id changes the retry fingerprint).
+  const rerequested = await scan({
+    comments: [plannerCommand("12"), plannerCommand("15")],
+  });
+  assert.deepEqual(JSON.parse(rerequested.content).planner, {
+    control_key: control.key,
+    parent_key: parentKey,
+    comment_id: "12",
+  });
+  // A different pending request comment id is a different signal entirely.
+  // The receipt moves this control to the document-checked route, so the
+  // scan provides the stored plan document that path requires.
+  const superseded = await scan({
+    comments: [plannerCommand("15"), plannerReceiptComment("13", "12")],
+    taskDocuments: {
+      [control.key]: plannerTaskDocument([handedOff, ticket(4), blockedByOtherTeam]),
+    },
+  });
+  assert.deepEqual(JSON.parse(superseded.content).planner, {
+    control_key: control.key,
+    parent_key: parentKey,
+    comment_id: "15",
+  });
+  // Changed recorded blockers wake immediately inside the window.
+  const changed = await scan({
+    tasks: [blockedTask(["Konflux build failing with HTTP 401"])],
+  });
+  assert.deepEqual(JSON.parse(changed.content).planner, {
+    control_key: control.key,
+    parent_key: parentKey,
+    comment_id: "12",
+  });
+});
+
+test("planner blocked-retry leaves first attempts and blocker-free tasks unpaced", async () => {
+  const scope = "planner-pacing-untracked";
+  const scan = (tasks) =>
+    run({
+      instanceId: scope,
+      comments: [plannerCommand("12")],
+      tasks,
+      params: { blocked_retry_minutes: 120 },
+    });
+  // No coordinator task recorded yet: the first attempt is always offered.
+  assert.equal(JSON.parse((await scan([])).content).planner.comment_id, "12");
+  // A task without recorded blockers never paces.
+  const bare = await scan([
+    {
+      external_key: control.key,
+      source_type: "jira",
+      instance_id: scope,
+      status: "in_progress",
+      metadata: { snapshot_hash: "stale" },
+    },
+  ]);
+  assert.equal(JSON.parse(bare.content).planner.comment_id, "12");
+});
+
+test("planner requests stay unconditional without blocked_retry_minutes", async () => {
+  const scope = "planner-pacing-default";
+  const scan = () => run({ instanceId: scope, comments: [plannerCommand("12")], tasks: [] });
+  // Backward-compatible default: the gate is inactive, so every scan
+  // re-offers the request exactly like the legacy Python routing.
+  const first = await scan();
+  const second = await scan();
+  for (const result of [first, second]) {
+    assert.equal(result.status, "start", result.content);
+    assert.deepEqual(JSON.parse(result.content).planner, {
+      control_key: control.key,
+      parent_key: parentKey,
+      comment_id: "12",
+    });
+  }
 });
 
 test("planner plan is restored from the task document, not comment payloads", async () => {

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { definePreflight } from "../../core/registry.js";
 import { thrownMessage } from "../../core/results.js";
+import { createBlockedRetry } from "../../shared/blocked-retry.js";
 import type { PreflightRunContext } from "../../shared/run-context.js";
 import { pyTruthy } from "../jira-common/shapes.js";
 import { mcpDescription, mcpSummaryText } from "./mcp.js";
@@ -36,6 +37,8 @@ const input = z.strictObject({
   teamFieldId: z.string().regex(/^customfield_\d+$/),
   // Retained for existing profiles; coordinator handoff no longer requires a sprint.
   includeBacklog: z.boolean().default(false),
+  /** Reoffer an unanswered planner request with recorded blockers after this interval. */
+  blocked_retry_minutes: z.number().int().positive().optional(),
 });
 
 const PHASE = /^phase:\d{2}$/;
@@ -251,6 +254,7 @@ export const fabricProjectState = definePreflight({
     try {
       const reads = createProjectReads(ctx.proxy);
       const { project, controlLabel, implementationLabel, teamFieldId } = params;
+      const blockedRetry = createBlockedRetry(ctx.instanceId, id, params.blocked_retry_minutes);
       operation = "search Jira controls";
       const candidates = await reads.search(
         `project = "${project}" AND labels = "${controlLabel}" ORDER BY key ASC`,
@@ -292,17 +296,58 @@ export const fabricProjectState = definePreflight({
       // Most controls can route immediately from comments. If bot comments
       // show earlier plan activity, defer that route until the task/document
       // check below can enforce the explicit missing-state recovery gate.
+      // Controls whose request the blocked-retry gate paces here must not be
+      // re-offered by that later route, so their keys are remembered.
+      const pacedPlannerControls = new Set<string>();
       for (const { control, comments } of scannedControls) {
         const commentPlanActivity = comments.some(isPlannerActivity);
         if (commentPlanActivity) continue;
         operation = `route planner request for ${issueKey(control)}`;
         const planner = pendingPlannerRequest(control, comments, controlLabel);
-        if (planner)
-          return {
-            status: "start",
-            content: JSON.stringify({ planner }),
-            ...(botId ? { runnerContext: { verifiedJiraAccountId: botId } } : {}),
-          };
+        if (planner) {
+          // Deliberate divergence from the legacy Python project_coordinator,
+          // which routes a planner request before any memory read: when the
+          // planner build fails while Jira writes are broken, nothing can
+          // land the receipt that would clear the request, so the dispatcher
+          // would re-offer the identical request on every scan forever. The
+          // blocked-retry gate paces that identical failure (same planner
+          // comment, same recorded task blockers) for the configured window,
+          // while a new human comment or changed blockers still wakes
+          // immediately through a different fingerprint.
+          let paced = false;
+          if (blockedRetry) {
+            operation = `read coordinator task for ${issueKey(control)}`;
+            const task = await ctx.memory.getTaskByKey(issueKey(control), {
+              scopeByInstance: true,
+              sourceType: "jira",
+            });
+            if (task && task.instance_id !== ctx.instanceId)
+              throw new Error("Memory returned a task outside this instance");
+            paced =
+              task !== undefined &&
+              blockedRetry.check(
+                task,
+                `planner:${planner.comment_id}`,
+                // New human comments on the control ticket are wake
+                // evidence, like the jira-sprint triage timestamps.
+                comments
+                  .filter((comment) => comment.botAuthor !== true)
+                  .map(({ id }) => id)
+                  .sort(),
+              ) === "waiting";
+            blockedRetry.commit();
+          }
+          if (!paced)
+            return {
+              status: "start",
+              content: JSON.stringify({ planner }),
+              ...(botId ? { runnerContext: { verifiedJiraAccountId: botId } } : {}),
+            };
+          // Paced: fall through to the normal scan below so a changed project
+          // snapshot or new coordination feedback on this control still
+          // starts; an unchanged control yields no planner offer.
+          pacedPlannerControls.add(issueKey(control));
+        }
       }
 
       const controls: {
@@ -361,12 +406,16 @@ export const fabricProjectState = definePreflight({
             : [];
         }
         operation = `route planner request for ${controlKey}`;
-        const planner = pendingPlannerRequest(
-          control,
-          requestComments,
-          controlLabel,
-          blockedRequestCommentId ? new Set([blockedRequestCommentId]) : undefined,
-        );
+        // A request the blocked-retry gate paced in the planner-first pass is
+        // not re-offered here; the control continues through the assessment.
+        const planner = pacedPlannerControls.has(controlKey)
+          ? undefined
+          : pendingPlannerRequest(
+              control,
+              requestComments,
+              controlLabel,
+              blockedRequestCommentId ? new Set([blockedRequestCommentId]) : undefined,
+            );
         if (planner)
           return {
             status: "start",
