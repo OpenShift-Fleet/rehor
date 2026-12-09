@@ -1,0 +1,9 @@
+{
+  "name": "browser-mcp-runtime",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Hermeto npm root for the pinned chrome-devtools-mcp server (no postinstall scripts needed).",
+  "dependencies": {
+    "chrome-devtools-mcp": "1.15.0"
+  }
+}

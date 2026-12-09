@@ -4,6 +4,7 @@ The memory image builds outside the workspace using its own frozen lockfile.
 Checking only the root lock would miss vulnerabilities in the deployed server.
 """
 
+import importlib.util
 import re
 import tomllib
 from pathlib import Path
@@ -12,6 +13,13 @@ import pytest
 from packaging.version import Version
 
 ROOT = Path(__file__).resolve().parents[1]
+
+# The artifact updater is the single source of truth for which files consume
+# which artifacts.lock.yaml pins; load it directly (dash-named module).
+_spec = importlib.util.spec_from_file_location("update_artifacts", ROOT / "scripts" / "update-artifacts.py")
+update_artifacts = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(update_artifacts)
+
 COMMON_FLOORS = {
     "anyio": "4.14.2",
     "authlib": "1.9.1",
@@ -46,9 +54,40 @@ def test_frozen_image_dependencies_have_security_fixes(lockfile):
 
 def test_runner_builds_kustomize_with_current_go_toolchain():
     recipe = (ROOT / "Dockerfile.runner").read_text()
-    assert "go install sigs.k8s.io/kustomize/kustomize/v5@v5.7.1" in recipe
+    assert "go build -o /tmp/kustomize sigs.k8s.io/kustomize/kustomize/v5" in recipe
     assert "COPY --from=executor-client-builder /tmp/kustomize /usr/local/bin/kustomize" in recipe
     assert "kustomize_v5.7.1_linux_" not in recipe
+    # the version pin that makes the hermetic gomod prefetch cover kustomize
+    executor_mod = (ROOT / "proxy/executor/go.mod").read_text()
+    assert "sigs.k8s.io/kustomize/kustomize/v5 v5.7.1" in executor_mod
+
+
+# Version pins consumed by the hermetic presets and Dockerfile must stay in
+# sync with artifacts.lock.yaml (both directions). The consumer map lives in
+# scripts/update-artifacts.py; this test reads the lock and asserts every
+# versioned entry appears in each of its consumer files, so automated updates
+# can never leave the pins behind.
+def test_hermetic_artifact_pins_match_artifacts_lock():
+    lock = (ROOT / "artifacts.lock.yaml").read_text()
+    entries = re.findall(r"download_url: (\S+)\n\s*checksum: \S+\n\s*filename: (\S+)", lock)
+    assert entries, "artifacts.lock.yaml has no artifact entries"
+    for url, filename in entries:
+        version = update_artifacts.url_version(url)
+        if version is None:
+            # goenv-style pinned commit: the pin is the hash in the filename
+            pin = re.match(r"goenv-(\w+)\.tar\.gz", filename)
+            if pin:
+                assert pin.group(1) in (ROOT / "presets/envs/go/install.sh").read_text()
+                continue
+            # playwright ffmpeg zip: revision pin (no semver in the URL)
+            pin = re.match(r"ffmpeg-linux-(\d+)\.zip", filename)
+            assert pin, f"versioned-looking artifact without a pin: {filename}"
+            assert pin.group(1) in (ROOT / "presets/envs/browser/install.sh").read_text()
+            continue
+        consumers = update_artifacts.consumers_for(filename)
+        assert consumers, f"no consumer pin mapped for {filename} — update CONSUMERS in scripts/update-artifacts.py"
+        for path in consumers:
+            assert version in path.read_text(), f"{version} (from {filename}) missing from {path.relative_to(ROOT)}"
 
 
 @pytest.mark.parametrize(
@@ -72,12 +111,18 @@ def test_copied_node_libraries_are_patched_in_builder():
 
 
 @pytest.mark.parametrize(
-    "recipe", ["Dockerfile", "Dockerfile.runner", "Makefile", "docker-compose.yml", "presets/envs/go/install.sh"]
+    "recipe",
+    ["Dockerfile", "Dockerfile.runner", "Makefile", "docker-compose.yml", "artifacts.lock.yaml"],
 )
 def test_default_go_toolchains_are_supported_patched_releases(recipe):
+    # The GOVERSIONS default in the go preset is the single source of truth;
+    # reading it dynamically keeps this test valid across artifact updates.
+    preset = (ROOT / "presets/envs/go/install.sh").read_text()
+    defaults = re.search(r"GOVERSIONS:-([^}\"]+)[}\"]", preset).group(1).split()
+    assert len(defaults) >= 2
     versions = re.findall(r"1\.\d+\.\d+", (ROOT / recipe).read_text())
-    assert "1.26.10" in versions
-    assert "1.27.3" in versions
+    for want in defaults:
+        assert want in versions
     assert "1.24.13" not in versions
 
 

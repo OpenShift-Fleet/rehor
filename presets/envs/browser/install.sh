@@ -2,25 +2,64 @@
 # Browser env preset — Chromium + Playwright + chrome-devtools MCP
 set -e
 
+. "$(dirname "${BASH_SOURCE[0]}")/../../lib/hermetic.sh"
+
+# Pins pair with artifacts.lock.yaml: the playwright version selects a
+# browsers.json, which fixes the chromium/headless-shell revisions, the
+# Chrome-for-Testing build and the ffmpeg revision. scripts/update-artifacts.py
+# moves all of them together; tests/test_image_security.py verifies the sync.
+PLAYWRIGHT_VERSION=1.65.2
+CHROMIUM_REVISION=1255
+FFMPEG_REVISION=1013
+CFT_VERSION=159.0.8154.6  # Chromium build id baked into the lock URLs
+
 if ! command -v npx &>/dev/null; then
     echo "ERROR: browser preset requires node preset (npx not found)" >&2
     exit 1
 fi
 
-# Chromium runtime libraries
+# Chromium runtime libraries (unzip extracts the prefetched browser zips).
+# Hermetic builds resolve these from rpms.lock.yaml like every other dnf.
 dnf --disableplugin=subscription-manager --disablerepo='*' --enablerepo='ubi-*' install -y --nodocs \
     alsa-lib atk at-spi2-atk at-spi2-core cairo cups-libs dbus-libs \
     libdrm mesa-libgbm glib2 nspr nss pango \
     libX11 libxcb libXcomposite libXdamage libXext libXfixes \
     libxkbcommon libXrandr \
+    unzip \
     && dnf clean all
 
 # Headless Chromium via Playwright
 export PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers
-npx playwright install chromium
+if is_hermetic; then
+    # file:// mirrors do not work (playwright downloads out-of-process), so
+    # the zips unzip straight into playwright's registry layout instead:
+    # <browser>-<revision>/<zip top dir>/<executable>, plus an empty
+    # INSTALLATION_COMPLETE marker per directory — exactly what
+    # `playwright install` would have produced.
+    case "$(uname -m)" in
+        x86_64)  ARCH=linux64 ;;
+        aarch64) ARCH=linux-arm64 ;;
+        *) echo "ERROR: unsupported arch $(uname -m) for browser preset" >&2; exit 1 ;;
+    esac
+    mkdir -p "$PLAYWRIGHT_BROWSERS_PATH"
+    install_pair() {
+        # $1 = registry dir (chromium-<rev> etc.), $2 = prefetched zip
+        local dir="$1" zip="$2"
+        mkdir -p "$PLAYWRIGHT_BROWSERS_PATH/$dir"
+        unzip -q "$(hermetic_artifact "$zip")" -d "$PLAYWRIGHT_BROWSERS_PATH/$dir"
+        touch "$PLAYWRIGHT_BROWSERS_PATH/$dir/INSTALLATION_COMPLETE"
+    }
+    install_pair "chromium-${CHROMIUM_REVISION}" "chromium-${ARCH}-${CHROMIUM_REVISION}.zip"
+    install_pair "chromium_headless_shell-${CHROMIUM_REVISION}" "headless-shell-${ARCH}-${CHROMIUM_REVISION}.zip"
+    install_pair "ffmpeg-${FFMPEG_REVISION}" "ffmpeg-linux-${FFMPEG_REVISION}.zip"
+else
+    npx -y "playwright@${PLAYWRIGHT_VERSION}" install chromium
+fi
 
-# chrome-devtools MCP server
-npm install -g chrome-devtools-mcp@latest
+# chrome-devtools MCP server — pinned in the dev-bot/browser-mcp npm root
+# (prefetched via the npm entry; installed into /opt/browser-mcp by the image
+# build for both hermetic and non-hermetic paths).
+ln -sf /opt/browser-mcp/node_modules/.bin/chrome-devtools-mcp /usr/local/bin/chrome-devtools-mcp
 
 # Helper script: align playwright browsers with a repo's pinned version.
 # Repos may pin a different playwright version than what was used at build time.

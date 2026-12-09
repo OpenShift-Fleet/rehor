@@ -1,0 +1,195 @@
+# Hermetic Konflux builds for runner instance images
+
+The runner image (`Dockerfile.runner`, built from each instance repository)
+supports [Konflux hermetic builds](https://konflux-ci.dev/docs/building/hermetic-builds/):
+the `buildah` step runs with no network access, and every dependency is
+prefetched and checksum-verified by [Hermeto](https://hermetoproject.github.io/hermeto/)
+(the `prefetch-dependencies` task) before the build starts.
+
+This is what RHCLOUD-51421 (FIND-009 / CWE-494) requires for SLSA Build L3:
+no `RUN` step may fetch packages live at build time.
+
+## Enabling hermetic builds in an instance repository
+
+In **both** `.tekton/*-pull-request.yaml` and `.tekton/*-push.yaml`:
+
+1. Set the `hermetic` param to `"true"`:
+
+```yaml
+spec:
+  params:
+    - name: hermetic
+      value: "true"
+```
+
+2. Point `prefetch-input` at the submodule (paths are identical for every
+instance repository because they all build `dev-bot/Dockerfile.runner` from
+the repository root):
+
+```yaml
+    - name: prefetch-input
+      value: '[ {"type":"gomod","path":"dev-bot/proxy/executor"},
+                {"type":"pip","path":"dev-bot",
+                 "requirements_files":["requirements.txt","requirements-tools.txt"],
+                 "requirements_build_files":["requirements-build.txt"],"binary":{}},
+                {"type":"npm","path":"dev-bot/coordinator"},
+                {"type":"npm","path":"dev-bot/opencode"},
+                {"type":"generic","path":"dev-bot"},
+                {"type":"rpm","path":"dev-bot"} ]'
+```
+
+(`binary: {}` fetches wheels alongside sdists; the equivalent deprecated
+spelling is `"allow_binary": "true"`. Without it, packages like pydantic-core
+would have to compile from source inside the build.)
+
+| Entry | What it prefetches |
+| --- | --- |
+| `gomod dev-bot/proxy/executor` | executor client deps **and kustomize v5.7.1** (pinned in `proxy/executor/tools.go`) |
+| `pip dev-bot` (`allow_binary`) | bot runtime deps (`requirements.txt`), the uv runtime tool (`requirements-tools.txt`), and image-build-time tools (`requirements-build.txt`) |
+| `npm dev-bot/coordinator` | coordinator bundle dependencies |
+| `npm dev-bot/opencode` | OpenCode CLI native binaries, both architectures |
+| `npm dev-bot/browser-mcp` | chrome-devtools-mcp server (browser preset only) |
+| `generic dev-bot` | tini, bubblewrap source, nvm, Node.js, goenv, Go toolchains, golangci-lint, grype (`artifacts.lock.yaml`) |
+| `rpm dev-bot` | every `dnf install` of the runtime stage and the container-scan preset (`rpms.lock.yaml`) |
+
+Instances using the **dev-proxy** preset must additionally declare:
+
+```yaml
+                {"type":"gomod","path":"dev-bot/dev-proxy"}'
+```
+
+(prefetches Caddy's module tree from `dev-proxy/go.mod`; every other preset
+resolves without it, so only declare it when the preset is in the envs list)
+
+Use a `prefetch-dependencies` task version that supports the `rpm` backend
+(≥ 0.10.0 injects the fetched `repos.d` so the build's `/etc/yum.repos.d`
+points at the local repositories).
+
+Non-hermetic builds are unaffected: local `docker/podman build -f
+dev-bot/Dockerfile.runner .` still works exactly as before — every hermetic
+path in the Dockerfile and presets has a network fallback.
+
+## How each former network step is covered
+
+| Former network step | Now |
+| --- | --- |
+| `dnf upgrade` (both stages) | **Skipped under hermetic** (kept for non-hermetic builds). Not expressible in a lockfile. Hermetic base RPM updates come from Mintmaker digest bumps of the pinned `FROM` images; `deprecated-base-image-check` flags stale bases. |
+| `dnf install …` | Resolved offline from `rpms.lock.yaml`; hermeto's local repos keep the `ubi-*` repo ids so the existing `--enablerepo='ubi-*'` flags work unchanged. |
+| `pip install meson ninja` (bubblewrap build) | `requirements-build.txt`, hash-pinned, prefetched via the pip entry. |
+| `git clone bubblewrap` | Source tarball from `artifacts.lock.yaml` (fallback: clone). |
+| `curl tini` | Checksummed binary from `artifacts.lock.yaml` (fallback: curl). |
+| `go install kustomize@v5.7.1` | Still built from source with the patched toolchain; the module is pinned in `proxy/executor/tools.go` so the gomod prefetch includes it in the local module cache. |
+| `npm install --global @opencode/cli` | `dev-bot/opencode` npm root installs the arch-specific `@opencode/cli-linux-{x64,arm64}` packages with `--ignore-scripts`; the runtime stage selects its own arch and still verifies the exact version. |
+| `pip install uv` + `uv sync` | uv stays (image contract: e2e tool checks, entrypoint fallback) but is now pinned+hashed in `requirements-tools.txt`. The venv itself is built with `python3.12 -m venv` and installed from the hashed `requirements.txt` plus `pip install --no-deps .` — cachi2 has no uv support, and `uv sync` would resolve over the network. |
+| `presets/envs/{node,go,container-scan}` downloads | Prefetched via `artifacts.lock.yaml` (see `presets/lib/hermetic.sh`). |
+| `presets/envs/dev-proxy` Caddy build | Modules prefetched via the opt-in `gomod dev-bot/dev-proxy` entry; `GOTOOLCHAIN=local` keeps the goenv toolchain from downloading. |
+| `presets/envs/browser` Chromium + headless shell + ffmpeg | Zips prefetched via `artifacts.lock.yaml` and unzipped straight into playwright's registry layout (empty `INSTALLATION_COMPLETE` markers); `chrome-devtools-mcp` comes from the `dev-bot/browser-mcp` npm root. The playwright version, browser revisions and Chrome-for-Testing build id move together as a paired pin (`scripts/update-artifacts.py`). |
+| `presets/install-buildah.sh` | Unchanged — `dnf` resolves from `rpms.lock.yaml`. |
+
+## Exceptions (documented, with timelines)
+
+The following are **not yet hermetic-compatible** and fail loudly when a
+hermetic build selects them (see `presets/lib/hermetic.sh`). Instance
+repositories using these envs must keep `hermetic: "false"` until they are
+migrated:
+
+- **`python`** — pyenv clones from GitHub and compiles Python from source;
+  `get-pip.py` bootstrap is also a live download.
+- **`patternfly-mcp`** — `npm install -g` of an unpinned package.
+- **Instance `setup.sh` with `dnf install`** — an instance-specific package
+  set is outside the shared `rpms.lock.yaml`; such instances need their own
+  lockfile or must stay non-hermetic.
+
+## Maintenance
+
+Mostly robots:
+
+- **Weekly refresh PR** — the `dependency-refresh` workflow (activates on
+  master after this lands) regenerates everything that can rot and opens or
+  updates a single PR: `rpms.lock.yaml` against the pinned UBI9 base,
+  `artifacts.lock.yaml` pins + checksums against upstream releases, and
+  `requirements-build.txt` / `requirements-tools.txt`. It runs the pin-sync
+  test before opening the PR; PRs created with the default token don't
+  trigger CI, which is why the check runs in the job itself. Merge the
+  refresh PR when convenient — the drift jobs below keep anything stale loud
+  in the meantime.
+- **`requirements.txt`** — Mintmaker bumps `uv.lock`, the pre-commit hook and
+  `make requirements-check` regenerate the export. The export is Linux-only
+  (`--no-emit-package pywin32 --no-emit-package colorama`): hermeto fetches
+  every declared package regardless of platform markers and the win32-only
+  entries have no Linux distributions.
+- **Drift alarms** — `make rpm-lockfile-check` runs in the dependency-audit
+  workflow on relevant changes and weekly (the UBI CDN keeps no old package
+  versions, so the lockfile URLs rot even with no repo change);
+  `test_hermetic_artifact_pins_match_artifacts_lock` fails when
+  `artifacts.lock.yaml` and the consuming pins disagree.
+
+Manual, by design:
+
+- **goenv** — pinned to a commit; rolling master is not a release. Bump by
+  hand: update the codeload URL + checksum and the pin in
+  `presets/envs/go/install.sh`.
+- **OpenCode** — the version is deliberately pinned to the release the
+  coordinator bundle was integration-tested against. Bump in three places
+  together: `opencode/package.json`, `opencode/package-lock.json`, and
+  `OPENCODE_EXPECTED_VERSION` + the version check in `Dockerfile.runner`.
+
+Local regeneration commands: `make rpm-lockfile`, `make artifacts-update`
+(`--check` via `make artifacts-update-check`), `make requirements-build`,
+`make requirements-tools`, `make requirements`.
+
+## Local end-to-end test
+
+Reproduce a Konflux hermetic build locally (requires podman). Run from the
+INSTANCE repository root, with dev-bot pointing at the branch under test:
+
+```bash
+HERMETO=quay.io/konflux-ci/hermeto:0.63.0   # match the prefetch task's image
+INPUT='[{"type":"gomod","path":"dev-bot/proxy/executor"},{"type":"pip","path":"dev-bot","requirements_files":["requirements.txt","requirements-tools.txt"],"requirements_build_files":["requirements-build.txt"],"binary":{}},{"type":"npm","path":"dev-bot/coordinator"},{"type":"npm","path":"dev-bot/opencode"},{"type":"generic","path":"dev-bot"},{"type":"rpm","path":"dev-bot"}]'
+mkdir -p ../hermeto-out/deps-root ../hermeto-out/cachi2-root
+
+# 1-3: prefetch, env file, and source injection (rewrites package-lock.json
+#      resolved URLs to file:///cachi2/output/deps/npm/*.tgz — check git diff).
+# The output dir MUST be its own mount: hermeto copies the source tree to a
+# temp dir first, and an output path inside the source (or any path not
+# mounted into the container) is written into that copy and deleted with it.
+podman run --rm -v "$PWD":/workspace:Z \
+    -v "$(realpath ../hermeto-out/deps-root)":/workspace/hermeto-output:Z \
+    -w /workspace $HERMETO \
+    fetch-deps --source /workspace --output /workspace/hermeto-output "$INPUT"
+podman run --rm -v "$PWD":/workspace:Z \
+    -v "$(realpath ../hermeto-out/deps-root)":/workspace/hermeto-output:Z \
+    -w /workspace $HERMETO \
+    generate-env /workspace/hermeto-output -o /workspace/cachi2.env --for-output-dir /cachi2/output
+mv cachi2.env ../hermeto-out/cachi2-root/cachi2.env
+podman run --rm -v "$PWD":/workspace:Z \
+    -v "$(realpath ../hermeto-out/deps-root)":/workspace/hermeto-output:Z \
+    -w /workspace $HERMETO \
+    inject-files /workspace/hermeto-output --for-output-dir /cachi2/output
+
+# 4: build with no network, mounting the output the way the Konflux buildah
+#    task does (--prefetch-output-mount /cachi2/output, --prefetch-env-mount
+#    /cachi2/cachi2.env, and the fetched repos.d over /etc/yum.repos.d)
+podman build \
+  --volume "$(realpath ../hermeto-out/cachi2-root)":/cachi2:Z \
+  --volume "$(realpath ../hermeto-out/deps-root)":/cachi2/output:Z \
+  --volume "$(realpath ../hermeto-out/deps-root/deps/rpm/$(uname -m)/repos.d)":/etc/yum.repos.d:Z \
+  --network none \
+  -f dev-bot/Dockerfile.runner -t runner-hermetic-test .
+```
+
+Notes:
+- The git remotes of the instance repo and the dev-bot submodule must be
+  canonical, anonymously fetchable URLs (hermeto fetches tags from origin for
+  the SBOM); an ssh origin fails with "Could not read from remote repository"
+  and a local-path origin with "Could not canonicalize repository origin url"
+  — switch to the https URL for the run.
+- Mount the hermeto output as its own volume and keep it out of the build
+  context; an output path inside the source tree is silently lost (see the
+  comment above).
+- Every `:Z`-labeled volume must contain all the paths it needs — a
+  single-file mount of `cachi2.env` next to a differently-labeled directory
+  fails with a confusing `Permission denied`. Mounting a directory containing
+  `cachi2.env` at `/cachi2` (as above) avoids the whole class of problem.
+- hermeto ≥ 0.63 must accept the pip `binary` option; the equivalent
+  deprecated spelling is `allow_binary: true`.
