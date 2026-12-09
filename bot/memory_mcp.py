@@ -75,18 +75,14 @@ async def _call(tool_name, arguments, timeout=30):
         text = result.content[0].text if result.content else "unknown error"
         print(f"  ERR MCP {tool_name}: {text[:200]}", file=sys.stderr)
         return None
-    if tool_name == "task_document_list":
-        # FastMCP puts an empty list only in the structured `result` envelope.
-        structured = getattr(result, "structuredContent", None)
-        if structured is not None:
-            entries = structured.get("result")
-            if not isinstance(entries, list):
-                raise ValueError("Bot Memory returned an invalid task document listing")
-            return entries
-        if not result.content:
-            raise ValueError("Bot Memory task_document_list returned no JSON content")
-    text = result.content[0].text
-    return json.loads(text)
+    for block in result.content:
+        if block.type == "text":
+            return json.loads(block.text)
+    # FastMCP wraps non-object values and omits text for empty lists and None.
+    structured = result.structuredContent
+    if structured is not None:
+        return structured.get("result", structured)
+    raise ValueError(f"Bot Memory {tool_name} returned no JSON content")
 
 
 async def _cleanup():
