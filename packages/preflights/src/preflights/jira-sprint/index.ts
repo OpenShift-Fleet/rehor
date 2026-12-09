@@ -3,6 +3,7 @@ import { definePreflight } from "../../core/registry.js";
 import type { PreflightExecutionResult } from "../../core/results.js";
 import { createBlockedRetry } from "../../shared/blocked-retry.js";
 import type { JiraClient } from "../../shared/jira.js";
+import { isPausedTask } from "../../shared/memory-server.js";
 import { buildRepoLookup } from "../../shared/repos.js";
 import type { PreflightRunContext } from "../../shared/run-context.js";
 import { nonBlank } from "../../shared/strings.js";
@@ -98,9 +99,10 @@ export async function runJiraSprintPreflight(
   // getTasks listing already excludes paused tasks, and this filter
   // keeps the active-task triage paused-free even if that ever changes —
   // no feedback, interrupted, or blocked-retry path can emit a start for
-  // a paused task. The dashboard unpause is the only wake path.
+  // a paused task (a lingering paused_reason counts as paused too). The
+  // dashboard unpause is the only wake path.
   const active = tasks.filter(
-    (task) => ACTIVE_TASK_STATUSES.includes(task.status ?? "") && task.status !== "paused",
+    (task) => ACTIVE_TASK_STATUSES.includes(task.status ?? "") && !isPausedTask(task),
   );
   const done = tasks.filter((task) => task.status === "done");
 
