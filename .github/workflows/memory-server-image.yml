@@ -1,0 +1,139 @@
+name: TypeScript Memory Server Image
+
+on:
+  pull_request:
+    branches: [master]
+    paths:
+      - 'packages/memory-server/**'
+      - 'dashboard/**'
+      - 'memory-server/bot_memory_server/schema.sql'
+      - 'shared/**'
+      - 'package*.json'
+      - 'nx.json'
+      - '.github/workflows/memory-server-image.yml'
+  push:
+    branches: [master]
+    paths:
+      - 'packages/memory-server/**'
+      - 'dashboard/**'
+      - 'memory-server/bot_memory_server/schema.sql'
+      - 'shared/**'
+      - 'package*.json'
+      - 'nx.json'
+      - '.github/workflows/memory-server-image.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: devbot_test
+          POSTGRES_PASSWORD: devbot_test
+          POSTGRES_DB: devbot_contract
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U devbot_test -d devbot_contract"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql://devbot_test:devbot_test@127.0.0.1:5432/devbot_contract
+      READONLY_API_KEY: contract-test-key
+      INSTANCE_NAVIGATION: '[{"instance_id":"Řehoř Hrubý z Jelení","handle":"devbot-framework","jira_label":"hcc-ai-bot"},{"instance_id":"navigation-only","handle":"later"}]'
+      UPLOAD_MEMORY_PASSWORD: contract-upload-password
+      JIRA_URL: https://jira.example.test
+      MCP_STATELESS: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --workspace @rehor/memory-server --include-workspace-root --ignore-scripts --no-audit
+
+      - name: Build TypeScript memory server image
+        run: docker build -f packages/memory-server/Containerfile -t memory-server-ts:ci .
+
+      - name: Start under an arbitrary UID and smoke-test offline embeddings
+        env:
+          TRUSTED_BOT_ACCOUNTS: ' , Integration-Bot[bot] , '
+        run: |
+          psql -v ON_ERROR_STOP=1 "$DATABASE_URL" -f memory-server/bot_memory_server/schema.sql \
+            -f packages/memory-server/test/scenario/cost-gauges.sql
+          # Host networking also lets the server reach the integration test's loopback webhook.
+          docker run -d --name memory-server-ts-ci --network host --user 12345:0 \
+            --read-only --tmpfs /tmp -e DATABASE_URL -e READONLY_API_KEY \
+            -e INSTANCE_NAVIGATION -e TRUSTED_BOT_ACCOUNTS -e UPLOAD_MEMORY_PASSWORD \
+            -e JIRA_URL -e MCP_STATELESS memory-server-ts:ci
+          for url in http://127.0.0.1:8080/health http://127.0.0.1:8081/health http://127.0.0.1:9091/metrics; do
+            curl --fail --silent --show-error --retry 30 --retry-delay 1 --retry-all-errors \
+              --retry-max-time 45 --max-time 3 "$url" >/dev/null
+          done
+          curl --fail --silent --show-error --max-time 3 http://127.0.0.1:8080/ | grep -F '<div id="root"></div>'
+          curl --fail --silent --show-error --max-time 30 \
+            'http://127.0.0.1:8080/api/memories/search?q=offline-embedding' | jq -e '. == []'
+
+      - name: Run HTTP, REST and MCP contracts
+        run: node --test --test-timeout=15000 packages/memory-server/test/contract/*.test.mjs
+
+      - name: Run all write scenarios
+        if: ${{ !cancelled() }}
+        run: |
+          psql -v ON_ERROR_STOP=1 "$DATABASE_URL" -f packages/memory-server/test/scenario/fixtures.sql
+          CONTRACT_WRITES=1 node --test --test-concurrency=1 --test-timeout=15000 packages/memory-server/test/scenario/*.test.mjs
+
+      - name: Stop server
+        if: always()
+        run: |
+          if docker inspect memory-server-ts-ci >/dev/null 2>&1; then
+            docker rm -f memory-server-ts-ci
+          fi
+
+      - name: Scan image with Trivy
+        if: ${{ !cancelled() }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: memory-server-ts:ci
+          format: json
+          output: trivy-report.json
+          severity: CRITICAL,HIGH
+          exit-code: '0' # Report only, like the Python memory-server scan (REHOR-95).
+          ignore-unfixed: true
+
+      - name: Report Trivy findings (report-only)
+        if: ${{ !cancelled() && hashFiles('trivy-report.json') != '' }}
+        run: |
+          jq -er '[.Results[]?.Vulnerabilities[]?] | group_by(.Severity) | map({(.[0].Severity): length}) | add // {} |
+            "Trivy: high=\(.HIGH // 0), critical=\(.CRITICAL // 0)" |
+            if . == "Trivy: high=0, critical=0" then . else "::warning::" + . end' trivy-report.json
+
+      - name: Audit production dependencies (report-only)
+        if: ${{ !cancelled() }}
+        run: |
+          status=0
+          npm audit --workspace @rehor/memory-server --omit=dev --audit-level=high --json > npm-audit.json || status=$?
+          # A valid report with findings is non-blocking; an audit execution failure is not.
+          jq -er 'select(.error == null) | .metadata.vulnerabilities |
+            select(.high != null and .critical != null) |
+            if (.high + .critical) > 0 then "::warning::" else "" end +
+            "npm audit: high=\(.high), critical=\(.critical)"' npm-audit.json
+          [ "$status" -le 1 ]
+
+      - name: Upload security reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: memory-server-ts-security
+          path: |
+            trivy-report.json
+            npm-audit.json
