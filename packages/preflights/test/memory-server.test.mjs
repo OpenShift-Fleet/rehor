@@ -99,6 +99,32 @@ test("getTasks filters paused tasks client-side after the fetch", async () => {
   assert.deepEqual(state.get("tasks"), tasks);
 });
 
+test("getTasks filters runner-paused rows: a lingering paused_reason pauses the task", async () => {
+  // Incident shape (REHOR-289, nxtcm ui-config / FCN-861): a pause written
+  // through the task_update tool set paused_reason while the status stayed
+  // 'in_progress'. Such a row must not reach the agent-facing listing —
+  // the status-based exclusion alone would pass it through and preflights
+  // would keep re-offering the "paused" task every cycle.
+  const items = [
+    { external_key: "REHOR-1", status: "in_progress" },
+    {
+      external_key: "FCN-861",
+      status: "in_progress",
+      paused_reason: "CT/E2E blocked: Chromium headless shell revision 1234 missing",
+    },
+    { external_key: "REHOR-3", status: "done" },
+  ];
+  const { fetch } = recordingFetch(() => jsonResponse({ items }));
+  const client = createMemoryServerClient({ baseUrl: "http://memory:8080", fetch });
+  const tasks = await client.getTasks();
+  assert.deepEqual(tasks, [
+    { external_key: "REHOR-1", status: "in_progress" },
+    { external_key: "REHOR-3", status: "done" },
+  ]);
+  // The all-status key lookup still resolves the row for dedup.
+  assert.deepEqual(await client.getTaskByKey("FCN-861"), items[1]);
+});
+
 test("getTaskByKey still resolves paused tasks — the all-status dedup lookup", async () => {
   const items = [
     { external_key: "REHOR-1", status: "in_progress" },

@@ -1077,6 +1077,14 @@ class SQLiteTaskPool:
 
     async def fetchrow(self, query, *args):
         query = query.replace("::task_status", "").replace(" FOR UPDATE", "")
+        # REHOR-289 pause writes record status_before_pause with the same
+        # jsonb_set expression as the dashboard pause endpoint; adapt it to
+        # the SQLite JSON1 equivalent so the old-row semantics stay covered.
+        query = re.sub(
+            r"jsonb_set\(COALESCE\(metadata, '\{\}'\), '\{(\w+)\}', to_jsonb\(status::text\)\)",
+            r"json_set(COALESCE(metadata, '{}'), '$.\1', status)",
+            query,
+        )
         params = {
             str(index): value.isoformat() if isinstance(value, datetime) else value
             for index, value in enumerate(args, 1)
@@ -1389,7 +1397,6 @@ async def test_report_and_strict_rest_archive_execute_sql_transaction_and_preser
         ("in_progress", "done", False),
         ("pr_open", "done", False),
         ("pr_changes", "done", False),
-        ("paused", "done", False),
         ("archived", "in_progress", True),
         ("archived", "paused", True),
         ("archived", "done", True),
@@ -1442,6 +1449,39 @@ async def test_mcp_update_executes_reopen_sql_and_rejects_stale_archive(previous
         history = pool.conn.execute("SELECT * FROM task_outcome_reports").fetchall()
         assert [tuple(item) for item in history] == [(101, 42, "original evidence")]
         assert not any(re.search(r"\bRETURNING\b", query, re.IGNORECASE) for query in queries)
+    finally:
+        pool.conn.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["in_progress", "pr_open", "pr_changes", "done"])
+async def test_mcp_update_rejects_resuming_a_paused_task(status):
+    """REHOR-289: a paused task is only woken by the unpause endpoint."""
+    row = {
+        **FakeConnection().existing,
+        "status": "paused",
+        "paused_reason": "waiting on humans",
+        "outcome_report_id": 101,
+    }
+    pool = SQLiteTaskPool(row)
+    mcp = FastMCP(name="task-outcome-pause-guard-tests")
+    register_task_tools(mcp)
+    try:
+        with (
+            patch("bot_memory_server.tools.tasks.get_pool", return_value=pool),
+            patch("bot_memory_server.tools.tasks.bus.publish", new_callable=AsyncMock),
+        ):
+            async with Client(mcp) as client:
+                result = await client.call_tool(
+                    "task_update",
+                    {"external_key": "ARCHIVE-1", "status": status, "summary": "resume attempt"},
+                    raise_on_error=False,
+                )
+        assert result.is_error
+        assert "only the unpause endpoint" in getattr(result.content[0], "text", "")
+        unchanged = await pool.fetchrow("SELECT * FROM tasks WHERE id = $1", 42)
+        assert unchanged is not None
+        assert unchanged["status"] == "paused"
     finally:
         pool.conn.close()
 
@@ -1725,6 +1765,15 @@ async def test_done_reopen_requires_fresh_report_through_real_database(db, reope
             await client.call_tool("task_outcome_report", report)
             fresh_id = await db.fetchval("SELECT outcome_report_id FROM tasks WHERE id = $1", task_id)
             assert fresh_id != original["id"]
+            if reopened_status == "paused":
+                # REHOR-289: a runner status write can no longer complete a
+                # paused task. The human unpause (mirrored here exactly like
+                # the dashboard endpoint) restores it first.
+                await db.execute(
+                    "UPDATE tasks SET status = 'in_progress', paused_reason = NULL, "
+                    "metadata = metadata - 'status_before_pause' WHERE id = $1",
+                    task_id,
+                )
             await client.call_tool("task_update", {**task, "status": "done"})
             assert await db.fetchval("SELECT outcome_report_id FROM tasks WHERE id = $1", task_id) == fresh_id
             await client.call_tool("task_remove", task)

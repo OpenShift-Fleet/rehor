@@ -126,18 +126,22 @@ describe("task scenarios", { skip: process.env.CONTRACT_WRITES !== "1" }, () => 
         paused_reason: "hold",
         last_addressed: "2024-03-04T05:06:07.123456+01:00",
       },
-      { status: "in_progress", category: "grooming", summary: "Review requested" },
+      { status: "paused", category: "grooming", summary: "Review requested" },
     );
     assert.equal(response.id, initial.id);
     assert.equal(response.created_at, initial.created_at);
     assert.equal(response.last_addressed, "2024-03-04T04:06:07.123456Z");
+    // REHOR-289: paused_reason through task_update is a real pause — the
+    // same transition as the dashboard pause endpoint.
     assert.deepEqual(
       normalizeTask(response),
       expectedTask(key, {
         title: "Renamed",
         summary: "Review requested",
         category: "grooming",
+        status: "paused",
         paused_reason: "hold",
+        metadata: { status_before_pause: "in_progress" },
       }),
     );
     assert.deepEqual(await get(), response);
@@ -145,7 +149,7 @@ describe("task scenarios", { skip: process.env.CONTRACT_WRITES !== "1" }, () => 
     const categoryOnly = await update(
       key,
       { category: "monitoring", summary: null },
-      { status: "in_progress", category: "monitoring", summary: "Review requested" },
+      { status: "paused", category: "monitoring", summary: "Review requested" },
     );
     assert.deepEqual(categoryOnly, { ...response, category: "monitoring" });
     await toolError("task_update", { external_key: key }, "No fields to update");
@@ -158,6 +162,13 @@ describe("task scenarios", { skip: process.env.CONTRACT_WRITES !== "1" }, () => 
       "task_update",
       { external_key: key, status: "archived" },
       `${recovery} ${evidence} Cannot set status='archived' directly; do not retry task_update.`,
+    );
+    // A paused task only resumes through the unpause endpoint — a runner
+    // status write must never wake it (REHOR-289).
+    await toolError(
+      "task_update",
+      { external_key: key, status: "done" },
+      "Task identity is paused; only the unpause endpoint (dashboard) can resume it",
     );
     await toolError(
       "task_add",
@@ -187,6 +198,7 @@ describe("task scenarios", { skip: process.env.CONTRACT_WRITES !== "1" }, () => 
       { external_key: key, last_addressed: "not-a-date" },
       "Invalid isoformat string: 'not-a-date'",
     );
+    await transition(key, "unpause", "unpaused", { status: "in_progress" });
     const done = await update(
       key,
       { status: "done" },
