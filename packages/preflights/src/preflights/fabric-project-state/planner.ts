@@ -267,15 +267,16 @@ export function currentPlannerPlan(
 }
 
 /**
- * project_coordinator.pending_planner_request: the oldest PLANNER-routed
- * comment without a matching receipt wins. Key and comment-id shapes are
- * validated before routing so a malformed key fails closed like the Python's
- * planner_request_path instead of emitting an unusable route.
+ * The oldest PLANNER-routed comment without a matching receipt or a caller-
+ * supplied task-backed suppression wins. Key and comment-id shapes are
+ * validated before routing so malformed input fails closed instead of
+ * emitting an unusable route.
  */
 export function pendingPlannerRequest(
   control: RecordData,
   comments: readonly CommentRecord[],
   controlLabel: string,
+  suppressedCommentIds: ReadonlySet<string> = new Set(),
 ): PlannerRequest | null {
   const parent = parentKey(control);
   if (!parent || !labels(control).includes(controlLabel)) return null;
@@ -285,7 +286,12 @@ export function pendingPlannerRequest(
       .filter((receipt): receipt is string => receipt !== null),
   );
   for (const comment of comments) {
-    if (!COMMENT_ID.test(comment.id) || handled.has(comment.id)) continue;
+    if (
+      !COMMENT_ID.test(comment.id) ||
+      handled.has(comment.id) ||
+      suppressedCommentIds.has(comment.id)
+    )
+      continue;
     if (plannerFocus(comment) === null) continue;
     const controlKey = keyOf(control);
     // planner_request_path validated both shapes before routing; the comment

@@ -71,6 +71,33 @@ function isPlannerActivity(comment: CommentRecord): boolean {
   );
 }
 
+function blockedPlannerRequestCommentId(
+  controlKey: string,
+  metadata: RecordData | undefined,
+  document: unknown,
+): string | null {
+  const state = record(document);
+  const pendingReview = record(state?.pending_repository_review);
+  if (
+    !metadata ||
+    metadata.last_step !== "planner_publication_blocked" ||
+    typeof metadata.planner_request_comment_id !== "string" ||
+    !/^[1-9][0-9]*$/.test(metadata.planner_request_comment_id) ||
+    !state ||
+    state.schema_version !== 1 ||
+    state.status !== "mapping" ||
+    state.control_key !== controlKey ||
+    state.task_key !== controlKey ||
+    state.request_comment_id !== metadata.planner_request_comment_id ||
+    !pendingReview ||
+    pendingReview.request_comment_id !== state.request_comment_id ||
+    typeof pendingReview.comment_id !== "string" ||
+    !/^[1-9][0-9]*$/.test(pendingReview.comment_id)
+  )
+    return null;
+  return state.request_comment_id;
+}
+
 function requireFields(issue: RecordData, names: readonly string[]): void {
   const fields = record(issue.fields);
   for (const name of names) {
@@ -304,6 +331,11 @@ export const fabricProjectState = definePreflight({
         const taskMetadata = record(task?.metadata);
         if (task?.metadata != null && !taskMetadata)
           throw new Error("Invalid coordinator task metadata");
+        const blockedRequestCommentId = blockedPlannerRequestCommentId(
+          controlKey,
+          taskMetadata,
+          plannerDocument?.data,
+        );
         const priorPlanActivity = Boolean(
           taskMetadata?.plan_snapshot ||
             taskMetadata?.approved_plan_snapshot_hash ||
@@ -330,13 +362,24 @@ export const fabricProjectState = definePreflight({
             : [];
         }
         operation = `route planner request for ${controlKey}`;
-        const planner = pendingPlannerRequest(control, requestComments, controlLabel);
+        const planner = pendingPlannerRequest(
+          control,
+          requestComments,
+          controlLabel,
+          blockedRequestCommentId ? new Set([blockedRequestCommentId]) : undefined,
+        );
         if (planner)
           return {
             status: "start",
             content: JSON.stringify({ planner }),
             ...(botId ? { runnerContext: { verifiedJiraAccountId: botId } } : {}),
           };
+        if (
+          blockedRequestCommentId &&
+          newCoordinationComments(controlKey, comments, taskMetadata?.processed_comment_ids).length ===
+            0
+        )
+          continue;
         controls.push({ control, comments, task, plannerDocument });
       }
       const projects: RecordData[] = [];
