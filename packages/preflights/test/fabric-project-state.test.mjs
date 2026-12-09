@@ -1279,6 +1279,8 @@ const goldenBootstrap = JSON.parse(`
       ],
       "repo_labels": [],
       "status": "New",
+      "team_id": "42",
+      "suggested_team_id": "",
       "summary": "First implementation ticket"
     }
   ],
@@ -1379,6 +1381,8 @@ const goldenWake = JSON.parse(`
       ],
       "repo_labels": [],
       "status": "Release Pending",
+      "team_id": "42",
+      "suggested_team_id": "",
       "summary": "First implementation ticket"
     }
   ],
@@ -1677,10 +1681,10 @@ test("missing requested planning fields fail closed while explicit null is valid
   }
   const omittedTeam = ticket(4);
   delete omittedTeam.fields[teamFieldId];
-  assert.match(
-    (await run({ children: [omittedTeam] })).content,
-    new RegExp(`Missing Jira field ${teamFieldId}`),
-  );
+  const omittedTeamProject = project(await run({ children: [omittedTeam] }));
+  const omittedTeamTicket = omittedTeamProject.tickets.find(({ key }) => key === "RHCLOUD-4");
+  assert.equal(omittedTeamTicket.team_id, "");
+  assert.equal(omittedTeamTicket.suggested_team_id, "team-1");
   const nullTeam = ticket(4, { [teamFieldId]: null });
   assert.equal((await run({ children: [nullTeam] })).status, "start");
   const nullParent = { ...parent, fields: { summary: null, description: null, status: null } };
@@ -1750,15 +1754,16 @@ test("ambiguous Python numeric and object representations fail closed", async ()
   const reordered = project(await run({ children: [reorderedKeys] }));
   assert.equal(reordered.plan_snapshot["RHCLOUD-4"].description, "");
   // JSON-encoded string team fields carry no team through the wrapped MCP
-  // shape (the string never matches the id pattern), so the child is simply
-  // out of scope instead of failing the whole read.
+  // shape (the string never matches the id pattern), so the child remains in
+  // the Epic inventory with the control Team recommended for assignment.
   const encodedTeam = ticket(4, { [teamFieldId]: '{"id":1.0}' });
-  const excluded = project(await run({ children: [encodedTeam] }));
+  const encodedTeamProject = project(await run({ children: [encodedTeam] }));
   assert.deepEqual(
-    excluded.tickets.map(({ key }) => key),
-    [],
+    encodedTeamProject.tickets.map(({ key }) => key),
+    ["RHCLOUD-4"],
   );
-  assert.equal(excluded.team_id, "team-1");
+  assert.equal(encodedTeamProject.tickets[0].team_id, "");
+  assert.equal(encodedTeamProject.tickets[0].suggested_team_id, "team-1");
   // Float team ids inside the wrapped value still fail closed.
   const floatTeam = ticket(4, { [teamFieldId]: { id: "FLOAT_LEXEME" } });
   assert.match(
