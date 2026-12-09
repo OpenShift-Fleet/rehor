@@ -80,7 +80,11 @@ async function run(options = {}) {
     handedOff,
     ticket(4),
     blockedByOtherTeam,
-    ticket(9, { [teamFieldId]: { id: "other-team" }, status: { name: "Done" } }),
+    ticket(9, {
+      parent: { key: "RHCLOUD-20" },
+      [teamFieldId]: { id: "other-team" },
+      status: { name: "Done" },
+    }),
     ticket(10, { parent: { key: "RHCLOUD-20" } }),
   ];
   const jiraResponse = (value) => {
@@ -412,7 +416,7 @@ const task = (snapshot_hash, options = {}) => ({
   ...options,
 });
 
-test("selects direct same-Team scope, waits on external blockers, and observes PR-only changes", async () => {
+test("selects direct Epic scope, waits on external blockers, and observes PR-only changes", async () => {
   const first = project(await run());
   assert.equal(first.team_id, "team-1");
   assert.equal(first.first_run, true);
@@ -480,11 +484,29 @@ test("ticket blockers do not suppress unrelated ready work; orphan control has i
   const owned = ticket(4, { assignee: { accountId: "owner" } });
   const outside = ticket(5, { labels: ["phase:01", "repo:foreign"] });
   const backlog = ticket(6);
+  const otherTeam = ticket(7, {
+    [teamFieldId]: { id: "other-team" },
+    status: { name: "Done" },
+  });
+  const unassignedTeam = ticket(8, {
+    [teamFieldId]: null,
+    status: { name: "Done" },
+  });
   const gated = project(
-    await run({ children: [owned, outside, backlog], params: { includeBacklog: false } }),
+    await run({
+      children: [owned, outside, backlog, otherTeam, unassignedTeam],
+      params: { includeBacklog: false },
+    }),
   );
   assert.deepEqual(gated.ready, [{ key: "RHCLOUD-6", repo_candidates: ["demo"] }]);
   assert.deepEqual(gated.gaps, []);
+  assert.deepEqual(
+    gated.tickets.map(({ key }) => key),
+    ["RHCLOUD-4", "RHCLOUD-5", "RHCLOUD-6", "RHCLOUD-7", "RHCLOUD-8"],
+  );
+  assert.equal(gated.tickets.find(({ key }) => key === "RHCLOUD-7").team_id, "other-team");
+  assert.equal(gated.tickets.find(({ key }) => key === "RHCLOUD-8").team_id, "");
+  assert.equal(gated.tickets.find(({ key }) => key === "RHCLOUD-8").suggested_team_id, "team-1");
   assert.deepEqual(gated.blocked_tickets, [
     { key: "RHCLOUD-4", reasons: ["ticket is not unassigned"] },
     { key: "RHCLOUD-5", reasons: ["repo label is outside the control ticket's allowlist"] },
@@ -513,7 +535,7 @@ test("closed controls do not route work, add gaps, or appear in plan changes", a
   const ready = ticket(6);
   const earlier = project(await run({ children: [previous, finishedWork, ready] }));
   assert.ok(earlier.gaps.includes("Parent has multiple same-Team control tickets"));
-  assert.ok(earlier.plan_snapshot[previous.key]);
+  assert.equal(earlier.plan_snapshot[previous.key], undefined);
 
   for (const name of ["Closed", "Done", "Resolved", "Release Pending"]) {
     const closed = { ...previous, fields: { ...previous.fields, status: { name } } };
