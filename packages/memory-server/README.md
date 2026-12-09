@@ -6,11 +6,10 @@ Build from the repository root with `npm exec -- nx run @rehor/memory-server:bui
 Set `STATIC_DIR` to serve a local dashboard build. Run unit tests with
 `npm exec -- nx run @rehor/memory-server:test`.
 
-## TypeScript container (CI only)
+## TypeScript container
 
-Python remains the only deployed memory server. To build and run the TypeScript
-image from the repository root, use a pgvector-enabled PostgreSQL database on a
-container network the server can reach:
+To build and run the TypeScript image from the repository root, use a
+pgvector-enabled PostgreSQL database on a container network the server can reach:
 
 ```sh
 docker build -f packages/memory-server/Containerfile -t memory-server-ts:dev .
@@ -59,27 +58,20 @@ uv run --frozen python ../packages/memory-server/scripts/generate-embedding-gold
 
 ## Contract tests
 
-Black-box HTTP tests for a running memory server. Python CI runs the full suite
-against an empty database; the existing checkout-based TypeScript job runs a
-subset. The TypeScript image workflow runs the entire suite on every run, then
-runs the write scenarios. The full suite checks the normalized MCP golden and
-probes every operation in `shared/openapi.yaml` on the main port. The probe
-uses absent resource IDs and bodies that do not create rows, and distinguishes
-router misses from handler responses such as resource-not-found errors.
+TypeScript is the contract reference at cutover. Run these black-box tests
+against a fresh database. Both the checkout and image workflows run the full
+contract suite, then the write scenarios. The contract suite checks the
+normalized MCP golden and probes every operation in
+`shared/openapi.yaml` on the main port. The probe uses absent resource IDs and
+bodies that do not create rows, and distinguishes router misses from handler
+responses such as resource-not-found errors.
 
 Findings from Trivy (fixed HIGH/CRITICAL only) and the production npm audit are
 reported without blocking, as in Python CI; scanner execution errors still
 fail the job.
 
 Start PostgreSQL with pgvector, export `DATABASE_URL` and `READONLY_API_KEY`,
-then start the Python server from `memory-server/`:
-
-```sh
-uv sync --frozen
-uv run --frozen python -m bot_memory_server.server
-```
-
-From the repository root (Node 22+):
+and start the TypeScript server as above. From the repository root (Node 22+):
 
 ```sh
 npm install
@@ -90,18 +82,21 @@ npm exec -- nx run @rehor/memory-server:contract
 overrides: `MEMORY_SERVER_URL` (`http://localhost:8080`),
 `MEMORY_SERVER_READONLY_URL` (`http://localhost:8081`), and
 `MEMORY_SERVER_METRICS_URL` (`http://localhost:9091`).
-Set `UPDATE_GOLDEN=1` to regenerate the tool list.
+Set `UPDATE_GOLDEN=1` to regenerate the tool list from TypeScript.
+
+During the soak, `rollback-compatibility` starts the pinned pre-cutover Python
+image on the current schema with seeded data and runs only a read-only smoke.
+It runs on schema or contract workflow changes, or by manual dispatch.
 
 ## Write scenarios
 
-Both servers run the same MCP, REST, and `/ws` scenarios. Use a fresh disposable
-PostgreSQL database per server. Keep `SLACK_WEBHOOK_URL` unset and set
+Run the MCP, REST, and `/ws` scenarios against TypeScript on a fresh disposable
+PostgreSQL database. Keep `SLACK_WEBHOOK_URL` unset and set
 `TRUSTED_BOT_ACCOUNTS=' , Integration-Bot[bot] , '` before starting the server.
 Use the same `JIRA_URL`, `INSTANCE_NAVIGATION`, `UPLOAD_MEMORY_PASSWORD`, and
 database settings for the server and tests, with `TZ=UTC` (see
 `.github/workflows/memory-server-contract.yml`). Set a nonempty upload password
-to exercise authorized bulk uploads. For TypeScript, set `MCP_STATELESS=1` as in
-the contract workflow.
+to exercise authorized bulk uploads.
 
 From the repository root, load the schema and gauge fixture before starting the
 server so the initial scrape tests lifetime totals without waiting 60 seconds:
@@ -122,10 +117,10 @@ CONTRACT_WRITES=1 node --test --test-concurrency=1 --test-timeout=15000 packages
 ```
 
 Slack scenarios supply a `webhook_url` served by an in-process loopback HTTP
-fixture. The Slack timeout case takes about 10 seconds per server. Org member
+fixture. The Slack timeout case takes about 10 seconds. Org member
 scenarios use the configured trusted bot. Konflux uses fake HTTP responses in
 `test/unit/konflux-tools.test.mjs`; no proxy, test CA, or real timeout wait.
-TypeScript caps `POST /api/memories/upload` at 64 MiB (HTTP 413); Python has no app-level limit.
+`POST /api/memories/upload` is capped at 64 MiB (HTTP 413).
 
 ## Mixed-load comparison
 
@@ -224,9 +219,9 @@ without changing the JSON values.
 
 ## Cycle-run parity
 
-Python remains the deployed server. The TypeScript cycle-run routes are on
-8080 only. Completion reuses the newest transcript-less row from the last two
-hours for the instance, even if that row already finished. It preserves an
+The TypeScript cycle-run routes are on port 8080 only. Completion reuses the
+newest transcript-less row from the last two hours for the instance, even if
+that row already finished. It preserves an
 existing task link and nonzero counters on zero updates, keeps the earliest
 start, and lets `error` override the cycle type. The POST response reports
 whether this request supplied a transcript; the list reports what is stored.
@@ -251,4 +246,4 @@ bodies at 32 MiB).
 - KubeArchive HTTP errors keep `HTTP <status>`, the `message` field (empty), and `isError: false`; failed-step logs keep `[log fetch failed: HTTP <status>]`. Upstream error bodies can contain credentials and are never included.
 
 Slack failure reasons keep `Webhook error:` and any HTTP status, but omit the
-request URL and raw client exception. Python remains the only deployed server.
+request URL and raw client exception.
