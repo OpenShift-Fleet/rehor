@@ -2,10 +2,17 @@ import { isDeepStrictEqual } from "node:util";
 import type { Pool } from "pg";
 import { z } from "zod";
 import { buildArtifacts } from "./artifacts.js";
-import { constraintError, inTransaction } from "./db.js";
+import { inTransaction } from "./db.js";
 import type { createEventBus } from "./events.js";
 import { archiveEvidence, archiveRecovery, archiveTask } from "./task-archive.js";
-import { activeStatuses, mcpTask, type TaskRow, taskCategory, taskMetadata } from "./task-rows.js";
+import {
+  activeStatuses,
+  mcpTask,
+  type TaskRow,
+  taskCall,
+  taskCategory,
+  taskMetadata,
+} from "./task-rows.js";
 import { parseTaskTimestamp } from "./time.js";
 import { type createToolRegistry, toolResult as result } from "./tools.js";
 
@@ -24,21 +31,6 @@ async function activeCount(pool: Pool, instanceId: string | null): Promise<numbe
     instanceId ? [activeStatuses, instanceId] : [activeStatuses],
   );
   return row.count;
-}
-
-// Keep Python's asyncpg error details for input-driven enum and duplicate identity errors only.
-async function taskCall<T>(work: () => Promise<T>): Promise<T> {
-  try {
-    return await work();
-  } catch (error) {
-    if (!(error instanceof Error) || !("code" in error)) throw error;
-    if (error.code === "22P02") throw new Error(error.message);
-    // Keep the original stack for the registry to log without exposing it to the caller.
-    throw (
-      constraintError(error, "23505", "tasks_external_key_source_type_key") ??
-      new Error("Internal Server Error", { cause: error })
-    );
-  }
 }
 
 export function registerTaskTools(

@@ -136,7 +136,8 @@ jobs:
           npm exec -- nx run @rehor/memory-server:contract
           PGPASSWORD="$PGSQL_PASSWORD" psql -v ON_ERROR_STOP=1 -h "$PGSQL_HOSTNAME" -p "$PGSQL_PORT" \
             -U "$PGSQL_USER" -d "$PGSQL_DATABASE" -f packages/memory-server/test/scenario/fixtures.sql
-          CONTRACT_WRITES=1 node --test --test-concurrency=1 --test-timeout=15000 packages/memory-server/test/scenario/*.test.mjs
+          DATABASE_URL="postgresql://$PGSQL_USER:$PGSQL_PASSWORD@$PGSQL_HOSTNAME:$PGSQL_PORT/$PGSQL_DATABASE" \
+            CONTRACT_WRITES=1 node --test --test-concurrency=1 --test-timeout=15000 packages/memory-server/test/scenario/*.test.mjs
 
       - name: Print Python server log
         if: failure()
@@ -203,7 +204,8 @@ jobs:
             test/contract/*.test.mjs
           PGPASSWORD="$PGSQL_PASSWORD" psql -v ON_ERROR_STOP=1 -h "$PGSQL_HOSTNAME" -p "$PGSQL_PORT" \
             -U "$PGSQL_USER" -d "$PGSQL_DATABASE" -f test/scenario/fixtures.sql
-          CONTRACT_WRITES=1 node --test --test-concurrency=1 --test-timeout=15000 test/scenario/*.test.mjs
+          DATABASE_URL="postgresql://$PGSQL_USER:$PGSQL_PASSWORD@$PGSQL_HOSTNAME:$PGSQL_PORT/$PGSQL_DATABASE" \
+            CONTRACT_WRITES=1 node --test --test-concurrency=1 --test-timeout=15000 test/scenario/*.test.mjs
 
       - name: Print TypeScript server log
         if: failure()

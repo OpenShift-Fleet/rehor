@@ -1,7 +1,10 @@
 import type { Pool } from "pg";
 import { z } from "zod";
 import { inTransaction } from "./db.js";
+import { outcomeArtifact, outcomeEvidence } from "./outcome-models.js";
+import { type OutcomeReportRow, outcomeFromRow } from "./task-outcomes.js";
 import type { TaskRow } from "./task-rows.js";
+import { strip } from "./text.js";
 
 export const archiveRecovery =
   "Archive failed; ignore DONE. Call task_outcome_report for same task (artifacts,evidence,notes), then task_remove. Do not rerun skill; other steps may have completed.";
@@ -28,37 +31,17 @@ export class TaskArchiveError extends Error {
   }
 }
 
-// These schemas validate rows already staged by Python; they do not create reports.
-const author = z.enum(["human", "workflow", "agent", "automation"]).nullish();
-const evidence = z
-  .strictObject({
-    source: z.string(),
-    reference: z.string(),
-    resolution: z.enum(["accepted", "rejected", "unknown"]),
-    disposition: z.string(),
-    reason: z.string(),
-    kind: z.enum(["state", "comment"]).optional(),
-    authorType: author,
-    author_type: author,
-  })
-  .refine((item) => !(Object.hasOwn(item, "authorType") && Object.hasOwn(item, "author_type")));
-const artifact = z.looseObject({
-  type: z.string(),
-  url: z.string().nullish(),
-  id: z.string().nullish(),
-  supersedes: z.array(z.string()).optional(),
-});
 const reportSchema = z.object({
   id: z.number(),
   task_id: z.number(),
   decision: z.enum(["accepted", "rejected", "obsolete", "inconclusive"]),
   confidence: z.string(),
-  reason: z.string().refine((value) => value.trim().length > 0),
+  reason: z.string().refine((value) => strip(value).length > 0),
   reported_by: z.string(),
   reported_at: z.string(),
   verified_at: z.string().nullable(),
-  artifacts: z.array(artifact),
-  evidence: z.array(evidence),
+  artifacts: z.array(outcomeArtifact),
+  evidence: z.array(outcomeEvidence),
   canonical_repositories: z.array(z.string()),
   notes: z.string().nullable(),
   run_id: z.string().nullable(),
@@ -68,34 +51,16 @@ const reportSchema = z.object({
   instance_id: z.string().nullable(),
 });
 
-function stagedOutcome(raw: unknown, task: TaskRow) {
-  const parsed = reportSchema.safeParse(raw);
-  if (!parsed.success) return null;
-  const report = parsed.data;
+function stagedOutcome(report: OutcomeReportRow | undefined, task: TaskRow) {
+  if (!report || !reportSchema.safeParse(report).success) return null;
   if (
     report.id !== task.outcome_report_id ||
     report.task_id !== task.id ||
     report.confidence !== (report.decision === "inconclusive" ? "inconclusive" : "conclusive")
   )
     return null;
-  return {
-    id: report.id,
-    decision: report.decision,
-    confidence: report.confidence,
-    reason: report.reason,
-    reportedBy: report.reported_by,
-    reportedAt: report.reported_at,
-    verifiedAt: report.verified_at,
-    artifacts: report.artifacts,
-    evidence: report.evidence,
-    canonicalRepositories: report.canonical_repositories,
-    notes: report.notes,
-    runId: report.run_id,
-    reportingCycleId: report.reporting_cycle_id,
-    attempt: report.attempt,
-    workflow: report.workflow,
-    instanceId: report.instance_id,
-  };
+  // Validate the models without rewriting a stored snapshot (e.g. historical evidence lacks kind).
+  return outcomeFromRow(report);
 }
 
 export function archiveTask(pool: Pool, key: string, source: string | null, manual = false) {
@@ -123,7 +88,7 @@ export function archiveTask(pool: Pool, key: string, source: string | null, manu
           task.source_type,
         );
       }
-      const { rows: reports } = await db.query(
+      const { rows: reports } = await db.query<OutcomeReportRow>(
         "SELECT * FROM task_outcome_reports WHERE id = $1 AND task_id = $2",
         [task.outcome_report_id, task.id],
       );

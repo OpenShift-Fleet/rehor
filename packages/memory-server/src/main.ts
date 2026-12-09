@@ -16,6 +16,7 @@ import { mountSessionRoutes } from "./session-routes.js";
 import { mountStatusRoutes } from "./status-routes.js";
 import { registerStatusTools } from "./status-tools.js";
 import { registerTaskDocumentTools } from "./task-document-tools.js";
+import { registerOutcomeTools } from "./task-outcomes.js";
 import { mountTaskRoutes } from "./task-routes.js";
 import { registerTaskTools } from "./task-tools.js";
 import { createToolRegistry } from "./tools.js";
@@ -86,6 +87,7 @@ async function main(): Promise<void> {
     if (shutdown.signal.aborted) return;
     const tools = createToolRegistry();
     registerTaskTools(tools, pool, bus);
+    registerOutcomeTools(tools, pool, bus);
     registerStatusTools(tools, pool, bus);
     registerProgressTools(tools, pool, bus);
     registerTaskDocumentTools(tools, pool);

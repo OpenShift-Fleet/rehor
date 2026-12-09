@@ -93,12 +93,12 @@ test("MCP tools/list matches the golden subset", {
     "task_document_update",
     "task_get",
     "task_list",
+    "task_outcome_report",
     "task_remove",
     "task_update",
   ]) {
     assert.ok(names.has(name), `${name} is missing`);
   }
-  assert.ok(!names.has("task_outcome_report"));
   for (const tool of tools) {
     assert.deepEqual(
       JSON.parse(JSON.stringify(normalizeTool(tool))),
