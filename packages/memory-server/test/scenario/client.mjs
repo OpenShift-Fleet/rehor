@@ -86,8 +86,8 @@ export async function api(method, path, status = 200, body, headers) {
   return status === 500 ? response.text() : response.json();
 }
 
-export function request(method, path, body, headers) {
-  return fetch(new URL(path, mainUrl), {
+export function request(method, path, body, headers, base = mainUrl) {
+  return fetch(new URL(path, base), {
     method,
     ...(body !== undefined && { body: typeof body === "string" ? body : JSON.stringify(body) }),
     headers: { ...(body !== undefined && { "content-type": "application/json" }), ...headers },

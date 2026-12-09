@@ -1,5 +1,9 @@
 import type { z } from "zod";
 
+export function isDecimalInteger(value: string): boolean {
+  return /^[+-]?\d+$/.test(value);
+}
+
 // Keep the scalar spellings agents use with the Python server.
 export function coerceArgs(input: unknown, schema: z.core.JSONSchema.BaseSchema): unknown {
   if (!input || typeof input !== "object" || Array.isArray(input)) return input;
@@ -15,7 +19,7 @@ export function coerceArgs(input: unknown, schema: z.core.JSONSchema.BaseSchema)
         args[key] = false;
     }
     // Zod emits nullable integers as an integer/null anyOf.
-    if (typeof value === "string" && /^[+-]?\d+$/.test(value)) {
+    if (typeof value === "string" && isDecimalInteger(value)) {
       const types = property.anyOf?.map((branch) => typeof branch === "object" && branch.type);
       if (
         property.type === "integer" ||
