@@ -203,9 +203,9 @@ jobs:
           cd packages/memory-server
           node test/contract/wait-ready.mjs "$server_pid" 30 \
             http://127.0.0.1:8080/health http://127.0.0.1:8081/health http://127.0.0.1:9091/metrics
-          # Deferred: full tools/list golden, readonly right key, other REST OpenAPI routes.
+          # Deferred: full tools/list golden and other REST OpenAPI routes.
           node --test --test-timeout=15000 \
-            --test-name-pattern=' /health is open$|^readonly task outcomes with (no|wrong) key$|^readonly /.* is hidden|^metrics|^MCP (negotiates|invalid tool argument|malformed envelope|stateless|tools/list matches the golden subset)|^GET /api/(tasks|bot-status|instances|locks|session-registry|cycle-runs(/by-task)?|memories(/embeddings)?|tags) matches OpenAPI$' \
+            --test-name-pattern=' /health is open$|^readonly task outcomes with (no|wrong|right) key$|^readonly /.* is hidden|^metrics|^MCP (negotiates|invalid tool argument|malformed envelope|stateless|tools/list matches the golden subset)|^GET /api/(tasks|bot-status|instances|locks|session-registry|cycle-runs(/by-task)?|memories(/embeddings)?|tags|task-outcomes/(summary|trends|tasks|tasks/\{task_id\} 404)) matches OpenAPI$' \
             test/contract/*.test.mjs
           PGPASSWORD="$PGSQL_PASSWORD" psql -v ON_ERROR_STOP=1 -h "$PGSQL_HOSTNAME" -p "$PGSQL_PORT" \
             -U "$PGSQL_USER" -d "$PGSQL_DATABASE" -f test/scenario/fixtures.sql

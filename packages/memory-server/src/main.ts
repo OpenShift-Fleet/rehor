@@ -15,6 +15,7 @@ import { mountMemoryRoutes } from "./memory-routes.js";
 import { registerMemoryTools } from "./memory-tools.js";
 import { recordRequest, registry, startGaugeRefresh } from "./metrics.js";
 import { registerOrgMemberTools } from "./org-member-tools.js";
+import { mountOutcomeReadRoutes } from "./outcome-read-routes.js";
 import { registerProgressTools } from "./progress-tools.js";
 import { createReadonlyServer } from "./readonly.js";
 import { mountSessionRoutes } from "./session-routes.js";
@@ -108,6 +109,8 @@ async function main(): Promise<void> {
     mountMcp(app, tools);
     mountMemoryRoutes(app, pool, bus, config.uploadMemoryPassword);
     mountTaskRoutes(app, pool, bus);
+    mountOutcomeReadRoutes(app, pool);
+    mountOutcomeReadRoutes(readonly, pool);
     mountStatusRoutes(app, pool, bus);
     mountSessionRoutes(app, pool, bus);
     mountCycleRunRoutes(app, pool, bus);
