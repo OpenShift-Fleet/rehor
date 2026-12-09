@@ -1,4 +1,4 @@
-.PHONY: install run run-coordinator init dashboard costs costs-today costs-week seed-costs stop logs help memory-server memory-server-stop memory-dump memory-import memory-reset verify ts-verify ts-format coordinator-install coordinator-build coordinator-verify memory-verify precommit-install precommit-run prepush-install prepush-check verify-required-checks check-branch-protection container-verify container-e2e container-e2e-browser test-unit test-integration requirements requirements-check
+.PHONY: install run run-coordinator init dashboard costs costs-today costs-week seed-costs stop logs help memory-server memory-server-stop memory-dump memory-import memory-reset verify ts-verify ts-format coordinator-install coordinator-build coordinator-verify memory-verify precommit-install precommit-run prepush-install prepush-check verify-required-checks check-branch-protection container-verify container-e2e container-e2e-browser test-unit test-integration requirements requirements-check requirements-build requirements-tools artifacts-update artifacts-update-check rpm-lockfile rpm-lockfile-check
 
 LABEL ?= hcc-ai-framework
 BIOME_VERSION ?= 2.5.12
@@ -14,12 +14,46 @@ help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-15s\033[0m %s\n", $$1, $$2}'
 
 requirements: ## Export hashed requirements.txt from uv.lock (cachi2 / Hermeto pip prefetch)
-	uv export --frozen --no-dev --no-emit-project -o requirements.txt
+	# Linux-only: cachi2 fetches every declared package regardless of platform
+	# markers, and pywin32/colorama (sys_platform == 'win32') have no Linux
+	# distributions — the runner image only ever targets Linux.
+	uv export --frozen --no-dev --no-emit-project \
+		--no-emit-package pywin32 --no-emit-package colorama \
+		-o requirements.txt
 
 requirements-check: ## Fail if requirements.txt drifts from uv.lock
 	@$(MAKE) --no-print-directory requirements
 	@git diff --exit-code HEAD -- requirements.txt \
 		|| { echo "requirements.txt is out of date; run: make requirements"; exit 1; }
+
+requirements-build: ## Export hashed build-time Python tools (see target body for the tool list)
+	# meson+ninja compile bubblewrap; setuptools/wheel/hatchling are the pip
+	# build-isolation backends for 'pip install .' of the bot package.
+	printf 'meson\nninja\nsetuptools\nwheel\nhatchling\n' | uv pip compile - --generate-hashes --no-annotate -o requirements-build.txt
+
+requirements-tools: ## Export hashed runtime Python tools (uv — image contract)
+	printf 'uv\n' | uv pip compile - --generate-hashes --no-annotate -o requirements-tools.txt
+
+artifacts-update: ## Update artifacts.lock.yaml pins + checksums from upstream releases
+	python3 scripts/update-artifacts.py
+
+artifacts-update-check: ## Fail if newer upstream artifact versions are available
+	@python3 scripts/update-artifacts.py --check
+
+rpm-lockfile: ## Regenerate rpms.lock.yaml from rpms.in.yaml (requires podman; image from konflux-ci/rpm-lockfile-prototype)
+	@command -v podman >/dev/null 2>&1 || { echo "podman is required"; exit 1; }
+	@podman image inspect localhost/rpm-lockfile-prototype >/dev/null 2>&1 \
+		|| curl -fsSL https://raw.githubusercontent.com/konflux-ci/rpm-lockfile-prototype/refs/heads/main/Containerfile \
+			| podman build -t localhost/rpm-lockfile-prototype -
+	@UBI9=$$(grep -m1 '^FROM registry.access.redhat.com/ubi9/ubi' Dockerfile.runner | awk '{print $$2}') \
+		&& echo "Resolving against $${UBI9}" \
+		&& podman run --rm -v "$$PWD":/work:Z localhost/rpm-lockfile-prototype \
+			--image "$$UBI9" --outfile=/work/rpms.lock.yaml /work/rpms.in.yaml
+
+rpm-lockfile-check: ## Fail if rpms.lock.yaml drifted (repos moved or base image bumped)
+	@$(MAKE) --no-print-directory rpm-lockfile
+	@git diff --exit-code HEAD -- rpms.lock.yaml \
+		|| { echo "rpms.lock.yaml is out of date; run: make rpm-lockfile"; exit 1; }
 
 verify: ## Run all checks (same as CI)
 	uv sync --frozen --extra dev

@@ -2,6 +2,15 @@
 # Browser env preset — Chromium + Playwright + chrome-devtools MCP
 set -e
 
+. "$(dirname "${BASH_SOURCE[0]}")/../../lib/hermetic.sh"
+
+# Not yet hermetic-compatible — fail loudly instead of hanging on a network
+# call that cannot succeed (see docs/hermetic-builds.md, exceptions).
+if is_hermetic; then
+    echo "ERROR: the browser preset is not yet hermetic-compatible" >&2
+    exit 1
+fi
+
 if ! command -v npx &>/dev/null; then
     echo "ERROR: browser preset requires node preset (npx not found)" >&2
     exit 1
