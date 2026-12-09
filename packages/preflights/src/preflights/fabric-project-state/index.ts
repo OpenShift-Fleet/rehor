@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { definePreflight } from "../../core/registry.js";
 import { thrownMessage } from "../../core/results.js";
+import { createBlockedRetry } from "../../shared/blocked-retry.js";
 import type { PreflightRunContext } from "../../shared/run-context.js";
 import { pyTruthy } from "../jira-common/shapes.js";
 import { mcpDescription, mcpSummaryText } from "./mcp.js";
@@ -36,6 +37,8 @@ const input = z.strictObject({
   teamFieldId: z.string().regex(/^customfield_\d+$/),
   // Retained for existing profiles; coordinator handoff no longer requires a sprint.
   includeBacklog: z.boolean().default(false),
+  /** Reoffer an unanswered planner request with recorded blockers after this interval. */
+  blocked_retry_minutes: z.number().int().positive().optional(),
 });
 
 const PHASE = /^phase:\d{2}$/;
@@ -71,6 +74,32 @@ function isPlannerActivity(comment: CommentRecord): boolean {
   );
 }
 
+function blockedPlannerRequestCommentId(
+  controlKey: string,
+  metadata: RecordData | undefined,
+  document: unknown,
+): string | null {
+  const state = record(document);
+  const pendingReview = record(state?.pending_repository_review);
+  if (
+    metadata?.last_step !== "planner_publication_blocked" ||
+    typeof metadata.planner_request_comment_id !== "string" ||
+    !/^[1-9][0-9]*$/.test(metadata.planner_request_comment_id) ||
+    !state ||
+    state.schema_version !== 1 ||
+    state.status !== "mapping" ||
+    state.control_key !== controlKey ||
+    state.task_key !== controlKey ||
+    state.request_comment_id !== metadata.planner_request_comment_id ||
+    !pendingReview ||
+    pendingReview.request_comment_id !== state.request_comment_id ||
+    typeof pendingReview.comment_id !== "string" ||
+    !/^[1-9][0-9]*$/.test(pendingReview.comment_id)
+  )
+    return null;
+  return state.request_comment_id;
+}
+
 function requireFields(issue: RecordData, names: readonly string[]): void {
   const fields = record(issue.fields);
   for (const name of names) {
@@ -79,7 +108,12 @@ function requireFields(issue: RecordData, names: readonly string[]): void {
   }
 }
 
-function summarizeChild(issue: RecordData, implementationLabel: string) {
+function summarizeChild(
+  issue: RecordData,
+  implementationLabel: string,
+  teamFieldId: string,
+  controlTeamId: string,
+) {
   const items = labels(issue);
   const key = issueKey(issue);
   const status = statusName(issue);
@@ -94,6 +128,8 @@ function summarizeChild(issue: RecordData, implementationLabel: string) {
     phase_labels: sorted(items.filter((label) => PHASE.test(label))),
     repo_labels: sorted(repoLabels(items)),
     implementation_labeled: items.includes(implementationLabel),
+    team_id: teamId(issue, teamFieldId),
+    suggested_team_id: teamId(issue, teamFieldId) ? "" : controlTeamId,
     blockers: linkedIssues(issue).blockers,
     assignee: isAssigned(assignee),
     description: [...description].slice(0, 2000).join(""),
@@ -135,6 +171,7 @@ function assess(
   repoMap: PreflightRunContext["repos"],
   params: z.infer<typeof input>,
   team: string,
+  teamFieldId: string,
 ) {
   const controlLabels = labels(control);
   const state = controlLabels.filter((label) => COORD_STATES.has(label));
@@ -149,7 +186,9 @@ function assess(
   const unknown = sorted([...allowed].filter((name) => !Object.hasOwn(repoMap, name)));
   if (unknown.length) gaps.push(`Control ticket has unknown repos: ${unknown.join(", ")}`);
 
-  const tickets = children.map((issue) => summarizeChild(issue, params.implementationLabel));
+  const tickets = children.map((issue) =>
+    summarizeChild(issue, params.implementationLabel, teamFieldId, team),
+  );
   const byKey = new Map(tickets.map((ticket) => [ticket.key, ticket]));
   const phases = new Map<string, Ticket[]>();
   for (const ticket of tickets) {
@@ -162,7 +201,7 @@ function assess(
       phases.set(phase, phaseTickets);
     }
   }
-  if (!phases.has("phase:01")) gaps.push("No same-Team implementation ticket has phase:01");
+  if (!phases.has("phase:01")) gaps.push("No direct Epic child has phase:01");
   if (cyclicDependencies(tickets, byKey))
     gaps.push("Implementation ticket dependency links form a cycle");
   const complete = (ticket: Ticket) => COMPLETE.has(ticket.status.toLowerCase());
@@ -193,6 +232,13 @@ function assess(
       if (!NOT_STARTED.has(ticket.status.toLowerCase()))
         reasons.push(`status ${ticket.status} is not not-started`);
       if (ticket.assignee) reasons.push("ticket is not unassigned");
+      if (ticket.team_id !== team) {
+        reasons.push(
+          ticket.team_id
+            ? "ticket belongs to another Jira Team and must stay human-routed"
+            : `ticket has no Jira Team; suggested team ID is ${team}`,
+        );
+      }
       if (reasons.length) blocked_tickets.push({ key: ticket.key, reasons });
       else {
         ready.push({ key: ticket.key, repo_candidates: sorted(repos.size ? repos : allowed) });
@@ -200,9 +246,6 @@ function assess(
     }
   }
   if (!team) gaps.push("Control ticket has no Jira Team ID");
-  if (children.some((child) => labels(child).includes(params.controlLabel))) {
-    gaps.push("Parent has multiple same-Team control tickets");
-  }
   return {
     state: state.length === 1 ? state[0] : null,
     allowed_repos: sorted(allowed),
@@ -225,6 +268,7 @@ export const fabricProjectState = definePreflight({
     try {
       const reads = createProjectReads(ctx.proxy);
       const { project, controlLabel, implementationLabel, teamFieldId } = params;
+      const blockedRetry = createBlockedRetry(ctx.instanceId, id, params.blocked_retry_minutes);
       operation = "search Jira controls";
       const candidates = await reads.search(
         `project = "${project}" AND labels = "${controlLabel}" ORDER BY key ASC`,
@@ -266,17 +310,58 @@ export const fabricProjectState = definePreflight({
       // Most controls can route immediately from comments. If bot comments
       // show earlier plan activity, defer that route until the task/document
       // check below can enforce the explicit missing-state recovery gate.
+      // Controls whose request the blocked-retry gate paces here must not be
+      // re-offered by that later route, so their keys are remembered.
+      const pacedPlannerControls = new Set<string>();
       for (const { control, comments } of scannedControls) {
         const commentPlanActivity = comments.some(isPlannerActivity);
         if (commentPlanActivity) continue;
         operation = `route planner request for ${issueKey(control)}`;
         const planner = pendingPlannerRequest(control, comments, controlLabel);
-        if (planner)
-          return {
-            status: "start",
-            content: JSON.stringify({ planner }),
-            ...(botId ? { runnerContext: { verifiedJiraAccountId: botId } } : {}),
-          };
+        if (planner) {
+          // Deliberate divergence from the legacy Python project_coordinator,
+          // which routes a planner request before any memory read: when the
+          // planner build fails while Jira writes are broken, nothing can
+          // land the receipt that would clear the request, so the dispatcher
+          // would re-offer the identical request on every scan forever. The
+          // blocked-retry gate paces that identical failure (same planner
+          // comment, same recorded task blockers) for the configured window,
+          // while a new human comment or changed blockers still wakes
+          // immediately through a different fingerprint.
+          let paced = false;
+          if (blockedRetry) {
+            operation = `read coordinator task for ${issueKey(control)}`;
+            const task = await ctx.memory.getTaskByKey(issueKey(control), {
+              scopeByInstance: true,
+              sourceType: "jira",
+            });
+            if (task && task.instance_id !== ctx.instanceId)
+              throw new Error("Memory returned a task outside this instance");
+            paced =
+              task !== undefined &&
+              blockedRetry.check(
+                task,
+                `planner:${planner.comment_id}`,
+                // New human comments on the control ticket are wake
+                // evidence, like the jira-sprint triage timestamps.
+                comments
+                  .filter((comment) => comment.botAuthor !== true)
+                  .map(({ id }) => id)
+                  .sort(),
+              ) === "waiting";
+            blockedRetry.commit();
+          }
+          if (!paced)
+            return {
+              status: "start",
+              content: JSON.stringify({ planner }),
+              ...(botId ? { runnerContext: { verifiedJiraAccountId: botId } } : {}),
+            };
+          // Paced: fall through to the normal scan below so a changed project
+          // snapshot or new coordination feedback on this control still
+          // starts; an unchanged control yields no planner offer.
+          pacedPlannerControls.add(issueKey(control));
+        }
       }
 
       const controls: {
@@ -304,6 +389,11 @@ export const fabricProjectState = definePreflight({
         const taskMetadata = record(task?.metadata);
         if (task?.metadata != null && !taskMetadata)
           throw new Error("Invalid coordinator task metadata");
+        const blockedRequestCommentId = blockedPlannerRequestCommentId(
+          controlKey,
+          taskMetadata,
+          plannerDocument?.data,
+        );
         const priorPlanActivity = Boolean(
           taskMetadata?.plan_snapshot ||
             taskMetadata?.approved_plan_snapshot_hash ||
@@ -330,13 +420,28 @@ export const fabricProjectState = definePreflight({
             : [];
         }
         operation = `route planner request for ${controlKey}`;
-        const planner = pendingPlannerRequest(control, requestComments, controlLabel);
+        // A request the blocked-retry gate paced in the planner-first pass is
+        // not re-offered here; the control continues through the assessment.
+        const planner = pacedPlannerControls.has(controlKey)
+          ? undefined
+          : pendingPlannerRequest(
+              control,
+              requestComments,
+              controlLabel,
+              blockedRequestCommentId ? new Set([blockedRequestCommentId]) : undefined,
+            );
         if (planner)
           return {
             status: "start",
             content: JSON.stringify({ planner }),
             ...(botId ? { runnerContext: { verifiedJiraAccountId: botId } } : {}),
           };
+        if (
+          blockedRequestCommentId &&
+          newCoordinationComments(controlKey, comments, taskMetadata?.processed_comment_ids)
+            .length === 0
+        )
+          continue;
         controls.push({ control, comments, task, plannerDocument });
       }
       const projects: RecordData[] = [];
@@ -388,20 +493,15 @@ export const fabricProjectState = definePreflight({
           "issuetype",
           teamFieldId,
         ]);
-        for (const issue of siblings) requireFields(issue, [teamFieldId]);
-        const closedControlKeys = new Set<string>();
+        const excludedControlKeys = new Set<string>();
         const children = siblings.filter((issue) => {
-          if (!team || keyOf(issue) === controlKey || teamId(issue, teamFieldId) !== team)
-            return false;
+          if (keyOf(issue) === controlKey) return false;
           const actualParent = parentKey(issue);
           if (!actualParent)
             throw new Error(`Missing parent field on Jira search result ${issueKey(issue)}`);
           if (actualParent !== parent) return false;
-          if (
-            labels(issue).includes(controlLabel) &&
-            COMPLETE.has(statusName(issue).toLowerCase())
-          ) {
-            closedControlKeys.add(issueKey(issue));
+          if (labels(issue).includes(controlLabel)) {
+            excludedControlKeys.add(issueKey(issue));
             return false;
           }
           return true;
@@ -425,7 +525,20 @@ export const fabricProjectState = definePreflight({
           ])
             assertSnapshotField(child, name);
         }
-        const assessment = assess(control, children, ctx.repos, params, team);
+        const assessment = assess(control, children, ctx.repos, params, team, teamFieldId);
+        if (
+          siblings.some(
+            (issue) =>
+              issueKey(issue) !== controlKey &&
+              parentKey(issue) === parent &&
+              labels(issue).includes(controlLabel) &&
+              teamId(issue, teamFieldId) === team &&
+              !COMPLETE.has(statusName(issue).toLowerCase()),
+          )
+        ) {
+          assessment.gaps.push("Parent has multiple same-Team control tickets");
+          assessment.ready = [];
+        }
         operation = `read GitHub PR snapshot for ${controlKey}`;
         const pullRequests = await reads.prSnapshot(children, implementationLabel, ctx.repos);
         const snapshot_hash = fingerprint(parentIssue, control, children, teamFieldId, comments, {
@@ -438,6 +551,7 @@ export const fabricProjectState = definePreflight({
           children,
           teamFieldId,
           new Set(Object.keys(ctx.repos)),
+          team,
         );
         const plan_snapshot = planSnapshot(children, teamFieldId, implementationLabel);
         const plan_snapshot_hash = planDigest(plan_snapshot);
@@ -459,12 +573,14 @@ export const fabricProjectState = definePreflight({
           reinitialization_required: planner_reinitialization_required,
           reinitialization_action_id: planner_reinitialization_action_id,
         });
-        // A legacy snapshot may have treated a closed control as work. Its
+        // A legacy snapshot may have treated a sibling control as work. Its
         // absence should not show up as a removed implementation ticket.
         const previousScope =
-          previousPlanSnapshot && closedControlKeys.size
+          previousPlanSnapshot && excludedControlKeys.size
             ? Object.fromEntries(
-                Object.entries(previousPlanSnapshot).filter(([key]) => !closedControlKeys.has(key)),
+                Object.entries(previousPlanSnapshot).filter(
+                  ([key]) => !excludedControlKeys.has(key),
+                ),
               )
             : previousPlanSnapshot;
         const ticket_changes = planChanges(previousScope, plan_snapshot, implementationLabel);

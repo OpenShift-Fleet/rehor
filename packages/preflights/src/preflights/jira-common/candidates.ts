@@ -1,5 +1,5 @@
 import type { JiraClient, JiraComment, JiraIssue } from "../../shared/jira.js";
-import { findTaskByKey, type MemoryTask } from "../../shared/memory-server.js";
+import { findTaskByKey, isPausedTask, type MemoryTask } from "../../shared/memory-server.js";
 import { matchRepoLabels } from "../../shared/repos.js";
 import { appendIssueLinks, isRecord, nameOrString, pyTruthy } from "./shapes.js";
 
@@ -76,7 +76,7 @@ export async function splitPausedCandidates(
   for (const candidate of candidates) {
     if (findTaskByKey(tasks, candidate.key) === undefined) {
       const existing = await lookupTask(candidate.key);
-      if (existing?.status === "paused") {
+      if (isPausedTask(existing)) {
         excludedKeys.push(candidate.key);
         continue;
       }

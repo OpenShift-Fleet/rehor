@@ -821,6 +821,96 @@ test("paused task with fresh Jira feedback never starts through active-task tria
   assert.doesNotMatch(result.content, /registry version is published/);
 });
 
+// --- runner-paused rows (REHOR-289, nxtcm ui-config / FCN-861 incident) ---
+//
+// Sanitized incident shape: the pause was written through the runner
+// task_update tool, which set paused_reason while the status stayed
+// 'in_progress'. Every status-based exclusion passed the row through, so
+// the active-task triage kept re-offering the "paused" task as INTERRUPTED
+// work and cycles rechecked the same blocker. A lingering paused_reason
+// now pauses the row equally; only the dashboard unpause (which clears
+// the reason and restores the status) revives it.
+
+const runnerPausedTask = (overrides = {}) =>
+  activeTask({
+    external_key: "TEST-R",
+    repo: "my-repo",
+    last_addressed: "2026-12-08T21:28:57Z",
+    paused_reason: "CT/E2E blocked: Chromium headless shell revision 1234 missing",
+    metadata: { blockers: ["Chromium headless shell unavailable"] },
+    ...overrides,
+  });
+
+const runnerPausedCandidate = (fields = {}) =>
+  candidateIssue("TEST-R", {
+    summary: "Restore unit test coverage",
+    labels: ["hcc-ai-test", "repo:my-repo"],
+    description: "Coverage work gated on an accessible browser.",
+    ...fields,
+  });
+
+test("runner-paused task (in_progress + paused_reason) never reaches active-task triage", async () => {
+  const human = {
+    author: { displayName: "Petr Simon" },
+    created: "2026-12-08T22:10:00Z",
+    body: "any update?",
+  };
+  const run = () =>
+    runSprint(
+      createTestContext({
+        instanceId: "nxtcm-runner-paused-triage",
+        tasks: [runnerPausedTask()],
+        issues: { "TEST-R": { ...cleanJiraEntry, comments: [human] } },
+        search: async () => [],
+      }),
+    );
+  // Every cycle skips: the row is gone from the listing, so no feedback,
+  // interrupted, or blocked-retry path can re-offer it.
+  for (const _cycle of [1, 2, 3]) {
+    const result = await run();
+    assert.equal(result.status, "skip");
+    assert.doesNotMatch(result.content, /JIRA FEEDBACK/);
+    assert.doesNotMatch(result.content, /INTERRUPTED/);
+    assert.doesNotMatch(result.content, /any update\?/);
+    assert.match(result.content, /No active tasks/);
+  }
+});
+
+test("runner-paused task's ticket stays withheld from candidate offers", async () => {
+  const result = await runSprint(
+    exclusionContext("nxtcm-runner-paused-candidate", [runnerPausedTask()], async () => [
+      runnerPausedCandidate(),
+    ]),
+  );
+  assert.equal(result.status, "skip");
+  assert.doesNotMatch(result.content, /New Work Candidates/);
+  assert.match(result.content, /1 paused candidate\(s\) excluded by design.*TEST-R/s);
+});
+
+test("a runner-paused task unpaused in the dashboard is offered again — the only wake path", async () => {
+  const ctx = (tasks) =>
+    exclusionContext("nxtcm-runner-paused-wake", tasks, async () => [runnerPausedCandidate()]);
+  assert.equal((await runSprint(ctx([runnerPausedTask()]))).status, "skip");
+  // The human unpause lands in the dashboard: paused_reason is cleared and
+  // the status restored, so the row is active again and the same ticket is
+  // offered as normal new work — no trace of the exclusion.
+  const revived = await runSprint(
+    ctx([
+      activeTask({
+        external_key: "TEST-R",
+        repo: "my-repo",
+        status: "pr_open",
+        last_addressed: "2026-12-09T09:00:00Z",
+        metadata: { prs: [{ repo: "my-repo", number: 9, host: "github" }] },
+      }),
+    ]),
+  );
+  assert.equal(revived.status, "start");
+  assert.match(revived.content, /### New Work Candidates \(1\)/);
+  assert.match(revived.content, /-> Top pick: TEST-R repos=my-repo/);
+  assert.doesNotMatch(revived.content, /excluded by design/);
+});
+
 test("active blocked-task resume pacing (#720) is unchanged by the paused veto", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-04T09:31:00Z") });
   const blocked = activeTask({

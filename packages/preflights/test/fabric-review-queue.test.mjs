@@ -130,10 +130,22 @@ function run({
                 ? [{ id: document.id, name: document.name, revision: document.revision }]
                 : []
               : document;
+          // The real FastMCP wire shape for an empty list carries no text
+          // content at all — only the wrapped structuredContent — so these
+          // fixtures exercise the production path a task without documents
+          // actually takes instead of masking client regressions.
+          const isEmptyList = name === "task_document_list" && !document;
           return Response.json({
             jsonrpc: "2.0",
             id: request.id,
-            result: { content: [{ type: "text", text: JSON.stringify(result) }] },
+            result: isEmptyList
+              ? {
+                  content: [],
+                  structuredContent: { result: [] },
+                  _meta: { fastmcp: { wrap_result: true } },
+                  isError: false,
+                }
+              : { content: [{ type: "text", text: JSON.stringify(result) }] },
           });
         }
         if (failMemory) return new Response("secret upstream body", { status: 503 });
@@ -711,6 +723,36 @@ test("a member-approved re-review starts with the Python authorization fields", 
   assert.equal(result.memberReads, 1);
 });
 
+test("an approved re-review with no stored ledger starts through the runner fallback", async () => {
+  // The empty-list incident seen from the queue side: a work task without a
+  // review-ledger-v1 document used to error the whole preflight with
+  // "returned no JSON content". The member-approved re-review must instead
+  // start through the existing runner-restoration fallback, reinitializing
+  // the ledger rather than decoding it from comments.
+  const rereviewKey = approvalId("rereview:30");
+  const result = await run({
+    task,
+    taskDocuments: {},
+    labelEvent: false,
+    issueComments: [
+      comment(10, bot, requestMarker(rereviewKey), before),
+      comment(11, "member", `Review bot: yes ${rereviewKey}`, after),
+      comment(30, "member", "/review-bot re-review", after),
+    ],
+    members: ["member"],
+  });
+  assert.equal(result.status, "start", result.content);
+  const { work } = JSON.parse(result.content);
+  assert.equal(work.kind, "review");
+  assert.equal(work.review_authorization, "organization_member_approved");
+  assert.equal(work.ledger_restore, "runner");
+  assert.equal(work.ledger_reinitialize, true);
+  assert.equal(work.ignore_review_id, true);
+  // The fallback hands restoration to the runner before the tracked review
+  // is pinned, so no restore reference is emitted.
+  assert.equal(work.status_review_id, undefined);
+});
+
 test("a same-SHA resume restores the tracked ledger and starts", async () => {
   const result = await run({ task: tracked });
   assert.equal(result.status, "start");
@@ -1112,6 +1154,25 @@ test("missing task documents require a fresh re-review request, not comment reco
   });
   assert.equal(repeated.status, "skip");
   assert.equal(repeated.writes.filter((write) => write.path.endsWith("/comments")).length, 0);
+});
+
+test("an explicit re-review command overrides a same-SHA resume", async () => {
+  const rereview = comment(31, "member", "/review-bot re-review", after);
+  const resumedTask = {
+    ...tracked,
+    metadata: { active_head_sha: head, active_base_sha: base },
+  };
+  const result = await run({
+    task: resumedTask,
+    labelEvent: false,
+    issueComments: [rereview],
+    members: ["member"],
+  });
+
+  assert.equal(result.status, "skip");
+  const request = result.writes.find((write) => write.path.endsWith("/comments"));
+  assert.ok(request.body.body.includes(requestMarker(approvalId("rereview:31"))));
+  assert.ok(request.body.body.includes("A re-review was requested"));
 });
 
 test("Python skip and wait message formats are preserved", async () => {

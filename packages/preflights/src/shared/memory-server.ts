@@ -52,6 +52,19 @@ export interface TaskCapacity {
 }
 
 /**
+ * A task counts as paused when its status says so, or when a pause reason
+ * lingers on a row whose status never followed (REHOR-289: runner pauses
+ * written through the `task_update` tool used to set `paused_reason`
+ * without the `status='paused'` transition, so the row stayed active in
+ * the database while meaning a pause). Such rows stay hidden from every
+ * preflight listing and offer until a human resolves them through the
+ * pause/unpause endpoints.
+ */
+export function isPausedTask(task: MemoryTask | undefined | null): boolean {
+  return task?.status === "paused" || (task?.paused_reason ?? "") !== "";
+}
+
+/**
  * Options for {@link MemoryServerClient.getTaskByKey} — the exact,
  * deterministic key lookup the daily/weekly pacing gates need (unlike
  * {@link MemoryServerClient.getTasks}, which excludes archived and paused
@@ -130,7 +143,9 @@ export interface MemoryServerClient {
    * gone from preflight output by design and return only through the
    * actual unpause action/endpoint, never via preflight re-offering; the
    * server applies only the first `exclude_status` value, so paused is
-   * filtered client-side after the fetch). Single page, newest 50.
+   * filtered client-side after the fetch; a lingering `paused_reason`
+   * pauses the row equally, covering runner-paused rows written before
+   * that invariant existed). Single page, newest 50.
    * Existence/dedup checks that must still see paused tasks use
    * {@link getTaskByKey}; terminal records come from {@link getAllTasks}.
    */
@@ -402,9 +417,11 @@ export function createMemoryServerClient(config: MemoryServerClientConfig): Memo
     // fetch, exactly like the capacity fetch filters active statuses.
     // Paused tasks are gone from the agent-facing listing by design
     // (REHOR-289): they leave it only through the actual unpause
-    // action/endpoint, never via preflight re-offering.
+    // action/endpoint, never via preflight re-offering. A lingering
+    // paused_reason pauses the row just the same (see isPausedTask) so
+    // pre-fix runner-paused rows cannot slip back into the listing.
     const items = (Array.isArray(data?.items) ? [...data.items] : []).filter(
-      (task) => task?.status !== "paused",
+      (task) => !isPausedTask(task),
     );
     state?.set("tasks", items);
     return items;
@@ -712,13 +729,23 @@ export function createMemoryServerClient(config: MemoryServerClientConfig): Memo
       if (!result || result.isError === true) throw new Error(`Bot Memory ${tool} call failed`);
       const content = Array.isArray(result.content) ? result.content : [];
       const textContent = content.find((item) => isRecord(item) && typeof item.text === "string");
-      if (!isRecord(textContent) || typeof textContent.text !== "string")
-        throw new Error(`Bot Memory ${tool} returned no JSON content`);
-      try {
-        return JSON.parse(textContent.text) as unknown;
-      } catch {
-        throw new Error(`Bot Memory ${tool} returned invalid JSON content`);
+      if (isRecord(textContent) && typeof textContent.text === "string") {
+        try {
+          return JSON.parse(textContent.text) as unknown;
+        } catch {
+          throw new Error(`Bot Memory ${tool} returned invalid JSON content`);
+        }
       }
+      // FastMCP (the Python memory-server, 3.4.11) emits no text content for
+      // empty-list and None tool results — {"content":[],"structuredContent":
+      // {"result":[]},"_meta":{"fastmcp":{"wrap_result":true}}} — and the MCP
+      // spec makes `content` optional when `structuredContent` is present, so
+      // an empty document list is a legitimate wire shape, not a failure.
+      // Fall back to the structured payload, unwrapping FastMCP's
+      // {"result": ...} envelope for non-object tool outputs.
+      const structured = isRecord(result.structuredContent) ? result.structuredContent : undefined;
+      if (structured) return Object.hasOwn(structured, "result") ? structured.result : structured;
+      throw new Error(`Bot Memory ${tool} returned no JSON content`);
     };
 
     try {

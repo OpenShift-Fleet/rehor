@@ -6,6 +6,7 @@ import type { Pool } from "pg";
 import { loadConfig } from "./config.js";
 import { mountCycleRunRoutes } from "./cycle-run-routes.js";
 import { initPool } from "./db.js";
+import { embed } from "./embeddings.js";
 import { createEventBus, mountEvents } from "./events.js";
 import { registerKonfluxTools } from "./konflux-tools.js";
 import { createLogger, setupLogging } from "./log.js";
@@ -87,6 +88,10 @@ async function main(): Promise<void> {
   let pool: Pool | undefined;
   let stopGauges: (() => Promise<void>) | undefined;
   try {
+    logger.info("Loading embedding model...");
+    await embed("");
+    logger.info("Embedding model ready");
+    if (shutdown.signal.aborted) return;
     logger.info("Connecting to database...");
     pool = await initPool(config.databaseUrl);
     logger.info("Database ready");
