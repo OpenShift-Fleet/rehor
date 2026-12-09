@@ -110,6 +110,9 @@ jobs:
           READONLY_API_KEY=$(openssl rand -hex 32)
           export READONLY_API_KEY
           echo "::add-mask::$READONLY_API_KEY"
+          PGPASSWORD="$PGSQL_PASSWORD" psql -v ON_ERROR_STOP=1 -h "$PGSQL_HOSTNAME" -p "$PGSQL_PORT" \
+            -U "$PGSQL_USER" -d "$PGSQL_DATABASE" -f memory-server/bot_memory_server/schema.sql \
+            -f packages/memory-server/test/scenario/cost-gauges.sql
           uv run --directory memory-server --frozen python -m bot_memory_server.server >"$RUNNER_TEMP/memory-server.log" 2>&1 &
           server_pid=$!
           # Python's /ws handler never sees disconnect, so graceful shutdown can hang.
@@ -196,6 +199,9 @@ jobs:
           READONLY_API_KEY: contract-test-key
           TRUSTED_BOT_ACCOUNTS: ' , Integration-Bot[bot] , '
         run: |
+          PGPASSWORD="$PGSQL_PASSWORD" psql -v ON_ERROR_STOP=1 -h "$PGSQL_HOSTNAME" -p "$PGSQL_PORT" \
+            -U "$PGSQL_USER" -d "$PGSQL_DATABASE" -f memory-server/bot_memory_server/schema.sql \
+            -f packages/memory-server/test/scenario/cost-gauges.sql
           node packages/memory-server/dist/main.js >"$RUNNER_TEMP/memory-server-ts.log" 2>&1 &
           server_pid=$!
           trap 'kill "$server_pid" 2>/dev/null || true; wait "$server_pid" || true' EXIT
@@ -205,7 +211,7 @@ jobs:
             http://127.0.0.1:8080/health http://127.0.0.1:8081/health http://127.0.0.1:9091/metrics
           # Deferred: full tools/list golden and other REST OpenAPI routes.
           node --test --test-timeout=15000 \
-            --test-name-pattern=' /health is open$|^readonly task outcomes with (no|wrong|right) key$|^readonly /.* is hidden|^metrics|^MCP (negotiates|invalid tool argument|malformed envelope|stateless|tools/list matches the golden subset)|^GET /api/(tasks|bot-status|instances|locks|session-registry|cycle-runs(/by-task)?|memories(/embeddings)?|tags|task-outcomes/(summary|trends|tasks|tasks/\{task_id\} 404)) matches OpenAPI$' \
+            --test-name-pattern=' /health is open$|^readonly task outcomes with (no|wrong|right) key$|^readonly /.* is hidden|^metrics|^MCP (negotiates|invalid tool argument|malformed envelope|stateless|tools/list matches the golden subset)|^GET /api/(tasks|bot-status|instances|locks|session-registry|cycle-runs(/by-task)?|memories(/embeddings)?|tags|costs|analytics|stats|task-outcomes/(summary|trends|tasks|tasks/\{task_id\} 404)) matches OpenAPI$' \
             test/contract/*.test.mjs
           PGPASSWORD="$PGSQL_PASSWORD" psql -v ON_ERROR_STOP=1 -h "$PGSQL_HOSTNAME" -p "$PGSQL_PORT" \
             -U "$PGSQL_USER" -d "$PGSQL_DATABASE" -f test/scenario/fixtures.sql
