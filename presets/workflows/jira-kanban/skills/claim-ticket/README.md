@@ -20,18 +20,19 @@ uv run python scripts/claim_ticket_operations.py TEAM-12345
 
 ## What It Does
 
-When the bot picks up new work, this skill executes 8 operations in sequence:
+When the bot picks up new work, this skill executes 9 operations in sequence:
 
-1. **get_bot_account_id** - Retrieve bot's JIRA account ID (cached after first call)
-2. **get_transitions** - Get available transitions and find "In Progress" ID
-3. **assign_ticket** - Assign ticket to bot user
-4. **transition_to_in_progress** - Move ticket to "In Progress" status
-5. **resolve_board** - Determine board from BOT_BOARD_ID or BOT_BOARD_NAME env var
-6. **get_active_sprint** - Get active sprint from the board
-7. **add_to_sprint** - Add ticket to active sprint
-8. **task_add** - Track ticket in memory server
+1. **get_bot_email** - Read bot's JIRA email from BOT_JIRA_EMAIL
+2. **resolve_repo** - Determine repo/branch for task tracking (explicit `--repo` or the ticket's `repo:` labels); validated before any Jira mutation
+3. **get_transitions** - Get available transitions and find "In Progress" ID
+4. **assign_ticket** - Assign ticket to bot user
+5. **transition_to_in_progress** - Move ticket to "In Progress" status
+6. **resolve_board** - Determine board from BOT_BOARD_ID or BOT_BOARD_NAME env var
+7. **get_active_sprint** - Get active sprint from the board
+8. **add_to_sprint** - Add ticket to active sprint
+9. **task_add** - Track ticket in memory server via the shared bot-memory MCP client
 
-All operations use **fail-fast error handling**: if any operation fails, execution stops immediately.
+All operations use **fail-fast error handling**: if any operation fails, execution stops immediately. Board and sprint operations are *skipped* (not failed) when no board is configured; task registration still runs.
 
 ## Usage
 
@@ -49,7 +50,8 @@ python scripts/claim_ticket_operations.py TEAM-12345
 
 # With options
 uv run python scripts/claim_ticket_operations.py TEAM-12345 \
-  --jira-url=https://custom-jira.example.com \
+  --repo=org/repo \
+  --branch=bot/TEAM-12345 \
   --skip=task_add \
   --dry-run
 
@@ -63,11 +65,10 @@ uv run python scripts/claim_ticket_operations.py TEAM-12345 --json
 from scripts.claim_ticket_operations import execute_claim_ticket_workflow
 
 result = execute_claim_ticket_workflow(
- jira_key="TEAM-12345",
-    jira_url=None,  # Falls back to JIRA_URL env var
-    jira_token=None,  # Falls back to JIRA_API_TOKEN or JIRA_API_TOKEN
-    jira_email=None,  # Falls back to JIRA_EMAIL env var
+    jira_key="TEAM-12345",
     memory_url=None,  # Falls back to BOT_MEMORY_URL env var
+    repo=None,        # Falls back to the ticket's repo: labels
+    branch=None,      # Defaults to bot/<jira_key>
     skip_operations=[],
     dry_run=False,
 )
@@ -96,17 +97,17 @@ export JIRA_URL=https://redhat.atlassian.net  # Optional, default
 # Alternative JIRA token (fallback)
 export JIRA_API_TOKEN=your_api_token_here
 
-# Memory Server (required)
-export BOT_MEMORY_URL=https://memory-server.example.com
+# Memory Server (required) — MCP endpoint; also used by the shared memory MCP client
+export BOT_MEMORY_URL=http://memory-server:8080/mcp
 
-# Board Configuration (one of these required for sprint assignment)
+# Board Configuration (optional; sprint assignment skipped when neither is set)
 # WARNING: These are EXAMPLES — use your instance's actual board ID/name.
 # Using wrong board IDs overwrites the ticket's existing sprint.
 export BOT_BOARD_ID=<your-board-id>               # Direct board ID (skips lookup)
 export BOT_BOARD_NAME="<Your Board Name>"         # Lookup board by name via Jira
 ```
 
-**Note:** Uses JIRA Cloud API v3 with Basic authentication (email + API token).
+**Note:** All Jira and memory operations go through MCP — no API tokens or direct HTTP.
 
 ## Testing
 
@@ -131,7 +132,6 @@ open htmlcov/index.html
   - Verifies exact API URLs, headers, JSON payloads
   - Tests error handling and edge cases
   - Validates JIRA API v3 and Agile API v1.0 integrations
-  - Tests bot account ID caching
 
 - **Integration tests** (`test_integration.py`): 18 tests for full workflow
   - End-to-end scenarios with mocked APIs
@@ -170,7 +170,7 @@ open htmlcov/index.html
 ### Dependencies
 
 - **Python 3.12+**: Modern type hints and language features
-- **httpx >= 0.27.0**: HTTP client for JIRA and Memory Server APIs
+- **mcp >= 1.1.0**: MCP client for Jira and memory server (via shared jira_mcp/memory_mcp helpers)
 - **pytest >= 8.0.0**: Testing framework (dev dependency)
 - **pytest-cov >= 4.1.0**: Coverage reporting (dev dependency)
 
@@ -192,9 +192,10 @@ Managed with **uv** for fast, reliable dependency resolution.
 - **Sprint Search**: `GET /rest/agile/1.0/board/{boardId}/sprint?state=active`
 - **Add to Sprint**: `POST /rest/agile/1.0/sprint/{sprintId}/issue`
 
-### Memory Server API
+### Memory Server (MCP)
 
-- **Add Task**: `POST {BOT_MEMORY_URL}/tasks`
+- **Add Task**: `task_add` MCP tool via the shared `memory_mcp` client over `BOT_MEMORY_URL` (passes `BOT_INSTANCE_ID` explicitly for task row instance isolation; there is no task-create REST route)
+- A `--memory-url` differing from `BOT_MEMORY_URL` fails before any Jira mutation
 
 ## Board Resolution Logic
 
@@ -202,46 +203,32 @@ The skill resolves the board from environment variables (same pattern as new-wor
 
 1. If `BOT_BOARD_ID` is set → use directly (no API call needed)
 2. If `BOT_BOARD_NAME` is set → lookup via `jira_get_agile_boards`
-3. Neither set → fail with error
+3. Neither set → skip board and sprint operations (task registration still runs)
 4. Get active sprint from the resolved board
 5. Add ticket to that sprint
 
-## Performance Optimizations
+## Repository Resolution Logic
 
-### Bot Account ID Caching
-
-The bot's JIRA account ID is cached at the class level after the first retrieval:
-
-```python
-class ClaimTicketOperations:
-    _bot_account_id_cache: Optional[str] = None  # Shared across all instances
-```
-
-**Benefits:**
-- First call: 1 API request to get account ID
-- Subsequent calls: Use cached value (0 API requests)
-- Cache persists across workflow executions in the same process
-- Reduces total API calls from 10 to 9 per ticket
+Resolved before any Jira mutation: `--repo` wins; otherwise the ticket's single `repo:` label (org-prefixed shortened to the repo name). No label or multiple labels → fail in favor of an explicit `--repo`. Branch defaults to `bot/<TICKET-KEY>` (`--branch` to override).
 
 ## Troubleshooting
 
 ### Common Issues
 
-**Error: "JIRA token not configured"**
-- Set `JIRA_API_TOKEN` or `JIRA_API_TOKEN` environment variable
-- Or pass `--jira-token` parameter
-
-**Error: "JIRA email not configured"**
-- Set `JIRA_EMAIL` environment variable
-- Or pass `--jira-email` parameter
+**Error: "BOT_JIRA_EMAIL env var not set"**
+- Set `BOT_JIRA_EMAIL` to the bot's Jira identity
 
 **Error: "Memory server URL not configured"**
-- Set `BOT_MEMORY_URL` environment variable
-- Or pass `--memory-url` parameter
+- Set `BOT_MEMORY_URL` environment variable (MCP endpoint, e.g., `http://memory-server:8080/mcp`)
+- If passing `--memory-url`, it must match `BOT_MEMORY_URL`
+
+**Error: "No 'repo:' label ... refusing to claim"**
+- Add a `repo:<name>` label to the ticket, or
+- Pass `--repo=<name>` explicitly
 
 **Error: "'In Progress' transition not found"**
 - Verify the ticket supports "In Progress" status
-- Check available transitions with: `gh api /rest/api/3/issue/{key}/transitions`
+- Check available transitions through the Jira MCP
 
 **Error: "No active sprint found"**
 - Verify the board has an active sprint
@@ -294,9 +281,8 @@ uv run pytest --cov=scripts --cov-report=term-missing -v
 | Aspect | Manual (LLM) | /claim-ticket |
 |--------|--------------|---------------|
 | **Tool Calls** | ~10-15 (with retries) | 1 |
-| **API Calls** | 10-15 | 9 (8 with caching) |
+| **API Calls** | 10-15 | 9 |
 | **Board Detection** | Trial and error | Env var config, deterministic |
-| **Account ID Lookup** | Every time | Cached after first call |
 | **Error Handling** | Retry with LLM | Fail-fast with clear errors |
 | **Execution Time** | ~30-60 seconds | ~2-5 seconds |
 | **Reliability** | Depends on LLM reasoning | Deterministic, testable |
