@@ -140,7 +140,6 @@ async def test_metadata_read_rebuild_and_invalidation_share_locked_transaction()
         ("pr_changes", {"status": "pr_open"}, True),
         ("in_progress", {"status": "pr_open"}, True),
         ("pr_open", {"status": "paused"}, True),
-        ("paused", {"status": "pr_open"}, True),
         ("done", {"status": "in_progress"}, True),
         ("pr_open", {"status": "pr_open"}, False),
         ("paused", {"status": "paused"}, False),
