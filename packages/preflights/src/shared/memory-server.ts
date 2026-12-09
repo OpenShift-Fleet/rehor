@@ -729,13 +729,23 @@ export function createMemoryServerClient(config: MemoryServerClientConfig): Memo
       if (!result || result.isError === true) throw new Error(`Bot Memory ${tool} call failed`);
       const content = Array.isArray(result.content) ? result.content : [];
       const textContent = content.find((item) => isRecord(item) && typeof item.text === "string");
-      if (!isRecord(textContent) || typeof textContent.text !== "string")
-        throw new Error(`Bot Memory ${tool} returned no JSON content`);
-      try {
-        return JSON.parse(textContent.text) as unknown;
-      } catch {
-        throw new Error(`Bot Memory ${tool} returned invalid JSON content`);
+      if (isRecord(textContent) && typeof textContent.text === "string") {
+        try {
+          return JSON.parse(textContent.text) as unknown;
+        } catch {
+          throw new Error(`Bot Memory ${tool} returned invalid JSON content`);
+        }
       }
+      // FastMCP (the Python memory-server, 3.4.11) emits no text content for
+      // empty-list and None tool results — {"content":[],"structuredContent":
+      // {"result":[]},"_meta":{"fastmcp":{"wrap_result":true}}} — and the MCP
+      // spec makes `content` optional when `structuredContent` is present, so
+      // an empty document list is a legitimate wire shape, not a failure.
+      // Fall back to the structured payload, unwrapping FastMCP's
+      // {"result": ...} envelope for non-object tool outputs.
+      const structured = isRecord(result.structuredContent) ? result.structuredContent : undefined;
+      if (structured) return Object.hasOwn(structured, "result") ? structured.result : structured;
+      throw new Error(`Bot Memory ${tool} returned no JSON content`);
     };
 
     try {

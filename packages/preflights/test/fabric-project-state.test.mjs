@@ -123,10 +123,22 @@ async function run(options = {}) {
                 ? [{ id: 1, name: "planner-plan-v1", revision: 1 }]
                 : []
               : document;
+          // The real FastMCP wire shape for an empty list carries no text
+          // content at all — only the wrapped structuredContent — so these
+          // fixtures exercise the production path a task without documents
+          // actually takes instead of masking client regressions.
+          const isEmptyList = name === "task_document_list" && !document;
           return Response.json({
             jsonrpc: "2.0",
             id: request.id,
-            result: { content: [{ type: "text", text: JSON.stringify(result) }] },
+            result: isEmptyList
+              ? {
+                  content: [],
+                  structuredContent: { result: [] },
+                  _meta: { fastmcp: { wrap_result: true } },
+                  isError: false,
+                }
+              : { content: [{ type: "text", text: JSON.stringify(result) }] },
           });
         }
         assert.equal(init.method, "GET");
@@ -812,6 +824,40 @@ test("planner plan is restored from the task document, not comment payloads", as
     plannerTaskDocument(childIssues, { snapshotChildren: olderChildren }).data.input_snapshot_hash,
   );
   assert.deepEqual(stale.planner_plan.assignments, expectedAssignments);
+});
+
+test("a coordinator task predating the document store completes its scan", async () => {
+  // The empty-list incident: FastMCP sends no text content for an empty
+  // task_document_list, so every coordinator task without a durable
+  // planner-plan-v1 document used to fail the whole scan with "returned no
+  // JSON content". With prior plan activity the scan must instead complete,
+  // report the missing planner state, and gate reinitialization on the
+  // marker comment.
+  const priorActivity = [approval, ownComment, plannerReceiptComment("13", "12")];
+  const missing = project(await run({ tasks: [task("prior-snapshot")], comments: priorActivity }));
+  assert.equal(missing.planner_plan.state_missing, true);
+  assert.equal(missing.planner_plan.reinitialization_required, true);
+  assert.equal(
+    missing.planner_plan.reinitialization_action_id,
+    "planner-state-reinit-RHCLOUD-2-797f4206143d",
+  );
+  // Once the re-initialization marker is posted the same scan stays quiet:
+  // the state is still missing but the request is already recorded.
+  const requested = project(
+    await run({
+      tasks: [task("prior-snapshot")],
+      comments: [
+        ...priorActivity,
+        {
+          id: "14",
+          body: "Coordinator action: planner-state-reinit-RHCLOUD-2-797f4206143d",
+          author: { accountId: "authenticated-bot" },
+        },
+      ],
+    }),
+  );
+  assert.equal(requested.planner_plan.state_missing, true);
+  assert.equal(requested.planner_plan.reinitialization_required, false);
 });
 
 test("plain questions and planner receipts wake the coordinator", async () => {
