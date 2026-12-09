@@ -95,7 +95,7 @@ describe("App instance navigation and WebSocket events", () => {
     wsHarness.reset();
     window.history.replaceState(null, "", "#/instances");
     mockFetchInstances.mockReset().mockResolvedValue([baseInstance]);
-    vi.mocked(fetchTasks).mockResolvedValue({ tasks: [] });
+    vi.mocked(fetchTasks).mockResolvedValue({ items: [], total: 0, limit: 20, offset: 0 });
     vi.mocked(fetchCycleRunsByTask).mockResolvedValue({ groups: [] });
     mockFetchStats.mockResolvedValue({ tasks: {}, memories: { total: 3 } });
   });
@@ -183,6 +183,7 @@ describe("App instance navigation and WebSocket events", () => {
     await waitFor(() =>
       expect(fetchTasks).toHaveBeenCalledWith(
         expect.objectContaining({ instance_id: framework.instance_id }),
+        expect.any(AbortSignal),
       ),
     );
     expect(window.location.hash).toBe(
@@ -242,6 +243,7 @@ describe("App instance navigation and WebSocket events", () => {
     await waitFor(() =>
       expect(fetchTasks).toHaveBeenCalledWith(
         expect.objectContaining({ instance_id: framework.instance_id }),
+        expect.any(AbortSignal),
       ),
     );
     expect(window.location.hash).toBe(
@@ -258,6 +260,7 @@ describe("App instance navigation and WebSocket events", () => {
     await waitFor(() =>
       expect(fetchTasks).toHaveBeenCalledWith(
         expect.objectContaining({ instance_id: framework.instance_id }),
+        expect.any(AbortSignal),
       ),
     );
   });
@@ -282,6 +285,7 @@ describe("App instance navigation and WebSocket events", () => {
     await waitFor(() =>
       expect(fetchTasks).toHaveBeenCalledWith(
         expect.objectContaining({ instance_id: framework.instance_id }),
+        expect.any(AbortSignal),
       ),
     );
   });
