@@ -1156,6 +1156,25 @@ test("missing task documents require a fresh re-review request, not comment reco
   assert.equal(repeated.writes.filter((write) => write.path.endsWith("/comments")).length, 0);
 });
 
+test("an explicit re-review command overrides a same-SHA resume", async () => {
+  const rereview = comment(31, "member", "/review-bot re-review", after);
+  const resumedTask = {
+    ...tracked,
+    metadata: { active_head_sha: head, active_base_sha: base },
+  };
+  const result = await run({
+    task: resumedTask,
+    labelEvent: false,
+    issueComments: [rereview],
+    members: ["member"],
+  });
+
+  assert.equal(result.status, "skip");
+  const request = result.writes.find((write) => write.path.endsWith("/comments"));
+  assert.ok(request.body.body.includes(requestMarker(approvalId("rereview:31"))));
+  assert.ok(request.body.body.includes("A re-review was requested"));
+});
+
 test("Python skip and wait message formats are preserved", async () => {
   // A labeled draft PR with no task yields no candidate at all: the plain
   // Python no-work skip message.

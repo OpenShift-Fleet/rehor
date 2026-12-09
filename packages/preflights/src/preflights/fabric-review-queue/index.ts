@@ -448,17 +448,14 @@ async function scanFeedback(
       return true;
     }
   }
-  if (work.kind !== "resume") {
-    const ids = await exact("re-review", meta.seen_rereview_comment_ids);
-    if (ids.length) {
-      work.rereview_comment_ids = ids;
-      work.kind = "review";
-      candidate.priority = 1;
-      // A re-review command never authorizes by itself: Python overwrites a
-      // label-added authorization with approval_required here, and so does
-      // this port — an explicit decision is still required.
-      work.review_authorization = "approval_required";
-    }
+  const rereviewIds = await exact("re-review", meta.seen_rereview_comment_ids);
+  if (rereviewIds.length) {
+    work.rereview_comment_ids = rereviewIds;
+    work.kind = "review";
+    candidate.priority = 1;
+    // An explicit re-review command supersedes an automatic same-SHA resume.
+    // It still requires approval; the command itself never authorizes a review.
+    work.review_authorization = "approval_required";
   }
   const feedback: string[] = [];
   if (work.kind === "review" || work.kind === "feedback_check") {
