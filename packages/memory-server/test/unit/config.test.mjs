@@ -59,6 +59,15 @@ test("only DEBUG=true enables debug logging", () => {
   }
 });
 
+test("reads the optional memory upload password without normalizing it", () => {
+  for (const value of [undefined, "", "test password "]) {
+    assert.equal(
+      loadConfig({ ...credentials, UPLOAD_MEMORY_PASSWORD: value }).uploadMemoryPassword,
+      value,
+    );
+  }
+});
+
 test("static assets default to the Python tree; STATIC_DIR can override it", () => {
   assert.equal(
     loadConfig(credentials).staticDir,

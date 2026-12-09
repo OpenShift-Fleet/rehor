@@ -9,6 +9,8 @@ import { initPool } from "./db.js";
 import { createEventBus, mountEvents } from "./events.js";
 import { createLogger, setupLogging } from "./log.js";
 import { mountMcp } from "./mcp.js";
+import { mountMemoryRoutes } from "./memory-routes.js";
+import { registerMemoryTools } from "./memory-tools.js";
 import { recordRequest, registry, startGaugeRefresh } from "./metrics.js";
 import { registerProgressTools } from "./progress-tools.js";
 import { createReadonlyServer } from "./readonly.js";
@@ -91,7 +93,9 @@ async function main(): Promise<void> {
     registerStatusTools(tools, pool, bus);
     registerProgressTools(tools, pool, bus);
     registerTaskDocumentTools(tools, pool);
+    registerMemoryTools(tools, pool, bus);
     mountMcp(app, tools);
+    mountMemoryRoutes(app, pool, bus, config.uploadMemoryPassword);
     mountTaskRoutes(app, pool, bus);
     mountStatusRoutes(app, pool, bus);
     mountSessionRoutes(app, pool, bus);

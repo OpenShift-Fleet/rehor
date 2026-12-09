@@ -13,7 +13,8 @@ export async function connect(headers) {
   });
   await client.connect(transport);
   return {
-    call: (name, args) => client.callTool({ name, arguments: args }, undefined, { timeout: 3000 }),
+    call: (name, args, timeout = 3000) =>
+      client.callTool({ name, arguments: args }, undefined, { timeout }),
     async raw(body, headers = {}) {
       const response = await fetch(new URL("/mcp", mainUrl), {
         method: "POST",
@@ -78,19 +79,17 @@ export function rest(method, path, status = 200, body) {
   return api(method, `/api/tasks${path}`, status, body);
 }
 
-export async function api(method, path, status = 200, body) {
-  const response = await request(method, path, body);
+export async function api(method, path, status = 200, body, headers) {
+  const response = await request(method, path, body, headers);
   assert.equal(response.status, status, `${method} ${path}`);
   return status === 500 ? response.text() : response.json();
 }
 
-export function request(method, path, body, headers = { "content-type": "application/json" }) {
+export function request(method, path, body, headers) {
   return fetch(new URL(path, mainUrl), {
     method,
-    ...(body !== undefined && {
-      body: typeof body === "string" ? body : JSON.stringify(body),
-      headers,
-    }),
+    ...(body !== undefined && { body: typeof body === "string" ? body : JSON.stringify(body) }),
+    headers: { ...(body !== undefined && { "content-type": "application/json" }), ...headers },
     signal: AbortSignal.timeout(3000),
   });
 }

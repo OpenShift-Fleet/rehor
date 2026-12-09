@@ -38,5 +38,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     databaseUrl: databaseUrl(env),
     debug: env.DEBUG === "true",
     staticDir: env.STATIC_DIR === undefined ? defaultStaticDir : resolve(env.STATIC_DIR),
+    uploadMemoryPassword: env.UPLOAD_MEMORY_PASSWORD,
   };
 }
