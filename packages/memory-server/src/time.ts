@@ -17,7 +17,7 @@ function invalidIsoformat(value: string): Error {
 }
 
 // Parse before passing to pg: Date alone accepts invalid dates and loses microseconds.
-export function parseTaskTimestamp(value: string): string {
+export function parseTaskTimestamp(value: string, naiveZone: "local" | "utc" = "local"): string {
   const date = /^(\d{4})(-?)(\d{2})\2(\d{2})/.exec(value);
   if (!date) throw invalidIsoformat(value);
   const rest = value.slice(date[0].length);
@@ -35,15 +35,16 @@ export function parseTaskTimestamp(value: string): string {
   if (hour > 23) throw new Error("hour must be in 0..23");
   if (minute > 59) throw new Error("minute must be in 0..59");
   if (second > 59) throw new Error("second must be in 0..59");
-  if (!zone) {
+  if (!zone && naiveZone === "local") {
     // asyncpg interprets a naive datetime in the Python server's local timezone.
     instant.setTime(0);
     instant.setFullYear(year, month - 1, day);
     instant.setHours(hour, minute, second, 0);
   } else {
-    const offset = zone === "Z" ? 0 : Number(zone.slice(1, 3)) * 60 + Number(zone.slice(-2));
+    const offset =
+      !zone || zone === "Z" ? 0 : Number(zone.slice(1, 3)) * 60 + Number(zone.slice(-2));
     if (offset >= 1440) throw invalidIsoformat(value);
-    instant.setUTCHours(hour, minute + (zone.startsWith("-") ? offset : -offset), second);
+    instant.setUTCHours(hour, minute + (zone?.startsWith("-") ? offset : -offset), second);
   }
   return instant.toISOString().replace(".000Z", `${isoFraction(digits)}Z`);
 }
