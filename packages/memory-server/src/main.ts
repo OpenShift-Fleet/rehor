@@ -6,6 +6,7 @@ import type { Pool } from "pg";
 import { loadConfig } from "./config.js";
 import { mountCycleRunRoutes } from "./cycle-run-routes.js";
 import { initPool } from "./db.js";
+import { embed } from "./embeddings.js";
 import { createEventBus, mountEvents } from "./events.js";
 import { registerKonfluxTools } from "./konflux-tools.js";
 import { createLogger, setupLogging } from "./log.js";
@@ -14,6 +15,7 @@ import { mountMemoryRoutes } from "./memory-routes.js";
 import { registerMemoryTools } from "./memory-tools.js";
 import { recordRequest, registry, startGaugeRefresh } from "./metrics.js";
 import { registerOrgMemberTools } from "./org-member-tools.js";
+import { mountOutcomeReadRoutes } from "./outcome-read-routes.js";
 import { registerProgressTools } from "./progress-tools.js";
 import { createReadonlyServer } from "./readonly.js";
 import { mountSessionRoutes } from "./session-routes.js";
@@ -86,6 +88,10 @@ async function main(): Promise<void> {
   let pool: Pool | undefined;
   let stopGauges: (() => Promise<void>) | undefined;
   try {
+    logger.info("Loading embedding model...");
+    await embed("");
+    logger.info("Embedding model ready");
+    if (shutdown.signal.aborted) return;
     logger.info("Connecting to database...");
     pool = await initPool(config.databaseUrl);
     logger.info("Database ready");
@@ -103,6 +109,8 @@ async function main(): Promise<void> {
     mountMcp(app, tools);
     mountMemoryRoutes(app, pool, bus, config.uploadMemoryPassword);
     mountTaskRoutes(app, pool, bus);
+    mountOutcomeReadRoutes(app, pool);
+    mountOutcomeReadRoutes(readonly, pool);
     mountStatusRoutes(app, pool, bus);
     mountSessionRoutes(app, pool, bus);
     mountCycleRunRoutes(app, pool, bus);

@@ -80,7 +80,11 @@ async function run(options = {}) {
     handedOff,
     ticket(4),
     blockedByOtherTeam,
-    ticket(9, { [teamFieldId]: { id: "other-team" }, status: { name: "Done" } }),
+    ticket(9, {
+      parent: { key: "RHCLOUD-20" },
+      [teamFieldId]: { id: "other-team" },
+      status: { name: "Done" },
+    }),
     ticket(10, { parent: { key: "RHCLOUD-20" } }),
   ];
   const jiraResponse = (value) => {
@@ -90,7 +94,7 @@ async function run(options = {}) {
     return new Response(body, { headers: { "content-type": "application/json" } });
   };
   const ctx = createPreflightRunContext({
-    instanceId,
+    instanceId: options.instanceId ?? instanceId,
     instanceEnv: options.instanceEnv,
     repos: options.repos ?? repos,
     memory: {
@@ -143,7 +147,7 @@ async function run(options = {}) {
         }
         assert.equal(init.method, "GET");
         assert.equal(pathname, "/api/tasks");
-        assert.equal(searchParams.get("instance_id"), instanceId);
+        assert.equal(searchParams.get("instance_id"), options.instanceId ?? instanceId);
         assert.equal(searchParams.get("exclude_status"), null);
         if (options.memoryFailure) return Response.json({}, { status: 403 });
         const tasks = options.tasks ?? [];
@@ -292,6 +296,37 @@ function plannerTaskDocument(children, { snapshotChildren = children } = {}) {
   };
 }
 
+function blockedPlannerTaskDocument(requestCommentId) {
+  return {
+    id: 1,
+    name: "planner-plan-v1",
+    revision: 1,
+    external_key: control.key,
+    source_type: "jira",
+    data: {
+      schema_version: 1,
+      status: "mapping",
+      task_key: control.key,
+      control_key: control.key,
+      request_comment_id: requestCommentId,
+      pending_repository_review: {
+        request_comment_id: requestCommentId,
+        comment_id: "70",
+      },
+    },
+  };
+}
+
+function blockedPlannerTask(requestCommentId) {
+  return task("blocked", {
+    metadata: {
+      last_step: "planner_publication_blocked",
+      planner_request_comment_id: requestCommentId,
+      processed_comment_ids: [],
+    },
+  });
+}
+
 // Two-control scan where the first control is an actionable coordinator and
 // the second carries the planner route. Every read beyond the control search,
 // the two control issues, and their comments is recorded as unexpected.
@@ -381,7 +416,7 @@ const task = (snapshot_hash, options = {}) => ({
   ...options,
 });
 
-test("selects direct same-Team scope, waits on external blockers, and observes PR-only changes", async () => {
+test("selects direct Epic scope, waits on external blockers, and observes PR-only changes", async () => {
   const first = project(await run());
   assert.equal(first.team_id, "team-1");
   assert.equal(first.first_run, true);
@@ -449,11 +484,29 @@ test("ticket blockers do not suppress unrelated ready work; orphan control has i
   const owned = ticket(4, { assignee: { accountId: "owner" } });
   const outside = ticket(5, { labels: ["phase:01", "repo:foreign"] });
   const backlog = ticket(6);
+  const otherTeam = ticket(7, {
+    [teamFieldId]: { id: "other-team" },
+    status: { name: "Done" },
+  });
+  const unassignedTeam = ticket(8, {
+    [teamFieldId]: null,
+    status: { name: "Done" },
+  });
   const gated = project(
-    await run({ children: [owned, outside, backlog], params: { includeBacklog: false } }),
+    await run({
+      children: [owned, outside, backlog, otherTeam, unassignedTeam],
+      params: { includeBacklog: false },
+    }),
   );
   assert.deepEqual(gated.ready, [{ key: "RHCLOUD-6", repo_candidates: ["demo"] }]);
   assert.deepEqual(gated.gaps, []);
+  assert.deepEqual(
+    gated.tickets.map(({ key }) => key),
+    ["RHCLOUD-4", "RHCLOUD-5", "RHCLOUD-6", "RHCLOUD-7", "RHCLOUD-8"],
+  );
+  assert.equal(gated.tickets.find(({ key }) => key === "RHCLOUD-7").team_id, "other-team");
+  assert.equal(gated.tickets.find(({ key }) => key === "RHCLOUD-8").team_id, "");
+  assert.equal(gated.tickets.find(({ key }) => key === "RHCLOUD-8").suggested_team_id, "team-1");
   assert.deepEqual(gated.blocked_tickets, [
     { key: "RHCLOUD-4", reasons: ["ticket is not unassigned"] },
     { key: "RHCLOUD-5", reasons: ["repo label is outside the control ticket's allowlist"] },
@@ -482,7 +535,7 @@ test("closed controls do not route work, add gaps, or appear in plan changes", a
   const ready = ticket(6);
   const earlier = project(await run({ children: [previous, finishedWork, ready] }));
   assert.ok(earlier.gaps.includes("Parent has multiple same-Team control tickets"));
-  assert.ok(earlier.plan_snapshot[previous.key]);
+  assert.equal(earlier.plan_snapshot[previous.key], undefined);
 
   for (const name of ["Closed", "Done", "Resolved", "Release Pending"]) {
     const closed = { ...previous, fields: { ...previous.fields, status: { name } } };
@@ -715,6 +768,59 @@ test("planner requests preempt coordination before any task or repository read",
   assert.equal((await run({ control: lagged, comments: [plannerCommand("12")] })).status, "skip");
 });
 
+test("a publication-blocked Planner request stays quiet until new user input arrives", async () => {
+  const requestId = "12";
+  const comments = [
+    plannerCommand(requestId, "PLANNER: /coord plan"),
+    plannerReceiptComment("20", requestId, "Plan publication blocked"),
+  ];
+  const options = {
+    comments,
+    tasks: [blockedPlannerTask(requestId)],
+    taskDocuments: { [control.key]: blockedPlannerTaskDocument(requestId) },
+  };
+
+  const repeated = await run(options);
+  assert.equal(repeated.status, "skip");
+  assert.match(repeated.content, /No changed RHCLOUD control tickets/);
+
+  const retried = await run({
+    ...options,
+    comments: [...comments, plannerCommand("21", "PLANNER: /coord plan focus on rollout")],
+  });
+  assert.equal(retried.status, "start", retried.content);
+  assert.deepEqual(JSON.parse(retried.content), {
+    planner: { control_key: control.key, comment_id: "21", parent_key: parentKey },
+  });
+});
+
+test("fresh Coordinator feedback still runs for a publication-blocked Planner task", async () => {
+  const requestId = "12";
+  const result = await run({
+    comments: [
+      plannerCommand(requestId, "PLANNER: /coord plan"),
+      plannerReceiptComment("20", requestId, "Plan publication blocked"),
+      {
+        id: "21",
+        body: "Please continue with the available implementation tickets.",
+        author: { accountId: "human-user" },
+      },
+    ],
+    tasks: [blockedPlannerTask(requestId)],
+    taskDocuments: { [control.key]: blockedPlannerTaskDocument(requestId) },
+  });
+
+  assert.equal(result.status, "start", result.content);
+  const payload = JSON.parse(result.content);
+  assert.deepEqual(payload.projects[0].new_comments, [
+    {
+      id: "21",
+      body: "Please continue with the available implementation tickets.",
+      created: null,
+    },
+  ]);
+});
+
 test("only the authenticated Jira bot's planner comment can acknowledge a request", async () => {
   const request = {
     id: "50",
@@ -747,6 +853,128 @@ test("the preflight fails closed when dispatcher Jira identity cannot be verifie
   const result = await run({ myselfFailure: true });
   assert.equal(result.status, "error");
   assert.match(result.content, /verify Jira bot account/);
+});
+
+// --- planner blocked-retry pacing (REHOR-289 machinery on the planner route) ---
+
+test("identical failed planner request is paced until the window, a new comment, or new blockers", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-07T10:00:00Z") });
+  const scope = "planner-pacing";
+  // The coordination fingerprint ignores planner commands, so a snapshot
+  // captured without comments also matches a scan that only adds one.
+  const captured = await run({ instanceId: scope, comments: [] });
+  assert.equal(captured.status, "start", captured.content);
+  const snapshotHash = JSON.parse(captured.content).projects[0].snapshot_hash;
+  const blockedTask = (blockers) => ({
+    external_key: control.key,
+    source_type: "jira",
+    instance_id: scope,
+    status: "in_progress",
+    metadata: { snapshot_hash: snapshotHash, blockers },
+  });
+  const scan = (over = {}) =>
+    run({
+      instanceId: scope,
+      comments: [plannerCommand("12")],
+      tasks: [blockedTask(["Could not verify the coordinator Jira account"])],
+      params: { blocked_retry_minutes: 120 },
+      ...over,
+    });
+  // First attempt: the request is offered and the offer is recorded.
+  const offered = await scan();
+  assert.deepEqual(JSON.parse(offered.content).planner, {
+    control_key: control.key,
+    parent_key: parentKey,
+    comment_id: "12",
+  });
+  // Same planner comment, same recorded blockers, unchanged snapshot, inside
+  // the window: the planner route is not re-offered and the control is
+  // unchanged, so the scan degrades to a plain skip.
+  assert.equal((await scan()).status, "skip");
+  assert.equal((await scan()).status, "skip");
+  // Window expiry is a valid wakeup: the request is offered again.
+  t.mock.timers.tick(120 * 60_000);
+  const reoffered = await scan();
+  assert.deepEqual(JSON.parse(reoffered.content).planner, {
+    control_key: control.key,
+    parent_key: parentKey,
+    comment_id: "12",
+  });
+  // A new human planner command on the control ticket wakes immediately
+  // even inside the fresh window (the oldest unanswered request is still
+  // routed; the new comment id changes the retry fingerprint).
+  const rerequested = await scan({
+    comments: [plannerCommand("12"), plannerCommand("15")],
+  });
+  assert.deepEqual(JSON.parse(rerequested.content).planner, {
+    control_key: control.key,
+    parent_key: parentKey,
+    comment_id: "12",
+  });
+  // A different pending request comment id is a different signal entirely.
+  // The receipt moves this control to the document-checked route, so the
+  // scan provides the stored plan document that path requires.
+  const superseded = await scan({
+    comments: [plannerCommand("15"), plannerReceiptComment("13", "12")],
+    taskDocuments: {
+      [control.key]: plannerTaskDocument([handedOff, ticket(4), blockedByOtherTeam]),
+    },
+  });
+  assert.deepEqual(JSON.parse(superseded.content).planner, {
+    control_key: control.key,
+    parent_key: parentKey,
+    comment_id: "15",
+  });
+  // Changed recorded blockers wake immediately inside the window.
+  const changed = await scan({
+    tasks: [blockedTask(["Konflux build failing with HTTP 401"])],
+  });
+  assert.deepEqual(JSON.parse(changed.content).planner, {
+    control_key: control.key,
+    parent_key: parentKey,
+    comment_id: "12",
+  });
+});
+
+test("planner blocked-retry leaves first attempts and blocker-free tasks unpaced", async () => {
+  const scope = "planner-pacing-untracked";
+  const scan = (tasks) =>
+    run({
+      instanceId: scope,
+      comments: [plannerCommand("12")],
+      tasks,
+      params: { blocked_retry_minutes: 120 },
+    });
+  // No coordinator task recorded yet: the first attempt is always offered.
+  assert.equal(JSON.parse((await scan([])).content).planner.comment_id, "12");
+  // A task without recorded blockers never paces.
+  const bare = await scan([
+    {
+      external_key: control.key,
+      source_type: "jira",
+      instance_id: scope,
+      status: "in_progress",
+      metadata: { snapshot_hash: "stale" },
+    },
+  ]);
+  assert.equal(JSON.parse(bare.content).planner.comment_id, "12");
+});
+
+test("planner requests stay unconditional without blocked_retry_minutes", async () => {
+  const scope = "planner-pacing-default";
+  const scan = () => run({ instanceId: scope, comments: [plannerCommand("12")], tasks: [] });
+  // Backward-compatible default: the gate is inactive, so every scan
+  // re-offers the request exactly like the legacy Python routing.
+  const first = await scan();
+  const second = await scan();
+  for (const result of [first, second]) {
+    assert.equal(result.status, "start", result.content);
+    assert.deepEqual(JSON.parse(result.content).planner, {
+      control_key: control.key,
+      parent_key: parentKey,
+      comment_id: "12",
+    });
+  }
 });
 
 test("planner plan is restored from the task document, not comment payloads", async () => {
@@ -1051,6 +1279,8 @@ const goldenBootstrap = JSON.parse(`
       ],
       "repo_labels": [],
       "status": "New",
+      "team_id": "42",
+      "suggested_team_id": "",
       "summary": "First implementation ticket"
     }
   ],
@@ -1151,6 +1381,8 @@ const goldenWake = JSON.parse(`
       ],
       "repo_labels": [],
       "status": "Release Pending",
+      "team_id": "42",
+      "suggested_team_id": "",
       "summary": "First implementation ticket"
     }
   ],
@@ -1449,10 +1681,10 @@ test("missing requested planning fields fail closed while explicit null is valid
   }
   const omittedTeam = ticket(4);
   delete omittedTeam.fields[teamFieldId];
-  assert.match(
-    (await run({ children: [omittedTeam] })).content,
-    new RegExp(`Missing Jira field ${teamFieldId}`),
-  );
+  const omittedTeamProject = project(await run({ children: [omittedTeam] }));
+  const omittedTeamTicket = omittedTeamProject.tickets.find(({ key }) => key === "RHCLOUD-4");
+  assert.equal(omittedTeamTicket.team_id, "");
+  assert.equal(omittedTeamTicket.suggested_team_id, "team-1");
   const nullTeam = ticket(4, { [teamFieldId]: null });
   assert.equal((await run({ children: [nullTeam] })).status, "start");
   const nullParent = { ...parent, fields: { summary: null, description: null, status: null } };
@@ -1522,15 +1754,16 @@ test("ambiguous Python numeric and object representations fail closed", async ()
   const reordered = project(await run({ children: [reorderedKeys] }));
   assert.equal(reordered.plan_snapshot["RHCLOUD-4"].description, "");
   // JSON-encoded string team fields carry no team through the wrapped MCP
-  // shape (the string never matches the id pattern), so the child is simply
-  // out of scope instead of failing the whole read.
+  // shape (the string never matches the id pattern), so the child remains in
+  // the Epic inventory with the control Team recommended for assignment.
   const encodedTeam = ticket(4, { [teamFieldId]: '{"id":1.0}' });
-  const excluded = project(await run({ children: [encodedTeam] }));
+  const encodedTeamProject = project(await run({ children: [encodedTeam] }));
   assert.deepEqual(
-    excluded.tickets.map(({ key }) => key),
-    [],
+    encodedTeamProject.tickets.map(({ key }) => key),
+    ["RHCLOUD-4"],
   );
-  assert.equal(excluded.team_id, "team-1");
+  assert.equal(encodedTeamProject.tickets[0].team_id, "");
+  assert.equal(encodedTeamProject.tickets[0].suggested_team_id, "team-1");
   // Float team ids inside the wrapped value still fail closed.
   const floatTeam = ticket(4, { [teamFieldId]: { id: "FLOAT_LEXEME" } });
   assert.match(

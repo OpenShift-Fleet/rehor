@@ -84,6 +84,34 @@ def _metadata_changes_evidence(current: dict, updates: dict) -> bool:
     )
 
 
+def _resolve_task_update_pause(
+    current_status: str, status: str | None, paused_reason: str | None, external_key: str
+) -> tuple[str | None, bool]:
+    """REHOR-289 pause semantics for task_update.
+
+    A paused_reason write is a pause transition, mirroring the dashboard
+    pause endpoint (status='paused' plus status_before_pause), so every
+    status-based paused exclusion — listings, capacity, preflights — sees
+    the task as paused. A paused task is only woken by the unpause
+    endpoint: a runner status write must never resume it. Returns the
+    effective status and whether status_before_pause must be recorded.
+    """
+    if paused_reason is not None and status is not None and status != "paused":
+        raise ValueError(
+            f"Cannot set paused_reason together with status='{status}' on task {external_key}; "
+            "pass paused_reason without a conflicting status"
+        )
+    if current_status == "paused":
+        if status is not None and status != "paused":
+            raise ValueError(f"Task {external_key} is paused; only the unpause endpoint (dashboard) can resume it")
+        return status, False
+    if paused_reason is not None:
+        return "paused", True
+    if status == "paused":
+        return status, True
+    return status, False
+
+
 def _row_to_task(row) -> dict:
     raw_artifacts = row.get("artifacts")
     if isinstance(raw_artifacts, str):
@@ -344,6 +372,7 @@ def register_task_tools(mcp: FastMCP):
         """Update fields on an existing task. Lookup by external_key + source_type.
         external_key: The external identifier (e.g. Jira key 'RHCLOUD-12345').
         summary: human-readable description of current state/what was done.
+        paused_reason: pause the task — sets status='paused' and records status_before_pause like the dashboard pause endpoint; while paused, task_update rejects status changes and only the dashboard unpause endpoint resumes the task.
         category: 'delivery', 'monitoring', or 'grooming'. Monitoring and grooming are excluded from
             delivery outcome metrics. Category-only updates preserve reports and lifecycle.
         metadata: structured progress data (e.g. last_step, files_changed, commits, repos, prs).
@@ -360,52 +389,38 @@ def register_task_tools(mcp: FastMCP):
             )
         pool = get_pool()
 
-        sets = []
-        params = []
-        idx = 1
+        def append_set(column: str, value, cast: str | None = None) -> None:
+            params.append(value)
+            placeholder = f"${1 + len(params)}"
+            sets.append(f"{column} = {placeholder}{cast or ''}")
 
-        if status is not None:
-            idx += 1
-            sets.append(f"status = ${idx}::task_status")
-            params.append(status)
-            if last_addressed is None:
-                sets.append("last_addressed = NOW()")
-            # SET expressions read the previous status. Completion preserves the
-            # report staged immediately beforehand; every other real transition
-            # (including pause/resume and active review changes) needs fresh evidence.
-            sets.append(
-                "outcome_report_id = CASE WHEN status = 'archived'::task_status "
-                f"OR (status != ${idx}::task_status AND ${idx}::task_status != 'done'::task_status) "
-                "THEN NULL ELSE outcome_report_id END"
+        # REHOR-289: every update touching task lifecycle (status, paused_reason,
+        # metadata) runs on a locked row so the pause semantics below are decided
+        # against the current database state, never a stale snapshot.
+        if status is None and paused_reason is None and metadata is None:
+            # Fast path: cosmetic fields only — single UPDATE, no lock needed.
+            sets = []
+            params = []
+            if last_addressed is not None:
+                append_set("last_addressed", datetime.fromisoformat(last_addressed))
+            if title is not None:
+                append_set("title", title)
+            if summary is not None:
+                append_set("summary", summary)
+            if category is not None:
+                append_set("category", category)
+            if not sets:
+                raise ValueError("No fields to update")
+            query = (
+                f"UPDATE tasks SET {', '.join(sets)} "
+                f"WHERE external_key = $1 AND source_type = ${2 + len(params)} RETURNING *"
             )
-            sets.append("archived_at = CASE WHEN status = 'archived'::task_status THEN NULL ELSE archived_at END")
-        if last_addressed is not None:
-            idx += 1
-            sets.append(f"last_addressed = ${idx}")
-            params.append(datetime.fromisoformat(last_addressed))
-        if paused_reason is not None:
-            idx += 1
-            sets.append(f"paused_reason = ${idx}")
-            params.append(paused_reason)
-        if title is not None:
-            idx += 1
-            sets.append(f"title = ${idx}")
-            params.append(title)
-        if summary is not None:
-            idx += 1
-            sets.append(f"summary = ${idx}")
-            params.append(summary)
-        if category is not None:
-            idx += 1
-            sets.append(f"category = ${idx}")
-            params.append(category)
-        if not sets and metadata is None:
-            raise ValueError("No fields to update")
-
-        if metadata is not None:
+            params.append(source_type)
+            row = await pool.fetchrow(query, external_key, *params)
+        else:
             if isinstance(metadata, str):
                 metadata = json.loads(metadata)
-            if not isinstance(metadata, dict):
+            if metadata is not None and not isinstance(metadata, dict):
                 raise ValueError("metadata must be an object")
             # Serialize with report staging and archival on the same task row.
             # Never rebuild artifacts from an unlocked snapshot or lose concurrent
@@ -418,34 +433,74 @@ def register_task_tools(mcp: FastMCP):
                 )
                 if not current:
                     raise ValueError(f"Task {external_key} not found")
+                resolved_status = status
+                record_before_pause = False
+                if status is not None or paused_reason is not None:
+                    resolved_status, record_before_pause = _resolve_task_update_pause(
+                        current["status"], status, paused_reason, external_key
+                    )
+                sets = []
+                params = []
+                if resolved_status is not None:
+                    # SET expressions read the previous status. Completion preserves the
+                    # report staged immediately beforehand; every other real transition
+                    # (including pause/resume and active review changes) needs fresh evidence.
+                    append_set("status", resolved_status, "::task_status")
+                    status_placeholder = f"${1 + len(params)}"
+                    sets.append(
+                        "outcome_report_id = CASE WHEN status = 'archived'::task_status "
+                        f"OR (status != {status_placeholder}::task_status "
+                        f"AND {status_placeholder}::task_status != 'done'::task_status) "
+                        "THEN NULL ELSE outcome_report_id END"
+                    )
+                    sets.append(
+                        "archived_at = CASE WHEN status = 'archived'::task_status THEN NULL ELSE archived_at END"
+                    )
+                    if last_addressed is None:
+                        sets.append("last_addressed = NOW()")
+                if last_addressed is not None:
+                    append_set("last_addressed", datetime.fromisoformat(last_addressed))
+                if paused_reason is not None:
+                    append_set("paused_reason", paused_reason)
+                if title is not None:
+                    append_set("title", title)
+                if summary is not None:
+                    append_set("summary", summary)
+                if category is not None:
+                    append_set("category", category)
+                if not sets and metadata is None:
+                    raise ValueError("No fields to update")
                 cur_meta = current["metadata"]
                 if isinstance(cur_meta, str):
                     cur_meta = json.loads(cur_meta)
                 cur_meta = cur_meta or {}
-                if _metadata_changes_evidence(cur_meta, metadata):
-                    sets = [item for item in sets if not item.startswith("outcome_report_id =")]
-                    sets.append("outcome_report_id = NULL")
-                merged = {**cur_meta, **metadata}
-                idx += 1
-                sets.append(f"metadata = ${idx}::jsonb")
-                params.append(json.dumps(merged))
-                if any(
-                    key in metadata and (key not in cur_meta or not _json_values_equal(cur_meta[key], metadata[key]))
-                    for key in ("prs", "related_items")
-                ):
-                    idx += 1
-                    sets.append(f"artifacts = ${idx}")
-                    params.append(json.dumps(build_artifacts(merged)))
+                if metadata is not None:
+                    if _metadata_changes_evidence(cur_meta, metadata):
+                        sets = [item for item in sets if not item.startswith("outcome_report_id =")]
+                        sets.append("outcome_report_id = NULL")
+                    merged = {**cur_meta, **metadata}
+                    if record_before_pause:
+                        merged["status_before_pause"] = current["status"]
+                    append_set("metadata", json.dumps(merged), "::jsonb")
+                    if any(
+                        key in metadata
+                        and (key not in cur_meta or not _json_values_equal(cur_meta[key], metadata[key]))
+                        for key in ("prs", "related_items")
+                    ):
+                        append_set("artifacts", json.dumps(build_artifacts(merged)))
+                elif record_before_pause:
+                    # The unqualified status in the expression reads the previous
+                    # row value, exactly like the dashboard pause endpoint.
+                    sets.append(
+                        "metadata = jsonb_set(COALESCE(metadata, '{}'), '{status_before_pause}', "
+                        "to_jsonb(status::text))"
+                    )
                 query = (
                     f"UPDATE tasks SET {', '.join(sets)} "
-                    f"WHERE external_key = $1 AND source_type = ${idx + 1} RETURNING *"
+                    f"WHERE external_key = $1 AND source_type = ${2 + len(params)} RETURNING *"
                 )
-                row = await conn.fetchrow(query, external_key, *params, source_type)
-        else:
-            query = (
-                f"UPDATE tasks SET {', '.join(sets)} WHERE external_key = $1 AND source_type = ${idx + 1} RETURNING *"
-            )
-            row = await pool.fetchrow(query, external_key, *params, source_type)
+                params.append(source_type)
+                row = await conn.fetchrow(query, external_key, *params)
         if not row:
             raise ValueError(f"Task {external_key} not found")
         result = _row_to_task(row)
