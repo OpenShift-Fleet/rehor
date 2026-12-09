@@ -55,13 +55,14 @@ export type PlannerPlan = {
 /** The planner route the workflow agent receives: one unanswered request. */
 export type PlannerRequest = { control_key: string; comment_id: string; parent_key: string };
 
-/** Validate the stored plan projection against the live same-Team ticket snapshot. */
+/** Validate the stored plan projection against all direct Epic child tickets. */
 export function currentPlannerPlan(
   document: unknown,
   controlKey: string,
   children: readonly RecordData[],
   teamFieldId: string,
   repositoryNames: ReadonlySet<string>,
+  controlTeamId = "",
 ): PlannerPlan {
   const expected = new Set(children.map((issue) => issueKey(issue)));
   let currentHash = planDigest(plannerTicketSnapshot(children, teamFieldId));
@@ -225,7 +226,7 @@ export function currentPlannerPlan(
   }
   for (const key of removed)
     if (!originalKeys.has(key) && !Object.hasOwn(sourceSnapshot, key)) valid = false;
-  for (const assignment of Object.values(assignments)) {
+  for (const [ticketId, assignment] of Object.entries(assignments)) {
     const item = record(assignment);
     if (
       !item ||
@@ -233,6 +234,16 @@ export function currentPlannerPlan(
       typeof item.repository !== "string" ||
       !repositoryNames.has(item.repository) ||
       !["agent", "human"].includes(String(item.lane ?? ""))
+    ) {
+      valid = false;
+      break;
+    }
+    const source = record(sourceSnapshot[ticketId]);
+    if (
+      source &&
+      item.lane === "agent" &&
+      controlTeamId &&
+      String(source.team_id ?? "") !== controlTeamId
     ) {
       valid = false;
       break;
