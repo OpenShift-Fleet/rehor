@@ -4,6 +4,7 @@ import fastifyStatic from "@fastify/static";
 import fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import type { Pool } from "pg";
 import { loadConfig } from "./config.js";
+import { mountCostRoutes } from "./cost-routes.js";
 import { mountCycleRunRoutes } from "./cycle-run-routes.js";
 import { initPool } from "./db.js";
 import { embed } from "./embeddings.js";
@@ -114,6 +115,7 @@ async function main(): Promise<void> {
     mountStatusRoutes(app, pool, bus);
     mountSessionRoutes(app, pool, bus);
     mountCycleRunRoutes(app, pool, bus);
+    mountCostRoutes(app, pool, bus);
     stopGauges = startGaugeRefresh(pool);
     await app.listen({ host, port: mainPort });
     logger.info(`Main server listening on port ${mainPort}`);

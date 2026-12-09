@@ -30,6 +30,8 @@ const parsers = new Map<number, (value: string) => unknown>([
   [types.builtins.TIMESTAMP, parseTimestamp],
   [types.builtins.DATE, (value) => value],
   [types.builtins.INT8, parseBigint],
+  // PostgreSQL prints REAL with enough digits to recover float32, not float64.
+  [types.builtins.FLOAT4, (value) => Math.fround(Number(value))],
 ]);
 
 export const databaseTypes: pg.CustomTypesConfig = {
