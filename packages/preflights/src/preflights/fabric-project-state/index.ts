@@ -578,7 +578,9 @@ export const fabricProjectState = definePreflight({
         const previousScope =
           previousPlanSnapshot && excludedControlKeys.size
             ? Object.fromEntries(
-                Object.entries(previousPlanSnapshot).filter(([key]) => !excludedControlKeys.has(key)),
+                Object.entries(previousPlanSnapshot).filter(
+                  ([key]) => !excludedControlKeys.has(key),
+                ),
               )
             : previousPlanSnapshot;
         const ticket_changes = planChanges(previousScope, plan_snapshot, implementationLabel);
