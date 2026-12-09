@@ -292,6 +292,37 @@ function plannerTaskDocument(children, { snapshotChildren = children } = {}) {
   };
 }
 
+function blockedPlannerTaskDocument(requestCommentId) {
+  return {
+    id: 1,
+    name: "planner-plan-v1",
+    revision: 1,
+    external_key: control.key,
+    source_type: "jira",
+    data: {
+      schema_version: 1,
+      status: "mapping",
+      task_key: control.key,
+      control_key: control.key,
+      request_comment_id: requestCommentId,
+      pending_repository_review: {
+        request_comment_id: requestCommentId,
+        comment_id: "70",
+      },
+    },
+  };
+}
+
+function blockedPlannerTask(requestCommentId) {
+  return task("blocked", {
+    metadata: {
+      last_step: "planner_publication_blocked",
+      planner_request_comment_id: requestCommentId,
+      processed_comment_ids: [],
+    },
+  });
+}
+
 // Two-control scan where the first control is an actionable coordinator and
 // the second carries the planner route. Every read beyond the control search,
 // the two control issues, and their comments is recorded as unexpected.
@@ -713,6 +744,59 @@ test("planner requests preempt coordination before any task or repository read",
   const lagged = structuredClone(control);
   lagged.fields.labels = ["repo:demo"];
   assert.equal((await run({ control: lagged, comments: [plannerCommand("12")] })).status, "skip");
+});
+
+test("a publication-blocked Planner request stays quiet until new user input arrives", async () => {
+  const requestId = "12";
+  const comments = [
+    plannerCommand(requestId, "PLANNER: /coord plan"),
+    plannerReceiptComment("20", requestId, "Plan publication blocked"),
+  ];
+  const options = {
+    comments,
+    tasks: [blockedPlannerTask(requestId)],
+    taskDocuments: { [control.key]: blockedPlannerTaskDocument(requestId) },
+  };
+
+  const repeated = await run(options);
+  assert.equal(repeated.status, "skip");
+  assert.match(repeated.content, /No changed RHCLOUD control tickets/);
+
+  const retried = await run({
+    ...options,
+    comments: [...comments, plannerCommand("21", "PLANNER: /coord plan focus on rollout")],
+  });
+  assert.equal(retried.status, "start", retried.content);
+  assert.deepEqual(JSON.parse(retried.content), {
+    planner: { control_key: control.key, comment_id: "21", parent_key: parentKey },
+  });
+});
+
+test("fresh Coordinator feedback still runs for a publication-blocked Planner task", async () => {
+  const requestId = "12";
+  const result = await run({
+    comments: [
+      plannerCommand(requestId, "PLANNER: /coord plan"),
+      plannerReceiptComment("20", requestId, "Plan publication blocked"),
+      {
+        id: "21",
+        body: "Please continue with the available implementation tickets.",
+        author: { accountId: "human-user" },
+      },
+    ],
+    tasks: [blockedPlannerTask(requestId)],
+    taskDocuments: { [control.key]: blockedPlannerTaskDocument(requestId) },
+  });
+
+  assert.equal(result.status, "start", result.content);
+  const payload = JSON.parse(result.content);
+  assert.deepEqual(payload.projects[0].new_comments, [
+    {
+      id: "21",
+      body: "Please continue with the available implementation tickets.",
+      created: null,
+    },
+  ]);
 });
 
 test("only the authenticated Jira bot's planner comment can acknowledge a request", async () => {

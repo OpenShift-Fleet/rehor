@@ -79,8 +79,7 @@ function blockedPlannerRequestCommentId(
   const state = record(document);
   const pendingReview = record(state?.pending_repository_review);
   if (
-    !metadata ||
-    metadata.last_step !== "planner_publication_blocked" ||
+    metadata?.last_step !== "planner_publication_blocked" ||
     typeof metadata.planner_request_comment_id !== "string" ||
     !/^[1-9][0-9]*$/.test(metadata.planner_request_comment_id) ||
     !state ||
@@ -376,8 +375,8 @@ export const fabricProjectState = definePreflight({
           };
         if (
           blockedRequestCommentId &&
-          newCoordinationComments(controlKey, comments, taskMetadata?.processed_comment_ids).length ===
-            0
+          newCoordinationComments(controlKey, comments, taskMetadata?.processed_comment_ids)
+            .length === 0
         )
           continue;
         controls.push({ control, comments, task, plannerDocument });
