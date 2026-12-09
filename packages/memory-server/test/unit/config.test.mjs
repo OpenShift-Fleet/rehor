@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import pg from "pg";
 import { loadConfig } from "../../dist/config.js";
 
 const credentials = {
@@ -47,6 +48,13 @@ for (const field of Object.keys(credentials)) {
     assert.throws(() => loadConfig({ ...credentials, [field]: undefined }), new RegExp(field));
   });
 }
+
+test("PGSQL_SSLMODE=require enforces TLS without requiring a trusted server certificate", () => {
+  const { databaseUrl } = loadConfig({ ...credentials, PGSQL_SSLMODE: "require" });
+  assert.deepEqual(new pg.Client({ connectionString: databaseUrl }).ssl, {
+    rejectUnauthorized: false,
+  });
+});
 
 test("rejects invalid DB configuration", () => {
   assert.throws(() => loadConfig({ DATABASE_URL: "https://db.test/memory" }), /Invalid URL/);

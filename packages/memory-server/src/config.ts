@@ -30,7 +30,10 @@ function databaseUrl(env: NodeJS.ProcessEnv): string {
     PGSQL_SSLMODE: sslmode,
   } = pgsql.parse(env);
   const base = `postgresql://${encodeURIComponent(user)}:${encodeURIComponent(password)}@${host}:${port}/${encodeURIComponent(database)}`;
-  return postgresUrl.parse(sslmode ? `${base}?sslmode=${encodeURIComponent(sslmode)}` : base);
+  if (!sslmode) return postgresUrl.parse(base);
+  // The shared deployment uses asyncpg's `require`: enforce TLS without a CA bundle.
+  const compat = sslmode === "require" ? "&uselibpqcompat=true" : "";
+  return postgresUrl.parse(`${base}?sslmode=${encodeURIComponent(sslmode)}${compat}`);
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
