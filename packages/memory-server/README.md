@@ -58,12 +58,23 @@ Both servers run the same MCP, REST, and `/ws` scenarios. Use a fresh disposable
 PostgreSQL database per server. Keep `SLACK_WEBHOOK_URL` unset and set
 `TRUSTED_BOT_ACCOUNTS=' , Integration-Bot[bot] , '` before starting the server.
 Use the same `JIRA_URL`, `INSTANCE_NAVIGATION`, `UPLOAD_MEMORY_PASSWORD`, and
-database settings for the server and tests (see
+database settings for the server and tests, with `TZ=UTC` (see
 `.github/workflows/memory-server-contract.yml`). Set a nonempty upload password
-to exercise authorized bulk uploads. Run the read-only contracts first, then
-load the fixtures (staged reports and notifications the scenarios cannot create
-through the ported APIs, and a test-only lock race trigger) and run scenario
-files serially so their `/ws` events don't interleave. From the repository root:
+to exercise authorized bulk uploads. For TypeScript, set `MCP_STATELESS=1` as in
+the contract workflow.
+
+From the repository root, load the schema and gauge fixture before starting the
+server so the initial scrape tests lifetime totals without waiting 60 seconds:
+
+```sh
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f memory-server/bot_memory_server/schema.sql \
+  -f packages/memory-server/test/scenario/cost-gauges.sql
+```
+
+Start one server and run the read-only contracts, then load the remaining
+fixtures (staged reports and notifications the scenarios cannot create through
+the ported APIs, and a test-only lock race trigger). Run scenario files serially
+so their `/ws` events don't interleave:
 
 ```sh
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f packages/memory-server/test/scenario/fixtures.sql
@@ -84,6 +95,35 @@ lock expiry and takeover. As in Python, valid attempts emit `/ws` events even
 on contention or no-op writes, including registry updates for missing runs.
 TypeScript accepts only hyphenated UUIDs and uses normal JS JSON number handling
 rather than preserving Python's integer and float spellings.
+
+## Costs and analytics parity
+
+Python remains the deployed server. `/api/costs`, `/api/analytics`, and
+`/api/stats` are main-port routes. A successful cost POST emits `cycle_recorded`
+with the entire response. Grafana's six `devbot_db_*` gauges are lifetime sums by
+`model,label`, refreshed at startup and every 60 seconds.
+
+The port preserves these Python behaviors:
+
+- The `days` parameter is parsed even with date bounds.
+- `limit` applies to cost items, not daily aggregates. `cost_incomplete` uses
+  Python truthiness (the string `"false"` is true). Raw cost POST rejects
+  string booleans and integers except that `cost_incomplete` is a truth test,
+  not a typed field. Unknown costs are stored as zero and incomplete.
+- Analytics joins tasks by external key only, can return duplicate lifecycle
+  entries, and counts archived tasks fleet-wide with a 365-day window when an
+  absolute date is supplied. It does not distinguish unknown costs from zero
+  in averages, or exclude error cycles from averages unless they are idle.
+- For `/api/stats`, a literal repo named `unset` can collide with the separate
+  NULL repo group. The later row wins rather than combining the counts.
+
+TypeScript applies date bounds in UTC; Python returns HTTP 500 for nonempty `to` because its upper-bound SQL leaves the date uncast.
+
+TypeScript accepts conventional YYYY-MM-DD dates and ASCII query integers. It
+uses the shared UTC DB session, safe-integer output, and Fastify request-size
+limits, and does not emulate Python's special numeric literals or driver
+exception details. Numbers and object keys may be serialized differently
+without changing the JSON values.
 
 ## Cycle-run parity
 
