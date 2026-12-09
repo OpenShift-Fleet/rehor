@@ -521,16 +521,14 @@ describe("task scenarios", { skip: process.env.CONTRACT_WRITES !== "1" }, () => 
       all.items.map((row) => row.id),
       [newest.id, archived.id, owned.id],
     );
-    for (const query of [
-      "limit=bad",
-      "limit=-1",
-      "offset=1.5",
-      "offset=-1",
-      "status=invalid",
-      "limit=",
-    ]) {
-      assert.equal(await rest("GET", `?${query}`, 500), "Internal Server Error");
+    for (const query of ["limit=bad", "limit=-1", "offset=1.5", "offset=-1", "limit="]) {
+      assert.deepEqual(await rest("GET", `?${query}`, 400), {
+        error: "limit must be positive and offset nonnegative integers",
+      });
     }
+    assert.deepEqual(await rest("GET", "?status=invalid", 400), {
+      error: "unsupported task status",
+    });
   });
 
   test("capacity includes unassigned active tasks and blocks even inactive adds at the limit", async () => {
