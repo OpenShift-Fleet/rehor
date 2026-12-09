@@ -153,7 +153,10 @@ describe("cycle-run REST scenarios", { skip: process.env.CONTRACT_WRITES !== "1"
       (await list(`?task_id=${task_id}&instance_id=${encodeURIComponent(instance_id)}`)).items,
       [],
     );
-    assert.deepEqual((await list("?task_id=&instance_id=&cycle_type=")).items, all.items);
+    assert.deepEqual((await list("?instance_id=&cycle_type=")).items, all.items);
+    assert.deepEqual(await json("GET", `${path}?task_id=&instance_id=&cycle_type=`, 400), {
+      error: "task_id and run_id must be positive integers (task_id also accepts none)",
+    });
   });
 
   test("completion merges into the latest eligible check-in without changing its identity", async () => {
@@ -395,9 +398,12 @@ describe("cycle-run REST scenarios", { skip: process.env.CONTRACT_WRITES !== "1"
     assert.deepEqual(await json("GET", transcriptPath(missing), 404), {
       error: `Cycle run ${missing} not found`,
     });
+    assert.deepEqual(await json("GET", `${path}?task_id=no`, 400), {
+      error: "task_id and run_id must be positive integers (task_id also accepts none)",
+    });
     for (const [method, route, body] of [
       ["GET", transcriptPath("not-an-id")],
-      ...["task_id=no", "limit=", "limit=-1", "offset=-1", "offset=1.5"].map((query) => [
+      ...["limit=", "limit=-1", "offset=-1", "offset=1.5"].map((query) => [
         "GET",
         `${path}?${query}`,
       ]),
@@ -425,6 +431,7 @@ describe("cycle-run REST scenarios", { skip: process.env.CONTRACT_WRITES !== "1"
       ["POST", path, 201],
       ["POST", path, 500],
       ["GET", path, 200],
+      ["GET", path, 400],
       ["GET", path, 500],
       ["GET", `${path}/by-task`, 200],
       ["GET", `${path}/:id/transcript`, 404],

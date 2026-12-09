@@ -3,24 +3,34 @@ import type { Pool } from "pg";
 import { inTransaction } from "./db.js";
 import type { EventBus } from "./events.js";
 import { createLogger } from "./log.js";
-import { configureRawBodyRoutes, lastParam, queryParamsOf } from "./rest-routes.js";
+import {
+  configureRawBodyRoutes,
+  json,
+  lastParam,
+  positiveId,
+  QueryError,
+  queryParamsOf,
+} from "./rest-routes.js";
 import { AmbiguousTaskKeyError, archiveTask, lockTask, TaskArchiveError } from "./task-archive.js";
 import { activeStatuses, restoredStatus, type TaskRow, taskFields } from "./task-rows.js";
+import { searchTasks, validateTaskSearch } from "./task-search.js";
 import { isObject, pythonTruthy } from "./values.js";
 
 const logger = createLogger("bot_memory_server.api");
+const statuses = new Set([...activeStatuses, "paused", "done", "archived"]);
+const paginationError = "limit must be positive and offset nonnegative integers";
 
-function last(query: URLSearchParams, key: string): string | null {
-  return lastParam(query, key) ?? null;
+function last(query: URLSearchParams, key: string): string | undefined {
+  return lastParam(query, key);
 }
 
-function pageInt(value: string | null, fallback: bigint): bigint {
-  if (value === null) return fallback;
+function pageInt(value: string | undefined, fallback: bigint): bigint {
+  if (value === undefined) return fallback;
   const text = value.trim();
-  if (!/^[+-]?\d(?:_?\d)*$/.test(text)) throw new Error("Invalid pagination integer");
+  if (!/^[+-]?\d(?:_?\d)*$/.test(text)) throw new QueryError(paginationError);
   // Keep PG's signed int8 range, even when the value is too big for JS numbers.
   const int = BigInt(text.replaceAll("_", ""));
-  if (int < 0n || int > 9223372036854775807n) throw new Error("Invalid pagination range");
+  if (int < 0n || int > 9223372036854775807n) throw new QueryError(paginationError);
   return int;
 }
 
@@ -40,20 +50,36 @@ async function listTasks(pool: Pool, query: URLSearchParams) {
   const instance = last(query, "instance_id");
   const limit = pageInt(last(query, "limit"), 20n);
   const offset = pageInt(last(query, "offset"), 0n);
+  if (limit === 0n) throw new QueryError(paginationError);
+  const text = validateTaskSearch(last(query, "q"));
+  if ([status, exclude].some((value) => value && !statuses.has(value)))
+    throw new QueryError("unsupported task status");
+  const task = last(query, "task_id");
   const filters: string[] = [];
   const args: string[] = [];
+  if (task !== undefined) {
+    const id = positiveId(task, "task_id must be a positive task ID");
+    filters.push(`id = $${args.push(String(id))}`);
+  }
   if (status) filters.push(`status = $${args.push(status)}::task_status`);
-  else if (exclude) filters.push(`status != $${args.push(exclude)}::task_status`);
+  if (exclude && (text !== undefined || !status))
+    filters.push(`status != $${args.push(exclude)}::task_status`);
   if (instance) filters.push(`instance_id = $${args.push(instance)}`);
   const where = filters.length ? `WHERE ${filters.join(" AND ")}` : "";
   const order = status === "archived" ? "last_addressed" : "created_at";
-  const {
-    rows: [{ count: total }],
-  } = await pool.query<{ count: number }>(`SELECT COUNT(*) FROM tasks ${where}`, args);
-  const { rows } = await pool.query<TaskRow>(
-    `SELECT * FROM tasks ${where} ORDER BY ${order} DESC LIMIT $${args.push(String(limit))} OFFSET $${args.push(String(offset))}`,
-    args,
-  );
+  const { total, rows } =
+    text !== undefined
+      ? await searchTasks(pool, text, filters, args, order, limit, offset)
+      : await (async () => {
+          const {
+            rows: [{ count }],
+          } = await pool.query<{ count: number }>(`SELECT COUNT(*) FROM tasks ${where}`, args);
+          const { rows } = await pool.query<TaskRow>(
+            `SELECT * FROM tasks ${where} ORDER BY ${order} DESC, id DESC LIMIT $${args.push(String(limit))} OFFSET $${args.push(String(offset))}`,
+            args,
+          );
+          return { total: count, rows };
+        })();
   const notifications = new Map<string, Notification>();
   if (rows.length) {
     const { rows: found } = await pool.query<Notification & { external_key: string }>(
@@ -88,7 +114,14 @@ function pauseReason(raw: unknown): string {
 export function mountTaskRoutes(app: FastifyInstance, pool: Pool, bus: EventBus): void {
   app.register(async (routes) => {
     configureRawBodyRoutes(routes, (error) => logger.error("Task request failed", error));
-    routes.get("/api/tasks", (request) => listTasks(pool, queryParamsOf(request)));
+    routes.get("/api/tasks", async (request, reply) => {
+      try {
+        return json(reply, await listTasks(pool, queryParamsOf(request)));
+      } catch (error) {
+        if (error instanceof QueryError) return json(reply.code(400), { error: error.message });
+        throw error;
+      }
+    });
     routes.delete<{ Params: { "*": string } }>("/api/tasks/*", async (request, reply) => {
       const external_key = request.params["*"];
       if (!external_key) return reply.code(400).send({ error: "missing key" });
@@ -99,7 +132,12 @@ export function mountTaskRoutes(app: FastifyInstance, pool: Pool, bus: EventBus)
       const source = last(query, "source_type");
       if (source === "") return reply.code(400).send({ error: "source_type must not be empty" });
       try {
-        const { row, changed } = await archiveTask(pool, external_key, source, manual === "true");
+        const { row, changed } = await archiveTask(
+          pool,
+          external_key,
+          source ?? null,
+          manual === "true",
+        );
         if (changed) bus.publish("task_archived", { external_key, source_type: row.source_type });
         return { archived: true, external_key, task: restTask(row) };
       } catch (error) {
@@ -122,7 +160,7 @@ export function mountTaskRoutes(app: FastifyInstance, pool: Pool, bus: EventBus)
       const eligible = action === "pause" ? activeStatuses : [previous];
       try {
         const row = await inTransaction(pool, async (db) => {
-          const existing = await lockTask(db, external_key, source, eligible);
+          const existing = await lockTask(db, external_key, source ?? null, eligible);
           if (!existing || !eligible.includes(existing.status)) return;
           if (reason !== null) {
             const { rows } = await db.query<TaskRow>(
