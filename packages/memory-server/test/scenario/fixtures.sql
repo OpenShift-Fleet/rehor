@@ -1,4 +1,4 @@
--- Reports and Slack notifications are written by tools outside this port.
+-- Seed task outcome reports and historical notifications.
 INSERT INTO tasks (external_key, source_type, status, instance_id)
 VALUES ('staged-report', 'jira', 'done', 'scenario-fixtures'),
        ('rest-report', 'jira', 'done', 'scenario-fixtures'),
@@ -86,3 +86,21 @@ VALUES (-1, 'projection', 'Newest preset', 'First', NULL,
         (ARRAY[0.01::real, 0.25::real] || array_fill(0::real, ARRAY[382]))::vector, '2025-01-02 03:04:06+00', NULL),
        (-2, 'projection', 'Oldest preset', 'Second', ARRAY['projection'],
         (ARRAY[0.05::real, -0.25::real] || array_fill(0::real, ARRAY[382]))::vector, '2025-01-02 03:04:05+00', 'null');
+
+INSERT INTO slack_notifications (external_key, source_type, event_type, message, sent_at)
+VALUES ('integration-notify', 'jira', 'old', 'Expired', NOW() - INTERVAL '49 hours'),
+       ('integration-digest-old', 'digest', 'daily_digest', 'Historical', NOW() - INTERVAL '7 days');
+
+INSERT INTO tasks (external_key, source_type, status, title, repo, instance_id, artifacts, metadata, created_at)
+VALUES ('integration-open', 'manual', 'pr_open', 'Open PR', 'org/repo', 'integration-digest',
+        '[{"type":"pull_request","name":"PR #42","url":"https://example.test/pr/42"}]', '{}', NOW() - INTERVAL '3 days 1 hour'),
+       ('integration-changes', 'manual', 'pr_changes', NULL, 'org/repo', 'integration-digest',
+        '[]', '{"prs":[{"number":99,"url":"https://example.test/pr/99"}]}', NOW() - INTERVAL '1 day 1 hour'),
+       ('integration-done', 'manual', 'done', NULL, NULL, 'integration-digest', '[]', '{}', NOW());
+
+INSERT INTO slack_digest_queue (instance_id, jira_key, event_type, message)
+VALUES ('integration-digest', 'integration-queued', 'pr_created', 'Legacy queued message');
+
+INSERT INTO org_members (username, org, is_member, checked_at)
+VALUES ('stale-user', 'integration-org', true, NOW() - INTERVAL '25 hours'),
+       ('integration-bot[bot]', 'integration-org', false, NOW());

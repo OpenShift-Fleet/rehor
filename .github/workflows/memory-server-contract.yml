@@ -105,6 +105,7 @@ jobs:
           PGSQL_DATABASE: devbot_contract
           JIRA_URL: https://jira.example.test
           HF_HUB_OFFLINE: '1'
+          TRUSTED_BOT_ACCOUNTS: ' , Integration-Bot[bot] , '
         run: |
           READONLY_API_KEY=$(openssl rand -hex 32)
           export READONLY_API_KEY
@@ -193,6 +194,7 @@ jobs:
           MCP_STATELESS: '1'
           MCP_GOLDEN_SUBSET: '1'
           READONLY_API_KEY: contract-test-key
+          TRUSTED_BOT_ACCOUNTS: ' , Integration-Bot[bot] , '
         run: |
           node packages/memory-server/dist/main.js >"$RUNNER_TEMP/memory-server-ts.log" 2>&1 &
           server_pid=$!

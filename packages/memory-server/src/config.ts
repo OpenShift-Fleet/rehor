@@ -39,5 +39,19 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     debug: env.DEBUG === "true",
     staticDir: env.STATIC_DIR === undefined ? defaultStaticDir : resolve(env.STATIC_DIR),
     uploadMemoryPassword: env.UPLOAD_MEMORY_PASSWORD,
+    slackWebhookUrl: env.SLACK_WEBHOOK_URL,
+    kubearchiveToken: env.KUBEARCHIVE_TOKEN,
+    konfluxClusters: new Set(
+      (env.KONFLUX_ALLOWED_CLUSTERS ?? "stone-prd-rh01.pg1f.p1.openshiftapps.com")
+        .split(",")
+        .map((cluster) => cluster.trim().toLowerCase())
+        .filter(Boolean),
+    ),
+    trustedBotAccounts: new Set(
+      (env.TRUSTED_BOT_ACCOUNTS ?? "")
+        .split(",")
+        .map((account) => account.trim().toLowerCase())
+        .filter(Boolean),
+    ),
   };
 }
