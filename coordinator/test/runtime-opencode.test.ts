@@ -1027,11 +1027,9 @@ describe("OpenCode environment", () => {
       "if (result.error || result.status !== 0) { process.stderr.write(result.stderr || String(result.error)); process.exit(1); }",
       "process.stdout.write(result.stdout);",
     ].join("\n");
-    const paths = [
-      ".claude/skills/jira_mcp.py",
-      ".claude/skills/memory_mcp.py",
-      "bot/memory_mcp.py",
-    ].map((path) => join(TEST_WORKSPACE, "..", path));
+    const paths = [".claude/skills/jira_mcp.py", "bot/memory_mcp.py"].map((path) =>
+      join(TEST_WORKSPACE, "..", path),
+    );
     try {
       for (const [mode, token, expected] of [
         ["sandbox", marker, "authorized"],
@@ -1056,7 +1054,7 @@ describe("OpenCode environment", () => {
           encoding: "utf8",
         });
         expect(result.status, result.stderr).toBe(0);
-        expect(result.stdout.trim().split("\n")).toEqual([expected, expected, expected]);
+        expect(result.stdout.trim().split("\n")).toEqual([expected, expected]);
         expect(result.stdout + result.stderr).not.toContain("raw-secret");
       }
     } finally {

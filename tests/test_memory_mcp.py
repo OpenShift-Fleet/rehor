@@ -1,5 +1,8 @@
 import asyncio
 import json
+import subprocess
+import sys
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
@@ -94,3 +97,17 @@ def test_memory_call_preserves_empty_list_but_returns_none_on_failure(mcp_sessio
         runner.get_loop()
         assert memory_mcp.memory_call("task_list", {}) == []
         assert memory_mcp.memory_call("task_list", {}) is None
+
+
+def test_skill_memory_import_reexports_bot_client():
+    skills = Path(__file__).resolve().parents[1] / ".claude/skills"
+    script = (
+        "import sys\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "from memory_mcp import memory_call, memory_cleanup\n"
+        "from bot import memory_mcp\n"
+        "assert memory_call is memory_mcp.memory_call\n"
+        "assert memory_cleanup is memory_mcp.memory_cleanup\n"
+    )
+    # Exclude the working directory and the editable install from sys.path.
+    subprocess.run([sys.executable, "-I", "-S", "-c", script, str(skills)], check=True, timeout=10)
