@@ -218,6 +218,8 @@ interface FakeRuntimeOptions {
   cleanupTimeoutMs?: number;
   requestTimeoutMs?: number;
   reconciliationTimeoutMs?: number;
+  catalogReadinessTimeoutMs?: number;
+  rpcCall?: (input: unknown, request: { signal?: AbortSignal }) => Promise<unknown>;
 }
 type RequestCall = { input: Record<string, unknown>; signal?: AbortSignal };
 function fakeRuntime(options: FakeRuntimeOptions = {}) {
@@ -236,6 +238,7 @@ function fakeRuntime(options: FakeRuntimeOptions = {}) {
     active: [] as { signal?: AbortSignal }[],
     get: [] as RequestCall[],
     children: [] as RequestCall[],
+    rpc: [] as RequestCall[],
     factory: [] as { server: OpenCodeServerInfo; directory: string; environment: unknown }[],
   };
   const capture = (list: RequestCall[], input: unknown, request?: { signal?: AbortSignal }) => {
@@ -379,6 +382,13 @@ function fakeRuntime(options: FakeRuntimeOptions = {}) {
         };
       },
     },
+    rpc: {
+      call: async (input: Record<string, unknown>, request: { signal?: AbortSignal }) => {
+        capture(calls.rpc, input, request);
+        if (!options.rpcCall) throw new Error("unexpected catalog gate RPC call");
+        return options.rpcCall(input, request);
+      },
+    },
   } as unknown as OpenCodeClient;
   const clientFactory: OpenCodeClientFactory = (server, directory, environment) => {
     calls.factory.push({ server, directory, environment });
@@ -405,6 +415,7 @@ function fakeRuntime(options: FakeRuntimeOptions = {}) {
     cleanupTimeoutMs: options.cleanupTimeoutMs,
     requestTimeoutMs: options.requestTimeoutMs,
     reconciliationTimeoutMs: options.reconciliationTimeoutMs,
+    catalogReadinessTimeoutMs: options.catalogReadinessTimeoutMs,
   });
   return { calls, runtime, crashController, supervisor, client };
 }
@@ -3134,4 +3145,173 @@ describe("native V2 lifecycle smoke", () => {
     },
     30000,
   );
+});
+
+describe("OpenCode MCP catalog readiness gate", () => {
+  // Production PR-label stage shape: the generated wildcard grant
+  // mcp__bot-memory__* renders as the bot-memory_* permission allow plus the
+  // implicit CodeMode execute grant. Activation keys on the workflow id.
+  const gateConfig: Omit<OpenCodeConfigInput, "model"> = {
+    mcpServers: { "bot-memory": { type: "http", url: "http://127.0.0.1:1/mcp" } },
+    allowedTools: ["Read", "Task", "mcp__bot-memory__*"],
+  };
+  const gateRun: RehorRun = { ...runtimeRun, workflowId: "./workflows/pr-label" };
+  const gateReady = {
+    output: {
+      agent: "pr-label-runner",
+      execute: { available: true },
+      tools: [
+        { name: "bot-memory_task_add", registered: true, allowed: true, codemode: true },
+        { name: "bot-memory_task_check_capacity", registered: true, allowed: true, codemode: true },
+      ],
+    },
+  };
+  const gatePending = {
+    output: {
+      agent: "pr-label-runner",
+      execute: { available: true },
+      tools: [
+        { name: "bot-memory_task_add", registered: false, allowed: true, codemode: true },
+        { name: "bot-memory_task_check_capacity", registered: false, allowed: true, codemode: true },
+      ],
+    },
+  };
+
+  it("verifies the catalog before the work prompt and proceeds when ready", async () => {
+    const fake = await run(
+      {
+        config: gateConfig,
+        rpcCall: async (input) => {
+          const request = input as {
+            rpcID: string;
+            method: string;
+            input: { sessionID: string; tools: string[] };
+            location: { directory: string };
+          };
+          expect(request.rpcID).toBe("rehor-policy");
+          expect(request.method).toBe("verify_catalog");
+          expect(request.input.sessionID).toBe(ROOT);
+          expect(request.input.tools).toEqual([
+            "bot-memory_task_add",
+            "bot-memory_task_check_capacity",
+          ]);
+          expect(request.location.directory).toBe("/worktree");
+          return gateReady;
+        },
+        events: [started(), text("hello"), ended(), succeeded()],
+      },
+      gateRun,
+    );
+    expect(fake.calls.rpc.length).toBeGreaterThan(0);
+    expect(fake.calls.prompt.length).toBe(1);
+  });
+
+  it("does not send the work prompt while the catalog is still registering", async () => {
+    const fake = await run(
+      {
+        config: gateConfig,
+        catalogReadinessTimeoutMs: 60,
+        rpcCall: async () => gatePending,
+        events: [],
+      },
+      gateRun,
+    );
+    expect(fake.calls.rpc.length).toBeGreaterThan(1);
+    expect(fake.calls.prompt).toEqual([]);
+    const error = fake.events.find((value) => value.kind === "error");
+    expect(String(error?.payload.message)).toMatch(/catalog readiness gate/);
+    expect(fake.events.at(-1)?.kind).toBe("terminal");
+    expect(fake.events.find((value) => value.kind === "terminal")?.payload.state).toBe("failed");
+  });
+
+  it("fails immediately when permissions deny a registered required tool", async () => {
+    const fake = await run(
+      {
+        config: gateConfig,
+        catalogReadinessTimeoutMs: 500,
+        rpcCall: async () => ({
+          output: {
+            agent: "pr-label-runner",
+            execute: { available: true },
+            tools: [
+              { name: "bot-memory_task_add", registered: true, allowed: false, codemode: true },
+              { name: "bot-memory_task_check_capacity", registered: true, allowed: true, codemode: true },
+            ],
+          },
+        }),
+        events: [],
+      },
+      gateRun,
+    );
+    expect(fake.calls.rpc.length).toBe(1);
+    expect(fake.calls.prompt).toEqual([]);
+    const error = fake.events.find((value) => value.kind === "error");
+    expect(String(error?.payload.message)).toMatch(/denied required tools/);
+  });
+
+  it("retries transient RPC failures until the catalog verifies", async () => {
+    let attempts = 0;
+    const fake = await run(
+      {
+        config: gateConfig,
+        rpcCall: async () => {
+          attempts++;
+          if (attempts === 1) throw new Error("rpc.unavailable");
+          return gateReady;
+        },
+        events: [started(), text("hello"), ended(), succeeded()],
+      },
+      gateRun,
+    );
+    expect(attempts).toBe(2);
+    expect(fake.calls.rpc.length).toBe(2);
+    expect(fake.calls.prompt.length).toBe(1);
+  });
+
+  it("fails closed through the RPC when the workflow requires the gate and grants are missing", async () => {
+    let polled = 0;
+    const fake = await run(
+      {
+        // No bot-memory grants at all: the workflow still requires the gate,
+        // and the plugin truth (allowed=false) must fail the run, not skip it.
+        config: { mcpServers: { "bot-memory": { type: "http", url: "http://127.0.0.1:1/mcp" } } },
+        catalogReadinessTimeoutMs: 500,
+        rpcCall: async () => {
+          polled++;
+          return {
+            output: {
+              agent: "pr-label-runner",
+              execute: { available: false },
+              tools: [
+                { name: "bot-memory_task_add", registered: true, allowed: false, codemode: true },
+                { name: "bot-memory_task_check_capacity", registered: true, allowed: false, codemode: true },
+              ],
+            },
+          };
+        },
+        events: [],
+      },
+      gateRun,
+    );
+    expect(polled).toBe(1);
+    expect(fake.calls.prompt).toEqual([]);
+    expect(String(fake.events.find((value) => value.kind === "error")?.payload.message)).toMatch(
+      /denied required tools/,
+    );
+  });
+
+  it("never polls the RPC for unrelated workflows", async () => {
+    const fake = await run(
+      {
+        config: gateConfig,
+        rpcCall: async () => {
+          throw new Error("unexpected catalog gate RPC call");
+        },
+        events: [started(), text("hello"), ended(), succeeded()],
+      },
+      { ...runtimeRun, workflowId: "./workflows/onboarding" },
+    );
+    expect(fake.calls.rpc).toEqual([]);
+    expect(fake.calls.prompt.length).toBe(1);
+  });
 });

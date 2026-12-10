@@ -20,6 +20,7 @@ import {
   redactSensitiveText,
   stringValue,
 } from "../shared";
+import { catalogGateExpectedTools, verifyOpenCodeCatalogGate } from "./catalog-gate";
 import {
   buildOpenCodeEnvironment,
   createOpenCodeFetch,
@@ -55,6 +56,8 @@ export interface OpenCodeRuntimeOptions extends OpenCodeEnvironmentOptions {
   reconciliationTimeoutMs?: number;
   reconciliationMessageLimit?: number;
   requestTimeoutMs?: number;
+  /** Bounded wait for the effective MCP catalog before the first work prompt. */
+  catalogReadinessTimeoutMs?: number;
   cleanupTimeoutMs?: number;
   /** Immutable configuration rendered by the runtime factory for this run. */
   renderedConfig?: RenderedOpenCodeConfig;
@@ -87,6 +90,8 @@ interface RuntimeOutcome {
 }
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
+/** Covers native MCP connect plus the debounced tool registry reload. */
+const DEFAULT_CATALOG_READINESS_TIMEOUT_MS = 30_000;
 
 const CAPABILITIES: RuntimeCapabilities = {
   runtimeId: "opencode",
@@ -117,6 +122,7 @@ export class OpenCodeRuntime implements AgentRuntime {
   private readonly reconciliationTimeoutMs: number;
   private readonly reconciliationMessageLimit: number;
   private readonly requestTimeoutMs: number;
+  private readonly catalogReadinessTimeoutMs: number;
   private readonly cleanupTimeoutMs: number;
   private readonly clientFactory: OpenCodeClientFactory;
   private started = false;
@@ -136,6 +142,7 @@ export class OpenCodeRuntime implements AgentRuntime {
     this.reconciliationTimeoutMs = options.reconciliationTimeoutMs ?? 1_000;
     this.reconciliationMessageLimit = options.reconciliationMessageLimit ?? 100;
     this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    this.catalogReadinessTimeoutMs = options.catalogReadinessTimeoutMs ?? DEFAULT_CATALOG_READINESS_TIMEOUT_MS;
     this.cleanupTimeoutMs = options.cleanupTimeoutMs ?? this.reconciliationTimeoutMs;
     assertPositiveInteger(this.reconciliationTimeoutMs, "reconciliationTimeoutMs", "OpenCode");
     assertPositiveInteger(
@@ -144,6 +151,7 @@ export class OpenCodeRuntime implements AgentRuntime {
       "OpenCode",
     );
     assertPositiveInteger(this.requestTimeoutMs, "requestTimeoutMs", "OpenCode");
+    assertPositiveInteger(this.catalogReadinessTimeoutMs, "catalogReadinessTimeoutMs", "OpenCode");
     assertPositiveInteger(this.cleanupTimeoutMs, "cleanupTimeoutMs", "OpenCode");
     this.supervisor =
       options.supervisor?.(options.renderedConfig) ??
@@ -292,6 +300,22 @@ export class OpenCodeRuntime implements AgentRuntime {
         context.onPolicyNotice = (text: string): void => {
           void this.deliverPolicyNotice(active, text);
         };
+      }
+
+      // MCP registration is asynchronous in 2.1.2 and the effective catalog is
+      // not exposed over HTTP. The PR-label workflow verifies the bot-memory
+      // tools through the policy plugin RPC before its work prompt is admitted;
+      // a failed gate is a runtime error, not a run.
+      const catalogExpected = catalogGateExpectedTools(input.workflowId);
+      if (catalogExpected) {
+        await verifyOpenCodeCatalogGate({
+          call: (rpcInput, request) => client.rpc.call(rpcInput, request),
+          sessionId,
+          directory,
+          expected: catalogExpected,
+          signal: active.controller.signal,
+          timeoutMs: this.catalogReadinessTimeoutMs,
+        });
       }
 
       promptAttempted = true;

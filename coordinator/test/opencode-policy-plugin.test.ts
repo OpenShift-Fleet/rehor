@@ -4,6 +4,12 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Cause, Effect, Exit, Queue, Scope, Stream } from "effect";
 import { expect, it, vi } from "vitest";
+import {
+  CATALOG_GATE_RPC_ID,
+  CATALOG_GATE_RPC_METHOD,
+  catalogGateReady,
+  parseCatalogGateResult,
+} from "../src/runtimes/opencode/catalog-gate";
 import { renderOpenCodePolicyPlugin } from "../src/runtimes/opencode/policy-plugin";
 import { renderOpenCodeExternalDirectoryPolicies } from "../src/runtimes/opencode/render";
 
@@ -49,6 +55,7 @@ it.each([
             },
             tool: { hook: () => Effect.void, transform: () => Effect.void },
             event: { subscribe: () => Stream.empty },
+            rpc: { register: () => Effect.void },
           })
           .pipe(Scope.provide(scope)),
       );
@@ -212,6 +219,17 @@ async function bridgeFixture() {
       transform = callback;
     }),
   );
+  const sessionRecords = new Map<string, Record<string, unknown>>();
+  const agentRecords = new Map<string, Record<string, unknown>>();
+  const agentList: Record<string, unknown>[] = [];
+  let registryTools: Record<string, unknown>[] = [];
+  let rpcDefinition:
+    | {
+        readonly id: string;
+        readonly methods: Record<string, { input: unknown; output: unknown; errors?: unknown }>;
+      }
+    | undefined;
+  let rpcHandlers: Record<string, (input: unknown, callContext: unknown) => Effect.Effect<unknown, unknown>> | undefined;
   const scope = Effect.runSync(Scope.make());
   await Effect.runPromise(
     plugin
@@ -223,9 +241,31 @@ async function bridgeFixture() {
               hooks.set(name, callback);
             }),
           transform: transformRegistration,
+          list: () => Effect.succeed(registryTools),
+        },
+        session: {
+          get: (input: { sessionID: string }) => Effect.succeed(sessionRecords.get(input.sessionID)),
+        },
+        agent: {
+          // Native plugin host wraps both reads as {location, data}.
+          get: (input: { agentID: string }) =>
+            agentRecords.has(input.agentID)
+              ? Effect.succeed({ location: { directory: "/worktree" }, data: agentRecords.get(input.agentID) })
+              : Effect.fail(new Error(`Agent not found: ${input.agentID}`)),
+          list: () => Effect.succeed({ location: { directory: "/worktree" }, data: [...agentList] }),
         },
         event: {
           subscribe: () => Stream.fromQueue(events),
+        },
+        rpc: {
+          register: (
+            definition: NonNullable<typeof rpcDefinition>,
+            handlers: NonNullable<typeof rpcHandlers>,
+          ) =>
+            Effect.sync(() => {
+              rpcDefinition = definition;
+              rpcHandlers = handlers;
+            }),
         },
       })
       .pipe(Scope.provide(scope)),
@@ -306,6 +346,27 @@ async function bridgeFixture() {
     notifyEvent: (type: string, sessionID: string) =>
       Effect.runPromise(Queue.offer(events, { type, data: { sessionID } })),
     transformRegistration,
+    gate: {
+      definition: () => rpcDefinition,
+      setSession: (id: string, value: Record<string, unknown>) => sessionRecords.set(id, value),
+      setAgent: (id: string, value: Record<string, unknown>) => agentRecords.set(id, value),
+      setAgentList: (agents: Record<string, unknown>[]) => {
+        agentList.length = 0;
+        agentList.push(...agents);
+      },
+      setTools: (tools: Record<string, unknown>[]) => {
+        registryTools = tools;
+      },
+      verify: (input: unknown) =>
+        Effect.runPromise(
+          (rpcHandlers?.[CATALOG_GATE_RPC_METHOD] as (i: unknown, c: unknown) => Effect.Effect<unknown, unknown>)(
+            input,
+            {
+              error: (type: string, message: string, data?: unknown) => ({ type, message, data }),
+            },
+          ),
+        ),
+    },
     begin: (ctx: EvidenceContext) =>
       Effect.runPromise(hook("execute.before", { ...ctx, tool: "execute", input: {} })),
     beginNested: (ctx: EvidenceContext) =>
@@ -787,6 +848,161 @@ it("settles success only after native output validation and releases interrupted
     await fixture.call(tool, {}, child);
     expect((await fixture.end(child)).metadata.rehorCodeMode).toMatchObject({
       calls: [{ status: "completed" }],
+    });
+  } finally {
+    await fixture.close();
+  }
+});
+
+it("reports effective bot-memory tools and execute readiness for the selected agent", async () => {
+  const fixture = await bridgeFixture();
+  try {
+    fixture.gate.setSession("root", { agent: "build", permissions: [] });
+    fixture.gate.setAgent("build", {
+      permissions: [{ action: "execute", resource: "*", effect: "allow" }],
+    });
+    fixture.gate.setTools([
+      { id: "read", options: { codemode: false } },
+      { id: "bot-memory_task_add", options: {} },
+      { id: "bot-memory_task_check_capacity", options: { codemode: true } },
+    ]);
+    const definition = fixture.gate.definition();
+    expect(definition?.id).toBe(CATALOG_GATE_RPC_ID);
+    expect(Object.keys(definition?.methods ?? {})).toEqual([CATALOG_GATE_RPC_METHOD]);
+    const output = await fixture.gate.verify({
+      sessionID: "root",
+      tools: ["bot-memory_task_add", "bot-memory_task_check_capacity"],
+    });
+    const status = parseCatalogGateResult(output);
+    expect(status).toEqual({
+      agent: "build",
+      executeAvailable: true,
+      tools: [
+        { name: "bot-memory_task_add", registered: true, allowed: true, codemode: true },
+        { name: "bot-memory_task_check_capacity", registered: true, allowed: true, codemode: true },
+      ],
+    });
+    expect(
+      catalogGateReady(status, ["bot-memory_task_add", "bot-memory_task_check_capacity"]),
+    ).toBe(true);
+  } finally {
+    await fixture.close();
+  }
+});
+
+it("applies ordered agent and session wildcard rules and reports denials", async () => {
+  const fixture = await bridgeFixture();
+  try {
+    fixture.gate.setSession("root", {
+      agent: "plan",
+      permissions: [{ action: "bot-memory_*", resource: "*", effect: "deny" }],
+    });
+    fixture.gate.setAgent("plan", {
+      permissions: [
+        { action: "*", resource: "*", effect: "deny" },
+        { action: "bot-memory_task_add", resource: "*", effect: "allow" },
+      ],
+    });
+    fixture.gate.setTools([{ id: "bot-memory_task_add", options: {} }]);
+    const output = await fixture.gate.verify({
+      sessionID: "root",
+      tools: ["bot-memory_task_add", "bot-memory_task_check_capacity"],
+    });
+    const status = parseCatalogGateResult(output);
+    expect(status).toEqual({
+      agent: "plan",
+      executeAvailable: false,
+      tools: [
+        // The later session-wide wildcard deny overrides the agent's narrow allow.
+        { name: "bot-memory_task_add", registered: true, allowed: false, codemode: true },
+        { name: "bot-memory_task_check_capacity", registered: false, allowed: false, codemode: true },
+      ],
+    });
+    expect(
+      catalogGateReady(status, ["bot-memory_task_add", "bot-memory_task_check_capacity"]),
+    ).toBe(false);
+  } finally {
+    await fixture.close();
+  }
+});
+
+it("falls back to deny-all rows when the selected agent cannot be resolved", async () => {
+  const fixture = await bridgeFixture();
+  try {
+    // Session has no explicit agent and no loadable agent list: native
+    // selectedDefault() finds nothing and permission semantics use deny-all.
+    fixture.gate.setSession("root", {
+      permissions: [{ action: "execute", resource: "*", effect: "allow" }],
+    });
+    fixture.gate.setTools([{ id: "bot-memory_task_add", options: {} }]);
+    const output = await fixture.gate.verify({
+      sessionID: "root",
+      tools: ["bot-memory_task_add"],
+    });
+    expect(parseCatalogGateResult(output)).toEqual({
+      agent: "build",
+      // Native snapshot parity: the execute definition follows the rules
+      // alone, even with an empty effective inventory.
+      executeAvailable: true,
+      tools: [{ name: "bot-memory_task_add", registered: true, allowed: false, codemode: true }],
+    });
+  } finally {
+    await fixture.close();
+  }
+});
+
+it("resolves the configured default agent the way native Agent.select does", async () => {
+  const fixture = await bridgeFixture();
+  try {
+    // The pr-label profile sets default_agent pr-label-runner and the native
+    // Agent.list() places that selection first when no session agent exists.
+    fixture.gate.setSession("root", {});
+    fixture.gate.setAgentList([
+      {
+        id: "pr-label-runner",
+        permissions: [
+          { action: "subagent", resource: "*", effect: "deny" },
+          { action: "*", resource: "*", effect: "deny" },
+          { action: "bot-memory_*", resource: "*", effect: "allow" },
+          { action: "execute", resource: "*", effect: "allow" },
+        ],
+      },
+      { id: "build", permissions: [] },
+    ]);
+    fixture.gate.setTools([
+      { id: "bot-memory_task_add", options: {} },
+      { id: "bot-memory_task_check_capacity", options: {} },
+    ]);
+    const output = await fixture.gate.verify({
+      sessionID: "root",
+      tools: ["bot-memory_task_add", "bot-memory_task_check_capacity"],
+    });
+    const status = parseCatalogGateResult(output);
+    expect(status).toEqual({
+      agent: "pr-label-runner",
+      executeAvailable: true,
+      tools: [
+        { name: "bot-memory_task_add", registered: true, allowed: true, codemode: true },
+        { name: "bot-memory_task_check_capacity", registered: true, allowed: true, codemode: true },
+      ],
+    });
+    expect(
+      catalogGateReady(status, ["bot-memory_task_add", "bot-memory_task_check_capacity"]),
+    ).toBe(true);
+  } finally {
+    await fixture.close();
+  }
+});
+
+it("declares an RPC failure for unknown sessions instead of a ready status", async () => {
+  const fixture = await bridgeFixture();
+  try {
+    expect(
+      fixture.gate.definition()?.methods[CATALOG_GATE_RPC_METHOD]?.errors,
+    ).toHaveProperty("rehor.session_not_found");
+    await expect(fixture.gate.verify({ sessionID: "gone", tools: [] })).rejects.toMatchObject({
+      type: "rehor.session_not_found",
+      message: expect.stringContaining("gone"),
     });
   } finally {
     await fixture.close();
