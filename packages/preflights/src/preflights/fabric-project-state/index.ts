@@ -542,15 +542,19 @@ export const fabricProjectState = definePreflight({
         }
         operation = `read GitHub PR snapshot for ${controlKey}`;
         const pullRequests = await reads.prSnapshot(
-          control,
+          assessment.allowed_repos,
           children,
           implementationLabel,
           ctx.repos,
         );
-        const snapshot_hash = fingerprint(parentIssue, control, children, teamFieldId, comments, {
-          tickets: pullRequests,
-          errors: {},
-        });
+        const snapshot_hash = fingerprint(
+          parentIssue,
+          control,
+          children,
+          teamFieldId,
+          comments,
+          pullRequests,
+        );
         const planner_plan = currentPlannerPlan(
           plannerDocument?.data,
           controlKey,
@@ -638,8 +642,8 @@ export const fabricProjectState = definePreflight({
               comments,
               metadata?.processed_comment_ids,
             ),
-            open_pull_requests: pullRequests,
-            github_pr_errors: {},
+            open_pull_requests: pullRequests.tickets,
+            github_pr_errors: pullRequests.errors,
             ...assessment,
           });
         }

@@ -174,58 +174,72 @@ export function createProjectReads(proxy: ProxyWiring) {
     throw new Error(`GitHub PR list exceeded scan limit for ${repo}`);
   }
 
-  const prCache = new Map<string, PullRequest[]>();
+  const prCache = new Map<string, Promise<PullRequest[]>>();
   async function prSnapshot(
-    control: RecordData,
+    allowedRepositoryNames: readonly string[],
     children: readonly RecordData[],
     implementationLabel: string,
     repos: ProjectReposMap,
   ) {
-    const byRepo = new Map<string, Set<string>>();
-    const allowedRepos = new Set(
-      labels(control)
-        .filter(isPlanRepoLabel)
-        .map((label) => label.slice(5)),
-    );
+    const byRepo = new Map<string, { tickets: Set<string>; required: boolean }>();
+    const allowedRepos = new Set(allowedRepositoryNames);
     for (const child of children) {
       const childLabels = labels(child);
       const released = childLabels.includes(implementationLabel);
       const codeReview = statusName(child).trim().toLowerCase() === "code review";
       if (!released && !codeReview) continue;
       const childRepos = childLabels.filter(isPlanRepoLabel).map((label) => label.slice(5));
-      const candidates =
-        codeReview && childRepos.length === 0
-          ? [...allowedRepos].filter((name) => Object.hasOwn(repos, name))
-          : childRepos;
+      // Apply the same all-or-nothing rule as the Coordinator's PR action.
+      if (codeReview && childRepos.some((name) => !allowedRepos.has(name))) continue;
+      const fallback = codeReview && childRepos.length === 0;
+      const candidates = fallback ? allowedRepos : childRepos;
       for (const name of candidates) {
-        if (!released && (!allowedRepos.has(name) || !Object.hasOwn(repos, name))) continue;
-        const assigned = byRepo.get(name) ?? new Set();
-        assigned.add(issueKey(child));
-        byRepo.set(name, assigned);
+        let lookup = byRepo.get(name);
+        if (!lookup) {
+          lookup = { tickets: new Set(), required: false };
+          byRepo.set(name, lookup);
+        }
+        lookup.tickets.add(issueKey(child));
+        // Legacy lookups for explicitly assigned, released tickets are required.
+        if (released && !fallback) lookup.required = true;
       }
     }
     const tickets: Record<string, PullRequest[]> = {};
-    for (const name of sorted(byRepo.keys())) {
-      const keys = byRepo.get(name) ?? new Set<string>();
+    const errors = new Map<string, string>();
+    const lookups = [...byRepo].sort(([left], [right]) =>
+      left < right ? -1 : left > right ? 1 : 0,
+    );
+    for (const [name, { tickets: keys, required }] of lookups) {
       for (const key of keys) tickets[key] ??= [];
       const entry = Object.hasOwn(repos, name) ? repos[name] : undefined;
       const upstream = text(entry?.upstream) || text(entry?.url);
+      if (
+        entry?.host === "gitlab" ||
+        /^https:\/\/(gitlab\.com|gitlab\.cee\.redhat\.com)\//.test(upstream)
+      )
+        continue;
       const match = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?$/.exec(
         upstream,
       );
-      if (!match) {
-        if (/^https:\/\/(gitlab\.com|gitlab\.cee\.redhat\.com)\//.test(upstream)) continue;
-        throw new Error(
-          `Missing or unsupported upstream for handed-off repo ${name || "(empty label)"}`,
-        );
-      }
-      if (match.slice(1).some((part) => part === "." || part === ".."))
-        throw new Error("Invalid GitHub upstream path");
-      const repo = `${match[1]}/${match[2]}`;
-      let prs = prCache.get(repo);
-      if (!prs) {
-        prs = await openPulls(repo);
-        prCache.set(repo, prs);
+      let prs: PullRequest[];
+      try {
+        if (!match)
+          throw new Error(
+            `Missing or unsupported upstream for ${required ? "handed-off " : ""}repo ${name || "(empty label)"}`,
+          );
+        if (match.slice(1).some((part) => part === "." || part === ".."))
+          throw new Error("Invalid GitHub upstream path");
+        const repo = `${match[1]}/${match[2]}`;
+        let pending = prCache.get(repo);
+        if (!pending) {
+          pending = openPulls(repo);
+          prCache.set(repo, pending);
+        }
+        prs = await pending;
+      } catch (error) {
+        if (required) throw error;
+        errors.set(name, readError(error));
+        continue;
       }
       for (const key of keys) {
         const marker = new RegExp(`(?<![A-Za-z0-9])\\[${key}\\](?![A-Za-z0-9])`, "i");
@@ -235,7 +249,7 @@ export function createProjectReads(proxy: ProxyWiring) {
     for (const prs of Object.values(tickets)) {
       prs.sort((a, b) => (a.repo < b.repo ? -1 : a.repo > b.repo ? 1 : a.number - b.number));
     }
-    return tickets;
+    return { tickets, errors: Object.fromEntries(errors) };
   }
 
   return { search, issue, comments, prSnapshot, botAccountId };
