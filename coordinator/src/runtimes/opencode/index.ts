@@ -1,3 +1,4 @@
+export * from "./catalog-gate";
 export * from "./environment";
 export { OpenCodeProcessLeakError } from "./process-leak-error";
 export * from "./process-supervisor";
