@@ -925,6 +925,72 @@ test("a publication-blocked Planner request stays quiet until new user input arr
   });
 });
 
+test("an old input-bound Jira receipt does not acknowledge a refreshed planner draft", async () => {
+  const children = [handedOff, ticket(4), blockedByOtherTeam];
+  const document = plannerTaskDocument(children);
+  const olderInput = "a".repeat(64);
+  const currentInput = "b".repeat(64);
+  const oldReceipt = plannerReceiptComment("19", "12", `Planner publication input: ${olderInput}`);
+  const newReceipt = plannerReceiptComment(
+    "20",
+    "12",
+    `Planner publication input: ${currentInput}`,
+  );
+  const options = {
+    children,
+    tasks: [task("older-state")],
+    comments: [plannerCommand("12"), oldReceipt],
+  };
+  const draft = await run({
+    ...options,
+    taskDocuments: {
+      [control.key]: { ...document, data: { ...document.data, status: "mapping" } },
+    },
+  });
+  assert.equal(draft.status, "start", draft.content);
+  assert.equal(JSON.parse(draft.content).planner.comment_id, "12");
+
+  const ready = await run({
+    ...options,
+    comments: [...options.comments, newReceipt],
+    taskDocuments: {
+      [control.key]: { ...document, data: { ...document.data, publication_input: currentInput } },
+    },
+  });
+  const coordinated = project(ready);
+  assert.equal(coordinated.planner_plan.comment_id, "20");
+});
+
+test("a prepared plan with a matching Jira receipt recovers before a newer Planner command", async () => {
+  const children = [handedOff, ticket(4), blockedByOtherTeam];
+  const document = plannerTaskDocument(children);
+  const input = "a".repeat(64);
+  const earlier = plannerCommand("12");
+  const receipt = plannerReceiptComment("20", "12", `Planner publication input: ${input}`);
+  const newer = plannerCommand("21", "/coord plan check the new scope");
+  const prepared = {
+    ...document.data,
+    status: "prepared",
+    published_comment_id: null,
+    publication_input: input,
+  };
+  const route = async (data, jiraReceipt = receipt) => {
+    const result = await run({
+      children,
+      tasks: [task("planner-task")],
+      comments: [earlier, jiraReceipt, newer],
+      taskDocuments: { [control.key]: { ...document, data } },
+    });
+    assert.equal(result.status, "start", result.content);
+    return JSON.parse(result.content).planner.comment_id;
+  };
+
+  assert.equal(await route(prepared), "12");
+  assert.equal(await route({ ...prepared, status: "published", published_comment_id: "20" }), "21");
+  assert.equal(await route({ ...prepared, publication_input: "b".repeat(64) }), "21");
+  assert.equal(await route(prepared, { ...receipt, author: { accountId: "human-user" } }), "21");
+});
+
 test("fresh Coordinator feedback still runs for a publication-blocked Planner task", async () => {
   const requestId = "12";
   const result = await run({
@@ -1031,16 +1097,15 @@ test("identical failed planner request is paced until the window, a new comment,
     parent_key: parentKey,
     comment_id: "12",
   });
-  // A new human planner command on the control ticket wakes immediately
-  // even inside the fresh window (the oldest unanswered request is still
-  // routed; the new comment id changes the retry fingerprint).
+  // A new human planner command supersedes the earlier request and wakes
+  // immediately even inside the fresh window.
   const rerequested = await scan({
     comments: [plannerCommand("12"), plannerCommand("15")],
   });
   assert.deepEqual(JSON.parse(rerequested.content).planner, {
     control_key: control.key,
     parent_key: parentKey,
-    comment_id: "12",
+    comment_id: "15",
   });
   // A different pending request comment id is a different signal entirely.
   // The receipt moves this control to the document-checked route, so the
