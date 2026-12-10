@@ -3172,7 +3172,12 @@ describe("OpenCode MCP catalog readiness gate", () => {
       execute: { available: true },
       tools: [
         { name: "bot-memory_task_add", registered: false, allowed: true, codemode: true },
-        { name: "bot-memory_task_check_capacity", registered: false, allowed: true, codemode: true },
+        {
+          name: "bot-memory_task_check_capacity",
+          registered: false,
+          allowed: true,
+          codemode: true,
+        },
       ],
     },
   };
@@ -3235,7 +3240,12 @@ describe("OpenCode MCP catalog readiness gate", () => {
             execute: { available: true },
             tools: [
               { name: "bot-memory_task_add", registered: true, allowed: false, codemode: true },
-              { name: "bot-memory_task_check_capacity", registered: true, allowed: true, codemode: true },
+              {
+                name: "bot-memory_task_check_capacity",
+                registered: true,
+                allowed: true,
+                codemode: true,
+              },
             ],
           },
         }),
@@ -3284,7 +3294,12 @@ describe("OpenCode MCP catalog readiness gate", () => {
               execute: { available: false },
               tools: [
                 { name: "bot-memory_task_add", registered: true, allowed: false, codemode: true },
-                { name: "bot-memory_task_check_capacity", registered: true, allowed: false, codemode: true },
+                {
+                  name: "bot-memory_task_check_capacity",
+                  registered: true,
+                  allowed: false,
+                  codemode: true,
+                },
               ],
             },
           };

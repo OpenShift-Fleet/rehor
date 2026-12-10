@@ -229,7 +229,9 @@ async function bridgeFixture() {
         readonly methods: Record<string, { input: unknown; output: unknown; errors?: unknown }>;
       }
     | undefined;
-  let rpcHandlers: Record<string, (input: unknown, callContext: unknown) => Effect.Effect<unknown, unknown>> | undefined;
+  let rpcHandlers:
+    | Record<string, (input: unknown, callContext: unknown) => Effect.Effect<unknown, unknown>>
+    | undefined;
   const scope = Effect.runSync(Scope.make());
   await Effect.runPromise(
     plugin
@@ -244,15 +246,20 @@ async function bridgeFixture() {
           list: () => Effect.succeed(registryTools),
         },
         session: {
-          get: (input: { sessionID: string }) => Effect.succeed(sessionRecords.get(input.sessionID)),
+          get: (input: { sessionID: string }) =>
+            Effect.succeed(sessionRecords.get(input.sessionID)),
         },
         agent: {
           // Native plugin host wraps both reads as {location, data}.
           get: (input: { agentID: string }) =>
             agentRecords.has(input.agentID)
-              ? Effect.succeed({ location: { directory: "/worktree" }, data: agentRecords.get(input.agentID) })
+              ? Effect.succeed({
+                  location: { directory: "/worktree" },
+                  data: agentRecords.get(input.agentID),
+                })
               : Effect.fail(new Error(`Agent not found: ${input.agentID}`)),
-          list: () => Effect.succeed({ location: { directory: "/worktree" }, data: [...agentList] }),
+          list: () =>
+            Effect.succeed({ location: { directory: "/worktree" }, data: [...agentList] }),
         },
         event: {
           subscribe: () => Stream.fromQueue(events),
@@ -357,15 +364,15 @@ async function bridgeFixture() {
       setTools: (tools: Record<string, unknown>[]) => {
         registryTools = tools;
       },
-      verify: (input: unknown) =>
-        Effect.runPromise(
-          (rpcHandlers?.[CATALOG_GATE_RPC_METHOD] as (i: unknown, c: unknown) => Effect.Effect<unknown, unknown>)(
-            input,
-            {
-              error: (type: string, message: string, data?: unknown) => ({ type, message, data }),
-            },
-          ),
-        ),
+      verify: (input: unknown) => {
+        const handler = rpcHandlers?.[CATALOG_GATE_RPC_METHOD];
+        if (handler === undefined) throw new Error("catalog gate RPC was not registered");
+        return Effect.runPromise(
+          handler(input, {
+            error: (type: string, message: string, data?: unknown) => ({ type, message, data }),
+          }),
+        );
+      },
     },
     begin: (ctx: EvidenceContext) =>
       Effect.runPromise(hook("execute.before", { ...ctx, tool: "execute", input: {} })),
@@ -915,7 +922,12 @@ it("applies ordered agent and session wildcard rules and reports denials", async
       tools: [
         // The later session-wide wildcard deny overrides the agent's narrow allow.
         { name: "bot-memory_task_add", registered: true, allowed: false, codemode: true },
-        { name: "bot-memory_task_check_capacity", registered: false, allowed: false, codemode: true },
+        {
+          name: "bot-memory_task_check_capacity",
+          registered: false,
+          allowed: false,
+          codemode: true,
+        },
       ],
     });
     expect(
@@ -997,9 +1009,9 @@ it("resolves the configured default agent the way native Agent.select does", asy
 it("declares an RPC failure for unknown sessions instead of a ready status", async () => {
   const fixture = await bridgeFixture();
   try {
-    expect(
-      fixture.gate.definition()?.methods[CATALOG_GATE_RPC_METHOD]?.errors,
-    ).toHaveProperty("rehor.session_not_found");
+    expect(fixture.gate.definition()?.methods[CATALOG_GATE_RPC_METHOD]?.errors).toHaveProperty(
+      "rehor.session_not_found",
+    );
     await expect(fixture.gate.verify({ sessionID: "gone", tools: [] })).rejects.toMatchObject({
       type: "rehor.session_not_found",
       message: expect.stringContaining("gone"),

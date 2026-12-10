@@ -171,29 +171,26 @@ async function startFixture(options: {
         };
       } else if (body.method === "tools/list") {
         if (options.neverAnswer) return; // hold the request open forever
-        const timer = setTimeout(
-          () => {
-            state.mcp.toolsListAnswered++;
-            response.writeHead(200, { "content-type": "application/json" });
-            response.end(
-              JSON.stringify({
-                jsonrpc: "2.0",
-                id: body.id,
-                result: {
-                  tools: [TASK_ADD, TASK_CHECK_CAPACITY].map((name) => ({
-                    name,
-                    description: `catalog race synthetic ${MCP_SERVER} ${name}`,
-                    inputSchema: {
-                      type: "object",
-                      properties: { query: { type: "string" } },
-                    },
-                  })),
-                },
-              }),
-            );
-          },
-          options.toolsListDelayMs,
-        );
+        const timer = setTimeout(() => {
+          state.mcp.toolsListAnswered++;
+          response.writeHead(200, { "content-type": "application/json" });
+          response.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: body.id,
+              result: {
+                tools: [TASK_ADD, TASK_CHECK_CAPACITY].map((name) => ({
+                  name,
+                  description: `catalog race synthetic ${MCP_SERVER} ${name}`,
+                  inputSchema: {
+                    type: "object",
+                    properties: { query: { type: "string" } },
+                  },
+                })),
+              },
+            }),
+          );
+        }, options.toolsListDelayMs);
         response.on("close", () => clearTimeout(timer));
         return;
       } else if (body.method === "tools/call") {
@@ -222,11 +219,9 @@ async function startFixture(options: {
     const capture: FixtureCapture = {
       isWorkPrompt: messages.includes(WORK_PROMPT),
       toolsListAnsweredAtCapture: state.mcp.toolsListAnswered,
-      publishesTaskAdd:
-        instruction(TASK_ADD) || toolNames.includes(`bot-memory_${TASK_ADD}`),
+      publishesTaskAdd: instruction(TASK_ADD) || toolNames.includes(`bot-memory_${TASK_ADD}`),
       publishesTaskCheckCapacity:
-        instruction(TASK_CHECK_CAPACITY) ||
-        toolNames.includes(`bot-memory_${TASK_CHECK_CAPACITY}`),
+        instruction(TASK_CHECK_CAPACITY) || toolNames.includes(`bot-memory_${TASK_CHECK_CAPACITY}`),
       executeExposed: toolNames.includes("execute"),
     };
     state.provider.captures.push(capture);

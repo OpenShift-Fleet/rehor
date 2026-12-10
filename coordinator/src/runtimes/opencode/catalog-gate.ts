@@ -91,7 +91,9 @@ export function parseCatalogGateResult(value: unknown): CatalogGateResult {
     throw new OpenCodeCatalogGateError("OpenCode catalog gate returned a malformed status");
   }
   if (!Array.isArray(root.tools)) {
-    throw new OpenCodeCatalogGateError("OpenCode catalog gate returned a malformed tool status list");
+    throw new OpenCodeCatalogGateError(
+      "OpenCode catalog gate returned a malformed tool status list",
+    );
   }
   const tools: CatalogGateToolStatus[] = [];
   for (const item of root.tools) {
@@ -204,7 +206,7 @@ export async function verifyOpenCodeCatalogGate(options: {
         deadline,
         "OpenCode catalog gate RPC",
       );
-    } catch (error) {
+    } catch {
       // The RPC appears only after the policy plugin's effect registers it and
       // one slow MCP connection can delay tool registration; retry transient
       // failures within the gate's own deadline. Caller aborts propagate.

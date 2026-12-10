@@ -142,7 +142,8 @@ export class OpenCodeRuntime implements AgentRuntime {
     this.reconciliationTimeoutMs = options.reconciliationTimeoutMs ?? 1_000;
     this.reconciliationMessageLimit = options.reconciliationMessageLimit ?? 100;
     this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
-    this.catalogReadinessTimeoutMs = options.catalogReadinessTimeoutMs ?? DEFAULT_CATALOG_READINESS_TIMEOUT_MS;
+    this.catalogReadinessTimeoutMs =
+      options.catalogReadinessTimeoutMs ?? DEFAULT_CATALOG_READINESS_TIMEOUT_MS;
     this.cleanupTimeoutMs = options.cleanupTimeoutMs ?? this.reconciliationTimeoutMs;
     assertPositiveInteger(this.reconciliationTimeoutMs, "reconciliationTimeoutMs", "OpenCode");
     assertPositiveInteger(

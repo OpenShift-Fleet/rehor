@@ -1,4 +1,8 @@
 import { describe, expect, it } from "vitest";
+import type {
+  OpenCodeCatalogGateCall,
+  OpenCodeCatalogGateRpcInput,
+} from "../src/runtimes/opencode/catalog-gate";
 import {
   CATALOG_GATE_MCP_TOOLS,
   CATALOG_GATE_RPC_ID,
@@ -10,19 +14,16 @@ import {
   parseCatalogGateResult,
   verifyOpenCodeCatalogGate,
 } from "../src/runtimes/opencode/catalog-gate";
-import type {
-  OpenCodeCatalogGateCall,
-  OpenCodeCatalogGateRpcInput,
-} from "../src/runtimes/opencode/catalog-gate";
 
 const READY_TOOLS = [
   { name: CATALOG_GATE_MCP_TOOLS[0], registered: true, allowed: true, codemode: true },
   { name: CATALOG_GATE_MCP_TOOLS[1], registered: true, allowed: true, codemode: true },
 ];
 
-function fakeCall(
-  responses: ((_: OpenCodeCatalogGateRpcInput) => Promise<unknown>)[],
-): { call: OpenCodeCatalogGateCall; inputs: OpenCodeCatalogGateRpcInput[] } {
+function fakeCall(responses: ((_: OpenCodeCatalogGateRpcInput) => Promise<unknown>)[]): {
+  call: OpenCodeCatalogGateCall;
+  inputs: OpenCodeCatalogGateRpcInput[];
+} {
   const inputs: OpenCodeCatalogGateRpcInput[] = [];
   const call: OpenCodeCatalogGateCall = async (input) => {
     inputs.push(input);
@@ -89,11 +90,15 @@ describe("catalogGateReady", () => {
   });
 
   it("rejects a missing execute definition", () => {
-    expect(catalogGateReady(parseCatalogGateResult(status(READY_TOOLS, false)), expected)).toBe(false);
+    expect(catalogGateReady(parseCatalogGateResult(status(READY_TOOLS, false)), expected)).toBe(
+      false,
+    );
   });
 
   it("rejects unpublished tools", () => {
-    const tools = READY_TOOLS.map((row, index) => (index === 0 ? { ...row, registered: false } : row));
+    const tools = READY_TOOLS.map((row, index) =>
+      index === 0 ? { ...row, registered: false } : row,
+    );
     expect(catalogGateReady(parseCatalogGateResult(status(tools)), expected)).toBe(false);
   });
 
@@ -143,23 +148,31 @@ describe("verifyOpenCodeCatalogGate", () => {
 
   it("fails immediately when a registered tool is denied", async () => {
     const { call, inputs } = fakeCall([
-      async () => status(READY_TOOLS.map((row, index) => (index === 0 ? { ...row, allowed: false } : row))),
+      async () =>
+        status(READY_TOOLS.map((row, index) => (index === 0 ? { ...row, allowed: false } : row))),
     ]);
-    await expect(verifyOpenCodeCatalogGate({ ...base, call })).rejects.toThrow(/denied required tools/);
+    await expect(verifyOpenCodeCatalogGate({ ...base, call })).rejects.toThrow(
+      /denied required tools/,
+    );
     expect(inputs).toHaveLength(1);
   });
 
   it("fails immediately when a registered tool is direct-only", async () => {
     const { call, inputs } = fakeCall([
-      async () => status(READY_TOOLS.map((row, index) => (index === 0 ? { ...row, codemode: false } : row))),
+      async () =>
+        status(READY_TOOLS.map((row, index) => (index === 0 ? { ...row, codemode: false } : row))),
     ]);
-    await expect(verifyOpenCodeCatalogGate({ ...base, call })).rejects.toThrow(/denied required tools/);
+    await expect(verifyOpenCodeCatalogGate({ ...base, call })).rejects.toThrow(
+      /denied required tools/,
+    );
     expect(inputs).toHaveLength(1);
   });
 
   it("fails immediately once every expected tool is effective but execute is denied", async () => {
     const { call, inputs } = fakeCall([async () => status(READY_TOOLS, false)]);
-    await expect(verifyOpenCodeCatalogGate({ ...base, call })).rejects.toThrow(/denied required tools/);
+    await expect(verifyOpenCodeCatalogGate({ ...base, call })).rejects.toThrow(
+      /denied required tools/,
+    );
     expect(inputs).toHaveLength(1);
   });
 
@@ -184,7 +197,9 @@ describe("verifyOpenCodeCatalogGate", () => {
     const { call } = fakeCall([
       (_input) =>
         new Promise((_, reject) => {
-          controller.signal.addEventListener("abort", () => reject(controller.signal.reason), { once: true });
+          controller.signal.addEventListener("abort", () => reject(controller.signal.reason), {
+            once: true,
+          });
         }),
     ]);
     const pending = verifyOpenCodeCatalogGate({ ...base, call, signal: controller.signal });
