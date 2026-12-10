@@ -72,51 +72,6 @@ test("MCP tools/list matches the agent-facing golden", async () => {
   assert.deepEqual(JSON.parse(json), JSON.parse(readFileSync(golden, "utf8")));
 });
 
-test("MCP tools/list matches the golden subset", {
-  skip: process.env.MCP_GOLDEN_SUBSET !== "1",
-}, async () => {
-  const expected = new Map(
-    JSON.parse(readFileSync(golden, "utf8")).map((tool) => [tool.name, tool]),
-  );
-  const { tools } = await client.listTools();
-  const names = new Set(tools.map((tool) => tool.name));
-  for (const name of [
-    "bot_status_update",
-    "check_org_member",
-    "konflux_get_build_logs",
-    "memory_delete",
-    "memory_list",
-    "memory_search",
-    "memory_store",
-    "progress_load",
-    "progress_store",
-    "slack_notify",
-    "slack_send_digest",
-    "store_org_member",
-    "task_add",
-    "task_check_capacity",
-    "task_document_create",
-    "task_document_delete",
-    "task_document_get",
-    "task_document_list",
-    "task_document_update",
-    "task_get",
-    "task_list",
-    "task_outcome_report",
-    "task_remove",
-    "task_update",
-  ]) {
-    assert.ok(names.has(name), `${name} is missing`);
-  }
-  for (const tool of tools) {
-    assert.deepEqual(
-      JSON.parse(JSON.stringify(normalizeTool(tool))),
-      expected.get(tool.name),
-      tool.name,
-    );
-  }
-});
-
 for (const [name, request, status] of [
   [
     "invalid tool argument",
@@ -160,9 +115,7 @@ for (const [name, request, status] of [
   });
 }
 
-test("MCP stateless 2026-07-28 tools/list", {
-  skip: process.env.MCP_STATELESS !== "1",
-}, async () => {
+test("MCP stateless 2026-07-28 tools/list", async () => {
   const revision = "2026-07-28";
   const stateless = new Client(
     { name: "memory-server-contract", version: "0.0.0" },

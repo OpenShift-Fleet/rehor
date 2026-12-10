@@ -27,6 +27,7 @@
       }
     },
     "contract": {
+      "description": "Check a running TypeScript memory server against its public HTTP and MCP contract.",
       "executor": "nx:run-commands",
       "cache": false,
       "options": {

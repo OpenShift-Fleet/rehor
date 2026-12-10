@@ -13,6 +13,7 @@ export async function connect(headers) {
   });
   await client.connect(transport);
   return {
+    listTools: () => client.listTools(),
     call: (name, args, timeout = 3000) =>
       client.callTool({ name, arguments: args }, undefined, { timeout }),
     async raw(body, headers = {}) {

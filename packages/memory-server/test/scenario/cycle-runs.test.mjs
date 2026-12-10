@@ -389,7 +389,7 @@ describe("cycle-run REST scenarios", { skip: process.env.CONTRACT_WRITES !== "1"
     assert.match(result.error, /^Decompression failed: .+$/);
   });
 
-  test("returns Python's errors without creating rows or emitting successful write events", async () => {
+  test("rejects invalid requests without creating rows or emitting successful write events", async () => {
     const instance_id = "cycle-errors";
     const missing = "002147483647";
     assert.deepEqual(await json("GET", transcriptPath(missing), 404), {

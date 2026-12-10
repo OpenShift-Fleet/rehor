@@ -25,9 +25,13 @@ spec:
   - name: output-image
     value: quay.io/redhat-user-workloads/hcc-platex-services-tenant/hcc-platex-services/platform-frontend-ai-dev-memory-server:{{revision}}
   - name: dockerfile
-    value: memory-server/Dockerfile
+    value: packages/memory-server/Containerfile
   - name: path-context
     value: .
+  - name: hermetic
+    value: "false"
+  - name: prefetch-input
+    value: '{"type": "npm", "path": "."}'
   pipelineSpec:
     description: |
       This pipeline is ideal for building container images from a Containerfile while reducing network traffic.
@@ -545,7 +549,7 @@ spec:
         - ReadWriteOnce
         resources:
           requests:
-            storage: 1Gi
+            storage: 4Gi
       status: {}
   - name: git-auth
     secret:

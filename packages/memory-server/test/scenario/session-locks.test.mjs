@@ -125,7 +125,7 @@ describe("session lock scenarios", { skip: process.env.CONTRACT_WRITES !== "1" }
     });
   });
 
-  test("validation matches Python messages and precedence without writing locks or events", async () => {
+  test("validates fields in order without writing locks or events", async () => {
     const keyError = "key must be a string of 1..512 characters";
     const holderError = "holder must be a string of 1..256 characters";
     const ttlError = "ttl_seconds must be an integer between 1 and 86400";
