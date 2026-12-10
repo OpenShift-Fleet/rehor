@@ -1,0 +1,61 @@
+# Build stages write to /app as root; only the non-root final stage is shipped.
+FROM --platform=$BUILDPLATFORM registry.access.redhat.com/ubi9/nodejs-22@sha256:9939252c87bdca536a0e908841464484b9db7f9ec37a90cc3e951f98a8a83bc8 AS dashboard
+# hadolint ignore=DL3002
+USER 0
+WORKDIR /app/dashboard
+COPY dashboard/package.json dashboard/package-lock.json ./
+RUN npm ci --prefer-offline --no-audit
+COPY dashboard/index.html dashboard/tsconfig.json dashboard/vite.config.ts ./
+COPY dashboard/src/ ./src/
+COPY dashboard/e2e/ ./e2e/
+COPY dashboard/public/ ./public/
+COPY shared/ /app/shared/
+RUN npm run build
+
+FROM --platform=$BUILDPLATFORM registry.access.redhat.com/ubi9/nodejs-22@sha256:9939252c87bdca536a0e908841464484b9db7f9ec37a90cc3e951f98a8a83bc8 AS builder
+# hadolint ignore=DL3002
+USER 0
+WORKDIR /app
+ARG NPM_CONFIG_OFFLINE=false
+ENV NX_DAEMON=false
+COPY package.json package-lock.json nx.json ./
+COPY packages/memory-server/package.json packages/memory-server/project.json packages/memory-server/tsconfig.json packages/memory-server/
+RUN npm ci --workspace=@rehor/memory-server --include-workspace-root --prefer-offline --no-audit --ignore-scripts
+COPY packages/memory-server/src/ packages/memory-server/src/
+RUN npm exec --offline -- nx run @rehor/memory-server:build --skip-nx-cache --output-style=static
+COPY packages/memory-server/scripts/fetch-model.mjs packages/memory-server/scripts/model-manifest.json packages/memory-server/scripts/
+RUN node packages/memory-server/scripts/fetch-model.mjs
+
+FROM registry.access.redhat.com/ubi9/nodejs-22@sha256:9939252c87bdca536a0e908841464484b9db7f9ec37a90cc3e951f98a8a83bc8 AS dependencies
+# hadolint ignore=DL3002
+USER 0
+WORKDIR /app
+ARG NPM_CONFIG_OFFLINE=false
+COPY package.json package-lock.json ./
+COPY packages/memory-server/package.json packages/memory-server/
+RUN npm ci --workspace=@rehor/memory-server --omit=dev --prefer-offline --no-audit --ignore-scripts
+# Node inference needs only its target CPU binding, not other native platforms or browser WASM.
+RUN set -eu; \
+    native=node_modules/onnxruntime-node/bin/napi-v6; \
+    arch=$(node -p process.arch); \
+    test -f "$native/linux/$arch/onnxruntime_binding.node"; \
+    rm -rf "$native/darwin" "$native/win32"; \
+    find "$native/linux" -mindepth 1 -maxdepth 1 ! -name "$arch" -exec rm -rf {} +; \
+    find "$native/linux/$arch" -type f \( -name '*cuda*' -o -name '*tensorrt*' \) -delete; \
+    find node_modules/onnxruntime-web -type f -name '*.wasm' -delete
+
+FROM registry.access.redhat.com/ubi9/nodejs-22-minimal@sha256:4198b372d566c8a2ae3fffdcf24712390c3ad9c2177c2bf0f3c04dc63b0ea3c1
+USER 0
+WORKDIR /app
+COPY --from=dependencies --chown=1001:0 /app/node_modules/ ./node_modules/
+COPY --from=dependencies --chown=1001:0 /app/packages/memory-server/ ./packages/memory-server/
+COPY --from=builder --chown=1001:0 /app/packages/memory-server/dist/ ./packages/memory-server/dist/
+COPY --from=builder --chown=1001:0 /app/packages/memory-server/model/ ./packages/memory-server/model/
+COPY --chown=1001:0 memory-server/bot_memory_server/schema.sql ./memory-server/bot_memory_server/schema.sql
+COPY --from=dashboard --chown=1001:0 /app/memory-server/bot_memory_server/static/ ./memory-server/bot_memory_server/static/
+ENV NODE_ENV=production \
+    HF_HUB_OFFLINE=1 \
+    XDG_CACHE_HOME=/tmp
+USER 1001:0
+EXPOSE 8080 8081 9091
+CMD ["node", "packages/memory-server/dist/main.js"]
