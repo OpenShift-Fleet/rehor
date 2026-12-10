@@ -481,7 +481,6 @@ test("a human PR opened after its Jira child enters Code Review wakes the coordi
     ticket(4, {
       status: { name: "Code Review" },
       assignee: { accountId: "human-owner" },
-      [teamFieldId]: { id: "other-team" },
     }),
     ticket(5, { status: { name: "In Progress" }, labels: ["repo:demo"] }),
   ];
@@ -497,6 +496,20 @@ test("a human PR opened after its Jira child enters Code Review wakes the coordi
   assert.deepEqual(Object.keys(changed.open_pull_requests), ["RHCLOUD-4"]);
   assert.equal(changed.open_pull_requests["RHCLOUD-4"][0].number, 4);
   assert.equal(changed.plan_snapshot_hash, first.plan_snapshot_hash);
+});
+
+test("a qualified Fullsend repo label preserves plan scope and PR discovery", async () => {
+  const props = { status: { name: "Code Review" }, labels: ["phase:01", "repo:demo"] };
+  const pulls = [pr(4, "[RHCLOUD-4] Ready for review")];
+  const initial = project(await run({ children: [ticket(4, props)], pulls }));
+  const routed = project(
+    await run({
+      children: [ticket(4, { ...props, labels: [...props.labels, "repo:org/demo"] })],
+      pulls,
+    }),
+  );
+  assert.equal(routed.plan_snapshot_hash, initial.plan_snapshot_hash);
+  assert.deepEqual(routed.open_pull_requests, initial.open_pull_requests);
 });
 
 test("ticket blockers do not suppress unrelated ready work; orphan control has its own stable gate", async () => {

@@ -16,6 +16,7 @@ import {
   fingerprint,
   isAssigned,
   isCoordinationFeedback,
+  isPlanRepoLabel,
   issueComments,
   keyOf,
   labels,
@@ -44,7 +45,7 @@ const input = z.strictObject({
 const PHASE = /^phase:\d{2}$/;
 const COMPLETE = new Set(["done", "closed", "resolved", "release pending"]);
 const NOT_STARTED = new Set(["new", "backlog", "refinement", "to do"]);
-const repoLabels = (items: string[]) => items.filter((label) => label.startsWith("repo:"));
+const repoLabels = (items: string[]) => items.filter(isPlanRepoLabel);
 const repoNames = (items: string[]) => new Set(repoLabels(items).map((label) => label.slice(5)));
 const baseFields = ["summary", "description", "status"];
 

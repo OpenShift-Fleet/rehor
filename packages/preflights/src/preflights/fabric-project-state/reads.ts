@@ -2,6 +2,7 @@ import { createHttpClient, isPreflightHttpError } from "../../shared/http.js";
 import type { ProjectReposMap } from "../../shared/repos.js";
 import type { ProxyWiring } from "../../shared/run-context.js";
 import {
+  isPlanRepoLabel,
   jiraAccountId,
   keyOf,
   labels,
@@ -183,7 +184,7 @@ export function createProjectReads(proxy: ProxyWiring) {
     const byRepo = new Map<string, Set<string>>();
     const allowedRepos = new Set(
       labels(control)
-        .filter((label) => label.startsWith("repo:"))
+        .filter(isPlanRepoLabel)
         .map((label) => label.slice(5)),
     );
     for (const child of children) {
@@ -191,9 +192,7 @@ export function createProjectReads(proxy: ProxyWiring) {
       const released = childLabels.includes(implementationLabel);
       const codeReview = statusName(child).trim().toLowerCase() === "code review";
       if (!released && !codeReview) continue;
-      const childRepos = childLabels
-        .filter((label) => label.startsWith("repo:"))
-        .map((label) => label.slice(5));
+      const childRepos = childLabels.filter(isPlanRepoLabel).map((label) => label.slice(5));
       const candidates =
         codeReview && childRepos.length === 0
           ? [...allowedRepos].filter((name) => Object.hasOwn(repos, name))

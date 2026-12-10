@@ -4,6 +4,7 @@ import { mcpDescription, mcpSummaryText, pyScalarStr, simplifyLinks } from "./mc
 import { issueKey } from "./reads.js";
 import {
   field,
+  isPlanRepoLabel,
   keyOf,
   labels,
   pythonJson,
@@ -133,7 +134,7 @@ export function planSnapshot(
       // simplified to the snake_case shape the Python extraction reads.
       ...ticketInputs(issue, teamFieldId),
       phase_labels: sorted(issueLabels.filter((label) => PHASE.test(label))),
-      repo_labels: sorted(issueLabels.filter((label) => label.startsWith("repo:"))),
+      repo_labels: sorted(issueLabels.filter(isPlanRepoLabel)),
       planning_labels: sorted(
         issueLabels.filter(
           (label) =>
