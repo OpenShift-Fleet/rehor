@@ -56,9 +56,11 @@ export function outcomeFromRow(report: OutcomeReportRow) {
     reportedBy: report.reported_by,
     reportedAt: report.reported_at,
     verifiedAt: report.verified_at,
-    artifacts: report.artifacts,
-    evidence: report.evidence,
-    canonicalRepositories: report.canonical_repositories,
+    artifacts: pythonTruthy(report.artifacts) ? report.artifacts : [],
+    evidence: pythonTruthy(report.evidence) ? report.evidence : [],
+    canonicalRepositories: pythonTruthy(report.canonical_repositories)
+      ? report.canonical_repositories
+      : [],
     notes: report.notes,
     runId: report.run_id,
     reportingCycleId: report.reporting_cycle_id,

@@ -104,3 +104,29 @@ VALUES ('integration-digest', 'integration-queued', 'pr_created', 'Legacy queued
 INSERT INTO org_members (username, org, is_member, checked_at)
 VALUES ('stale-user', 'integration-org', true, NOW() - INTERVAL '25 hours'),
        ('integration-bot[bot]', 'integration-org', false, NOW());
+
+-- Analytics joins by external key even across source types and instances.
+INSERT INTO tasks (external_key, source_type, status, title, repo, instance_id, last_addressed)
+VALUES ('cost-shared', 'jira', 'archived', 'Fix CVE', 'org/jira', 'other-instance', NOW() - INTERVAL '10 days'),
+       ('cost-shared', 'github', 'done', 'Mirror issue', 'org/github', 'other-instance', NOW());
+
+INSERT INTO cycles (timestamp, label, model, instance_id, external_key, work_type, summary,
+                    repo, cost_usd, num_turns, duration_ms, no_work, is_error, cost_status)
+SELECT ts::timestamptz, 'analytics-fixture', 'fixture-model', 'cost-analytics', external_key, work_type,
+       summary, repo, cost, turns, duration, idle, error, cost_status
+FROM (VALUES
+    ('2025-01-02T23:00:00Z', 'cost-shared', 'new_ticket', NULL, 'org/cycles', 0.50, 2, 10, FALSE, FALSE, 'provider'),
+    ('2025-01-03T01:00:00Z', 'cost-shared', 'pr_review', NULL, 'org/cycles', 0.25, 4, 30, FALSE, FALSE, NULL),
+    ('2025-01-03T03:00:00Z', 'cost-shared', 'pr_review', NULL, 'org/cycles', 0.125, 6, 50, FALSE, FALSE, NULL),
+    ('2025-01-03T04:00:00Z', 'cost-single-review', 'pr_review', NULL, 'org/cycles', 0.375, 8, 70, FALSE, FALSE, NULL),
+    ('2025-01-03T05:00:00Z', 'cost-investigation', 'new_ticket', 'Needs an Investigation', 'org/second', 1.25, 10, 90, FALSE, FALSE, 'estimated'),
+    ('2025-01-03T06:00:00Z', NULL, NULL, NULL, 'org/idle', 0.0625, 42, 110, TRUE, TRUE, NULL),
+    ('2025-01-03T07:00:00Z', NULL, NULL, NULL, NULL, 0.1875, 0, 0, FALSE, TRUE, NULL)
+) AS fixture(ts, external_key, work_type, summary, repo, cost, turns, duration, idle, error, cost_status);
+
+INSERT INTO cycles (instance_id, label, timestamp, cost_usd)
+VALUES ('cost-range', 'range-fixture', '2025-01-01T23:59:59Z', 0.5),
+       ('cost-range', 'range-fixture', '2025-01-02T00:00:00Z', 1),
+       ('cost-range', 'range-fixture', '2025-01-03T00:00:00Z', 2),
+       ('cost-range', 'range-fixture', '2025-01-03T23:59:59Z', 4),
+       ('cost-range', 'range-fixture', '2025-01-04T00:00:00Z', 8);

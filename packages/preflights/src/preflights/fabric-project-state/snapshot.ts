@@ -102,6 +102,10 @@ function extractTeam(raw: unknown, allowScalar = true): string {
 export const teamId = (issue: RecordData, fieldId: string): string => {
   const fields = record(issue.fields);
   const holder = fields && Object.hasOwn(fields, fieldId) ? fields : issue;
+  // Child issues can omit an unset custom field from the Jira response. The
+  // control ticket's Team field is required separately, but a missing child
+  // Team is equivalent to unassigned and is surfaced with a suggested Team.
+  if (!Object.hasOwn(holder, fieldId)) return "";
   assertNumber(holder, fieldId, holder[fieldId]);
   // The Fabric Python reads team fields from mcp-atlassian 0.23.1 output,
   // where every customfield_* value arrives wrapped as {"value": processed}

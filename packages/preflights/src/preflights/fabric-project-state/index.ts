@@ -109,7 +109,12 @@ function requireFields(issue: RecordData, names: readonly string[]): void {
   }
 }
 
-function summarizeChild(issue: RecordData, implementationLabel: string) {
+function summarizeChild(
+  issue: RecordData,
+  implementationLabel: string,
+  teamFieldId: string,
+  controlTeamId: string,
+) {
   const items = labels(issue);
   const key = issueKey(issue);
   const status = statusName(issue);
@@ -124,6 +129,8 @@ function summarizeChild(issue: RecordData, implementationLabel: string) {
     phase_labels: sorted(items.filter((label) => PHASE.test(label))),
     repo_labels: sorted(repoLabels(items)),
     implementation_labeled: items.includes(implementationLabel),
+    team_id: teamId(issue, teamFieldId),
+    suggested_team_id: teamId(issue, teamFieldId) ? "" : controlTeamId,
     blockers: linkedIssues(issue).blockers,
     assignee: isAssigned(assignee),
     description: [...description].slice(0, 2000).join(""),
@@ -165,6 +172,7 @@ function assess(
   repoMap: PreflightRunContext["repos"],
   params: z.infer<typeof input>,
   team: string,
+  teamFieldId: string,
 ) {
   const controlLabels = labels(control);
   const state = controlLabels.filter((label) => COORD_STATES.has(label));
@@ -179,7 +187,9 @@ function assess(
   const unknown = sorted([...allowed].filter((name) => !Object.hasOwn(repoMap, name)));
   if (unknown.length) gaps.push(`Control ticket has unknown repos: ${unknown.join(", ")}`);
 
-  const tickets = children.map((issue) => summarizeChild(issue, params.implementationLabel));
+  const tickets = children.map((issue) =>
+    summarizeChild(issue, params.implementationLabel, teamFieldId, team),
+  );
   const byKey = new Map(tickets.map((ticket) => [ticket.key, ticket]));
   const phases = new Map<string, Ticket[]>();
   for (const ticket of tickets) {
@@ -192,7 +202,7 @@ function assess(
       phases.set(phase, phaseTickets);
     }
   }
-  if (!phases.has("phase:01")) gaps.push("No same-Team implementation ticket has phase:01");
+  if (!phases.has("phase:01")) gaps.push("No direct Epic child has phase:01");
   if (cyclicDependencies(tickets, byKey))
     gaps.push("Implementation ticket dependency links form a cycle");
   const complete = (ticket: Ticket) => COMPLETE.has(ticket.status.toLowerCase());
@@ -223,6 +233,13 @@ function assess(
       if (!NOT_STARTED.has(ticket.status.toLowerCase()))
         reasons.push(`status ${ticket.status} is not not-started`);
       if (ticket.assignee) reasons.push("ticket is not unassigned");
+      if (ticket.team_id !== team) {
+        reasons.push(
+          ticket.team_id
+            ? "ticket belongs to another Jira Team and must stay human-routed"
+            : `ticket has no Jira Team; suggested team ID is ${team}`,
+        );
+      }
       if (reasons.length) blocked_tickets.push({ key: ticket.key, reasons });
       else {
         ready.push({ key: ticket.key, repo_candidates: sorted(repos.size ? repos : allowed) });
@@ -230,9 +247,6 @@ function assess(
     }
   }
   if (!team) gaps.push("Control ticket has no Jira Team ID");
-  if (children.some((child) => labels(child).includes(params.controlLabel))) {
-    gaps.push("Parent has multiple same-Team control tickets");
-  }
   return {
     state: state.length === 1 ? state[0] : null,
     allowed_repos: sorted(allowed),
@@ -480,20 +494,15 @@ export const fabricProjectState = definePreflight({
           "issuetype",
           teamFieldId,
         ]);
-        for (const issue of siblings) requireFields(issue, [teamFieldId]);
-        const closedControlKeys = new Set<string>();
+        const excludedControlKeys = new Set<string>();
         const children = siblings.filter((issue) => {
-          if (!team || keyOf(issue) === controlKey || teamId(issue, teamFieldId) !== team)
-            return false;
+          if (keyOf(issue) === controlKey) return false;
           const actualParent = parentKey(issue);
           if (!actualParent)
             throw new Error(`Missing parent field on Jira search result ${issueKey(issue)}`);
           if (actualParent !== parent) return false;
-          if (
-            labels(issue).includes(controlLabel) &&
-            COMPLETE.has(statusName(issue).toLowerCase())
-          ) {
-            closedControlKeys.add(issueKey(issue));
+          if (labels(issue).includes(controlLabel)) {
+            excludedControlKeys.add(issueKey(issue));
             return false;
           }
           return true;
@@ -517,7 +526,20 @@ export const fabricProjectState = definePreflight({
           ])
             assertSnapshotField(child, name);
         }
-        const assessment = assess(control, children, ctx.repos, params, team);
+        const assessment = assess(control, children, ctx.repos, params, team, teamFieldId);
+        if (
+          siblings.some(
+            (issue) =>
+              issueKey(issue) !== controlKey &&
+              parentKey(issue) === parent &&
+              labels(issue).includes(controlLabel) &&
+              teamId(issue, teamFieldId) === team &&
+              !COMPLETE.has(statusName(issue).toLowerCase()),
+          )
+        ) {
+          assessment.gaps.push("Parent has multiple same-Team control tickets");
+          assessment.ready = [];
+        }
         operation = `read GitHub PR snapshot for ${controlKey}`;
         const pullRequests = await reads.prSnapshot(
           control,
@@ -535,6 +557,7 @@ export const fabricProjectState = definePreflight({
           children,
           teamFieldId,
           new Set(Object.keys(ctx.repos)),
+          team,
         );
         const plan_snapshot = planSnapshot(children, teamFieldId, implementationLabel);
         const plan_snapshot_hash = planDigest(plan_snapshot);
@@ -556,12 +579,14 @@ export const fabricProjectState = definePreflight({
           reinitialization_required: planner_reinitialization_required,
           reinitialization_action_id: planner_reinitialization_action_id,
         });
-        // A legacy snapshot may have treated a closed control as work. Its
+        // A legacy snapshot may have treated a sibling control as work. Its
         // absence should not show up as a removed implementation ticket.
         const previousScope =
-          previousPlanSnapshot && closedControlKeys.size
+          previousPlanSnapshot && excludedControlKeys.size
             ? Object.fromEntries(
-                Object.entries(previousPlanSnapshot).filter(([key]) => !closedControlKeys.has(key)),
+                Object.entries(previousPlanSnapshot).filter(
+                  ([key]) => !excludedControlKeys.has(key),
+                ),
               )
             : previousPlanSnapshot;
         const ticket_changes = planChanges(previousScope, plan_snapshot, implementationLabel);

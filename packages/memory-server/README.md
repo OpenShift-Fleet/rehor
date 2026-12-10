@@ -6,6 +6,41 @@ Build from the repository root with `npm exec -- nx run @rehor/memory-server:bui
 Set `STATIC_DIR` to serve a local dashboard build. Run unit tests with
 `npm exec -- nx run @rehor/memory-server:test`.
 
+## TypeScript container (CI only)
+
+Python remains the only deployed memory server. To build and run the TypeScript
+image from the repository root, use a pgvector-enabled PostgreSQL database on a
+container network the server can reach:
+
+```sh
+docker build -f packages/memory-server/Containerfile -t memory-server-ts:dev .
+# Export DATABASE_URL and READONLY_API_KEY before starting the server.
+docker run --rm --network <pgvector-network> --user 12345:0 --read-only --tmpfs /tmp \
+  -p 127.0.0.1:8080:8080 -p 127.0.0.1:8081:8081 -p 127.0.0.1:9091:9091 \
+  -e DATABASE_URL -e READONLY_API_KEY memory-server-ts:dev
+```
+
+| Container port | Surface |
+| --- | --- |
+| `8080` | Dashboard, REST, MCP (`/mcp`), WebSocket events (`/ws`), `/health` |
+| `8081` | Readonly routes guarded by `READONLY_API_KEY`; `/health` is public |
+| `9091` | Prometheus `/metrics` |
+
+Set `DATABASE_URL` or `PGSQL_USER`, `PGSQL_PASSWORD`, `PGSQL_DATABASE`, and
+optionally `PGSQL_HOSTNAME`, `PGSQL_PORT`, `PGSQL_SSLMODE`. The server applies the
+bundled `schema.sql` at startup; use a disposable database for CI and load tests.
+Set `UPLOAD_MEMORY_PASSWORD` to enable bulk upload. Optional integration
+settings include `JIRA_URL`, `INSTANCE_NAVIGATION`, `TRUSTED_BOT_ACCOUNTS`,
+`SLACK_WEBHOOK_URL`, `KUBEARCHIVE_TOKEN`, and `KONFLUX_ALLOWED_CLUSTERS`.
+`STATIC_DIR` and `MODEL_DIR` override the bundled dashboard and model directories.
+
+The final image is digest-pinned UBI 9 Node.js 22 Minimal. It defaults to
+`1001:0` and runs under an arbitrary non-root UID with GID 0, without writing to
+its application tree. The build downloads and SHA-256 verifies the pinned
+MiniLM model; inference never downloads model files. The image includes only
+production dependencies and the target's native CPU ONNX binaries (no browser
+WASM or CUDA/TensorRT providers). Build natively for Linux `amd64` or `arm64`.
+
 ## Embeddings
 
 Run `npm exec -- nx run @rehor/memory-server:fetch-model` before unit tests to
@@ -24,12 +59,17 @@ uv run --frozen python ../packages/memory-server/scripts/generate-embedding-gold
 
 ## Contract tests
 
-Black-box HTTP tests for a running memory server. CI runs the full suite
-against Python with an empty database and the supported subset against TypeScript,
-including `/api/tasks`, `/api/locks`, `/api/session-registry`, `/api/cycle-runs`,
-`/api/cycle-runs/by-task`, and the normalized tool golden subset
-(`MCP_GOLDEN_SUBSET=1`).
-These tests do not write server data.
+Black-box HTTP tests for a running memory server. Python CI runs the full suite
+against an empty database; the existing checkout-based TypeScript job runs a
+subset. The TypeScript image workflow runs the entire suite on every run, then
+runs the write scenarios. The full suite checks the normalized MCP golden and
+probes every operation in `shared/openapi.yaml` on the main port. The probe
+uses absent resource IDs and bodies that do not create rows, and distinguishes
+router misses from handler responses such as resource-not-found errors.
+
+Findings from Trivy (fixed HIGH/CRITICAL only) and the production npm audit are
+reported without blocking, as in Python CI; scanner execution errors still
+fail the job.
 
 Start PostgreSQL with pgvector, export `DATABASE_URL` and `READONLY_API_KEY`,
 then start the Python server from `memory-server/`:
@@ -58,12 +98,23 @@ Both servers run the same MCP, REST, and `/ws` scenarios. Use a fresh disposable
 PostgreSQL database per server. Keep `SLACK_WEBHOOK_URL` unset and set
 `TRUSTED_BOT_ACCOUNTS=' , Integration-Bot[bot] , '` before starting the server.
 Use the same `JIRA_URL`, `INSTANCE_NAVIGATION`, `UPLOAD_MEMORY_PASSWORD`, and
-database settings for the server and tests (see
+database settings for the server and tests, with `TZ=UTC` (see
 `.github/workflows/memory-server-contract.yml`). Set a nonempty upload password
-to exercise authorized bulk uploads. Run the read-only contracts first, then
-load the fixtures (staged reports and notifications the scenarios cannot create
-through the ported APIs, and a test-only lock race trigger) and run scenario
-files serially so their `/ws` events don't interleave. From the repository root:
+to exercise authorized bulk uploads. For TypeScript, set `MCP_STATELESS=1` as in
+the contract workflow.
+
+From the repository root, load the schema and gauge fixture before starting the
+server so the initial scrape tests lifetime totals without waiting 60 seconds:
+
+```sh
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f memory-server/bot_memory_server/schema.sql \
+  -f packages/memory-server/test/scenario/cost-gauges.sql
+```
+
+Start one server and run the read-only contracts, then load the remaining
+fixtures (staged reports and notifications the scenarios cannot create through
+the ported APIs, and a test-only lock race trigger). Run scenario files serially
+so their `/ws` events don't interleave:
 
 ```sh
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f packages/memory-server/test/scenario/fixtures.sql
@@ -76,6 +127,63 @@ scenarios use the configured trusted bot. Konflux uses fake HTTP responses in
 `test/unit/konflux-tools.test.mjs`; no proxy, test CA, or real timeout wait.
 TypeScript caps `POST /api/memories/upload` at 64 MiB (HTTP 413); Python has no app-level limit.
 
+## Mixed-load comparison
+
+Run the same fixture and load against each image, one at a time, with the same
+PostgreSQL instance and a fresh database per run. The fixture creates 1,000
+Jira tasks and 5,000 384-dimensional memory vectors. The load script updates
+existing fixture tasks but does not add rows. **Do not run it against a shared
+or production database.** Start the server and wait for `/health` first:
+
+```sh
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f packages/memory-server/scripts/load-fixture.sql
+export MEMORY_SERVER_URL=http://127.0.0.1:8080
+LOAD_SECONDS=5 node packages/memory-server/scripts/mixed-load.mjs # model/DB warm-up
+sleep 5 # settle before taking the idle RSS and CPU counter baseline
+node packages/memory-server/scripts/mixed-load.mjs
+```
+
+The default is 60 seconds at 16 requests/s, evenly split across a 20-task REST
+page, REST vector search (`limit=10` by default), MCP `task_get`, and MCP
+`task_update`. `LOAD_SECONDS` and `LOAD_RPS` override the duration and total rate
+(the rate must be a multiple of four). Results include latency percentiles and
+error counts per operation. The script exits nonzero on request or dispatch
+errors. Measure the server process's warm-idle `VmRSS` and peak `VmHWM` from
+`/proc/1/status`. The delta in container `usage_usec` from
+`/sys/fs/cgroup/cpu.stat`, divided by elapsed wall time in microseconds, gives
+average loaded CPU cores, excluding PostgreSQL and the load generator.
+
+### Local arm64 results
+
+One run per image on an Apple M4 Pro with Podman (Linux arm64 VM, 8 GiB RAM).
+Both used the same PostgreSQL 17/pgvector service, starting at 19,355,315 bytes
+with the fixture loaded. Each completed 960 requests with zero errors. Image
+sizes are uncompressed, as reported by Podman.
+
+| Image | Size | Warm-idle RSS | Peak RSS | Mean CPU under load |
+| --- | ---: | ---: | ---: | ---: |
+| Python (`memory-server/Dockerfile`) | 10,528 MiB | 878 MiB | 878 MiB | 277m |
+| TypeScript before ONNX pruning | 848 MiB | — | — | — |
+| TypeScript after ONNX pruning | 503 MiB | 308 MiB | 357 MiB | 393m |
+
+| Operation | Python p50 / p95 (ms) | TypeScript p50 / p95 (ms) |
+| --- | ---: | ---: |
+| REST task list | 7.72 / 11.17 | 7.58 / 10.86 |
+| REST memory search | 21.30 / 41.39 | 14.92 / 21.32 |
+| MCP `task_get` | 6.02 / 8.49 | 5.66 / 7.78 |
+| MCP `task_update` | 8.94 / 12.52 | 7.57 / 10.55 |
+
+| Resources | CPU request | CPU limit | Memory request | Memory limit |
+| --- | ---: | ---: | ---: | ---: |
+| Current Python deployment | 100m | 500m | 2Gi | 4Gi |
+| Proposed TypeScript starting point for stage | 500m | 1 CPU | 512Mi | 1Gi |
+
+The proposed request leaves room above the measured 393m CPU and 357 MiB
+process RSS; the limits leave additional room for bursts, container overhead,
+and concurrent embedding requests. This is a short, uncapped local comparison,
+not a capacity test. Re-measure on stage with production-like data, concurrency,
+and resource limits before changing deployment.
+
 ## Session coordination parity
 
 Locks and registry are served only on the main port (8080). The dispatcher
@@ -84,6 +192,35 @@ lock expiry and takeover. As in Python, valid attempts emit `/ws` events even
 on contention or no-op writes, including registry updates for missing runs.
 TypeScript accepts only hyphenated UUIDs and uses normal JS JSON number handling
 rather than preserving Python's integer and float spellings.
+
+## Costs and analytics parity
+
+Python remains the deployed server. `/api/costs`, `/api/analytics`, and
+`/api/stats` are main-port routes. A successful cost POST emits `cycle_recorded`
+with the entire response. Grafana's six `devbot_db_*` gauges are lifetime sums by
+`model,label`, refreshed at startup and every 60 seconds.
+
+The port preserves these Python behaviors:
+
+- The `days` parameter is parsed even with date bounds.
+- `limit` applies to cost items, not daily aggregates. `cost_incomplete` uses
+  Python truthiness (the string `"false"` is true). Raw cost POST rejects
+  string booleans and integers except that `cost_incomplete` is a truth test,
+  not a typed field. Unknown costs are stored as zero and incomplete.
+- Analytics joins tasks by external key only, can return duplicate lifecycle
+  entries, and counts archived tasks fleet-wide with a 365-day window when an
+  absolute date is supplied. It does not distinguish unknown costs from zero
+  in averages, or exclude error cycles from averages unless they are idle.
+- For `/api/stats`, a literal repo named `unset` can collide with the separate
+  NULL repo group. The later row wins rather than combining the counts.
+
+TypeScript applies date bounds in UTC; Python returns HTTP 500 for nonempty `to` because its upper-bound SQL leaves the date uncast.
+
+TypeScript accepts conventional YYYY-MM-DD dates and ASCII query integers. It
+uses the shared UTC DB session, safe-integer output, and Fastify request-size
+limits, and does not emulate Python's special numeric literals or driver
+exception details. Numbers and object keys may be serialized differently
+without changing the JSON values.
 
 ## Cycle-run parity
 

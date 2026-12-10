@@ -33,3 +33,13 @@ for (const [path, pathItem] of Object.entries(spec.paths)) {
     assert.ok(validate(await response.json()), ajv.errorsText(validate.errors));
   });
 }
+
+// The contract job starts from an empty database; populated detail is covered by write scenarios.
+const detailPath = "/api/task-outcomes/tasks/{task_id}";
+test(`GET ${detailPath} 404 matches OpenAPI`, async () => {
+  const schema = spec.paths[detailPath].get.responses["404"].content["application/json"].schema;
+  const validate = ajv.compile({ ...schema, components });
+  const response = await fetch(new URL(detailPath.replace("{task_id}", "0"), mainUrl));
+  assert.equal(response.status, 404);
+  assert.ok(validate(await response.json()), ajv.errorsText(validate.errors));
+});
