@@ -288,22 +288,39 @@ export function pendingPlannerRequest(
   comments: readonly CommentRecord[],
   controlLabel: string,
   suppressedCommentIds: ReadonlySet<string> = new Set(),
+  plannerDocument?: unknown,
 ): PlannerRequest | null {
   const parent = parentKey(control);
   if (!parent || !labels(control).includes(controlLabel)) return null;
-  const handled = new Set(
-    comments
-      .map((comment) => plannerReceipt(comment))
-      .filter((receipt): receipt is string => receipt !== null),
-  );
+  const state = record(plannerDocument);
+  const handled = new Set<string>();
   for (const comment of comments) {
+    const requestId = plannerReceipt(comment);
+    if (!requestId) continue;
+    const lines = comment.body
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const publicationInput = /^Planner publication input: ([0-9a-f]{64})$/.exec(
+      lines.at(-2) ?? "",
+    )?.[1];
+    // An input-bound Jira comment only completes a request after Bot Memory
+    // commits this publication. A superseded writer can still post a candidate.
     if (
-      !COMMENT_ID.test(comment.id) ||
-      handled.has(comment.id) ||
-      suppressedCommentIds.has(comment.id)
-    )
-      continue;
-    if (plannerFocus(comment) === null) continue;
+      !publicationInput ||
+      (state?.status === "published" &&
+        state.control_key === keyOf(control) &&
+        state.task_key === keyOf(control) &&
+        state.request_comment_id === requestId &&
+        state.publication_input === publicationInput &&
+        state.published_comment_id === comment.id)
+    ) {
+      handled.add(requestId);
+    }
+  }
+  for (const comment of [...comments].reverse()) {
+    if (!COMMENT_ID.test(comment.id) || plannerFocus(comment) === null) continue;
+    if (handled.has(comment.id) || suppressedCommentIds.has(comment.id)) return null;
     const controlKey = keyOf(control);
     // planner_request_path validated both shapes before routing; the comment
     // id already passed COMMENT_ID above, so only the key can still fail.
