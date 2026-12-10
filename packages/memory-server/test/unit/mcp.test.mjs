@@ -127,6 +127,71 @@ test("progress validates int4 bounds and timestamps before touching the database
   assert.equal(query.mock.callCount(), 0);
 });
 
+for (const [requested, negotiated] of [
+  ["2025-11-25", "2025-11-25"],
+  ["2025-06-18", "2025-06-18"],
+  ["2025-03-26", "2025-03-26"],
+  ["2024-11-05", "2024-11-05"],
+  ["2023-01-01", "2025-11-25"],
+  ["2024-10-07", "2025-11-25"],
+]) {
+  test(`legacy MCP negotiates ${requested} to ${negotiated} for the session`, async (t) => {
+    const app = fastify();
+    mountMcp(app, createToolRegistry());
+    const address = await app.listen({ host: "127.0.0.1", port: 0 });
+    t.after(() => app.close());
+    const url = `${address}/mcp`;
+    const { response, message } = await post(url, {
+      ...init,
+      params: { ...init.params, protocolVersion: requested },
+    });
+    assert.equal(response.status, 200);
+    assert.equal(message.result.protocolVersion, negotiated);
+    const session = response.headers.get("mcp-session-id");
+    assert.ok(session);
+    const headers = { "mcp-session-id": session, "mcp-protocol-version": negotiated };
+
+    const initialized = await post(
+      url,
+      { jsonrpc: "2.0", method: "notifications/initialized" },
+      headers,
+    );
+    assert.equal(initialized.response.status, 202);
+
+    const list = rpc("tools/list", {});
+    const mismatchedHeaders = {
+      ...headers,
+      "mcp-protocol-version": negotiated === legacy ? "2025-03-26" : legacy,
+    };
+    const mismatch = await post(url, list, mismatchedHeaders);
+    assert.equal(mismatch.response.status, 400);
+    assert.deepEqual(mismatch.message.error, { code: -32000, message: "MCP request failed" });
+
+    const listed = await post(url, list, headers);
+    assert.equal(listed.response.status, 200);
+    assert.deepEqual(listed.message.result.tools, []);
+
+    const rejectedDelete = await fetch(url, {
+      method: "DELETE",
+      headers: mismatchedHeaders,
+      signal: AbortSignal.timeout(3000),
+    });
+    assert.equal(rejectedDelete.status, 400);
+    assert.deepEqual((await rejectedDelete.json()).error, {
+      code: -32000,
+      message: "MCP request failed",
+    });
+
+    const deleted = await fetch(url, {
+      method: "DELETE",
+      headers,
+      signal: AbortSignal.timeout(3000),
+    });
+    assert.equal(deleted.status, 200);
+    await deleted.text();
+  });
+}
+
 test("both MCP eras sanitize tool and envelope errors and count protocol versions", {
   timeout: 10000,
 }, async (t) => {
