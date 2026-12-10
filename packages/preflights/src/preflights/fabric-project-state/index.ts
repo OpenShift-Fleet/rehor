@@ -518,7 +518,12 @@ export const fabricProjectState = definePreflight({
         }
         const assessment = assess(control, children, ctx.repos, params, team);
         operation = `read GitHub PR snapshot for ${controlKey}`;
-        const pullRequests = await reads.prSnapshot(children, implementationLabel, ctx.repos);
+        const pullRequests = await reads.prSnapshot(
+          control,
+          children,
+          implementationLabel,
+          ctx.repos,
+        );
         const snapshot_hash = fingerprint(parentIssue, control, children, teamFieldId, comments, {
           tickets: pullRequests,
           errors: {},

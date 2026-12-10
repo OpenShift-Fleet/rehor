@@ -9,6 +9,7 @@ import {
   type RecordData,
   record,
   sorted,
+  statusName,
   text,
 } from "./snapshot.js";
 
@@ -174,16 +175,31 @@ export function createProjectReads(proxy: ProxyWiring) {
 
   const prCache = new Map<string, PullRequest[]>();
   async function prSnapshot(
+    control: RecordData,
     children: readonly RecordData[],
     implementationLabel: string,
     repos: ProjectReposMap,
   ) {
     const byRepo = new Map<string, Set<string>>();
+    const allowedRepos = new Set(
+      labels(control)
+        .filter((label) => label.startsWith("repo:"))
+        .map((label) => label.slice(5)),
+    );
     for (const child of children) {
       const childLabels = labels(child);
-      if (!childLabels.includes(implementationLabel)) continue;
-      for (const label of childLabels.filter((value) => value.startsWith("repo:"))) {
-        const name = label.slice(5);
+      const released = childLabels.includes(implementationLabel);
+      const codeReview = statusName(child).trim().toLowerCase() === "code review";
+      if (!released && !codeReview) continue;
+      const childRepos = childLabels
+        .filter((label) => label.startsWith("repo:"))
+        .map((label) => label.slice(5));
+      const candidates =
+        codeReview && childRepos.length === 0
+          ? [...allowedRepos].filter((name) => Object.hasOwn(repos, name))
+          : childRepos;
+      for (const name of candidates) {
+        if (!released && (!allowedRepos.has(name) || !Object.hasOwn(repos, name))) continue;
         const assigned = byRepo.get(name) ?? new Set();
         assigned.add(issueKey(child));
         byRepo.set(name, assigned);

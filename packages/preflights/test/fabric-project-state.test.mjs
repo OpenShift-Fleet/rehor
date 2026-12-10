@@ -476,6 +476,29 @@ test("selects direct same-Team scope, waits on external blockers, and observes P
   assert.notEqual(changed.snapshot_hash, first.snapshot_hash);
 });
 
+test("a human PR opened after its Jira child enters Code Review wakes the coordinator", async () => {
+  const children = [
+    ticket(4, {
+      status: { name: "Code Review" },
+      assignee: { accountId: "human-owner" },
+      [teamFieldId]: { id: "other-team" },
+    }),
+    ticket(5, { status: { name: "In Progress" }, labels: ["repo:demo"] }),
+  ];
+  const first = project(await run({ children, pulls: [] }));
+  const tasks = [task(first.snapshot_hash, { metadata: { snapshot_hash: first.snapshot_hash } })];
+  assert.equal(
+    (await run({ children, pulls: [pr(5, "[RHCLOUD-5] Work in progress")], tasks })).status,
+    "skip",
+  );
+  const changed = project(
+    await run({ children, pulls: [pr(4, "[RHCLOUD-4] Ready for review")], tasks }),
+  );
+  assert.deepEqual(Object.keys(changed.open_pull_requests), ["RHCLOUD-4"]);
+  assert.equal(changed.open_pull_requests["RHCLOUD-4"][0].number, 4);
+  assert.equal(changed.plan_snapshot_hash, first.plan_snapshot_hash);
+});
+
 test("ticket blockers do not suppress unrelated ready work; orphan control has its own stable gate", async () => {
   const owned = ticket(4, { assignee: { accountId: "owner" } });
   const outside = ticket(5, { labels: ["phase:01", "repo:foreign"] });
