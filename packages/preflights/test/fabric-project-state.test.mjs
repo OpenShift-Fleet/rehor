@@ -204,8 +204,15 @@ async function run(options = {}) {
         }
         if (pathname.endsWith(`/issue/${control.key}`)) return jiraResponse(controlIssue);
         if (pathname.endsWith(`/issue/${parentKey}`)) return jiraResponse(options.parent ?? parent);
-        assert.equal(pathname, "/service/github/repos/org/demo/pulls");
         assert.equal(searchParams.get("state"), "open");
+        options.githubReads?.push(pathname);
+        const upstreamStatus = options.githubStatuses?.[pathname];
+        if (upstreamStatus)
+          return Response.json(
+            { details: "should not enter diagnostics" },
+            { status: upstreamStatus },
+          );
+        assert.equal(pathname, "/service/github/repos/org/demo/pulls");
         if (options.githubFailure)
           return Response.json({ details: "should not enter diagnostics" }, { status: 403 });
         return Response.json(options.pulls ?? pulls);
@@ -478,6 +485,130 @@ test("selects direct Epic scope, waits on external blockers, and observes PR-onl
   assert.equal(changed.first_run, false);
   assert.deepEqual(changed.new_comments, []);
   assert.notEqual(changed.snapshot_hash, first.snapshot_hash);
+});
+
+test("a human PR opened after its Jira child enters Code Review wakes the coordinator", async () => {
+  const children = [
+    ticket(4, {
+      status: { name: "Code Review" },
+      assignee: { accountId: "human-owner" },
+    }),
+    ticket(5, { status: { name: "In Progress" }, labels: ["repo:demo"] }),
+  ];
+  const first = project(await run({ children, pulls: [] }));
+  const tasks = [task(first.snapshot_hash, { metadata: { snapshot_hash: first.snapshot_hash } })];
+  assert.equal(
+    (await run({ children, pulls: [pr(5, "[RHCLOUD-5] Work in progress")], tasks })).status,
+    "skip",
+  );
+  const changed = project(
+    await run({ children, pulls: [pr(4, "[RHCLOUD-4] Ready for review")], tasks }),
+  );
+  assert.deepEqual(Object.keys(changed.open_pull_requests), ["RHCLOUD-4"]);
+  assert.equal(changed.open_pull_requests["RHCLOUD-4"][0].number, 4);
+  assert.equal(changed.plan_snapshot_hash, first.plan_snapshot_hash);
+});
+
+test("a qualified Fullsend repo label preserves plan scope and PR discovery", async () => {
+  const props = {
+    status: { name: "Code Review" },
+    labels: ["phase:01", "repo:demo", implementationLabel],
+  };
+  const pulls = [pr(4, "[RHCLOUD-4] Ready for review")];
+  const initial = project(await run({ children: [ticket(4, props)], pulls }));
+  const routed = project(
+    await run({
+      children: [ticket(4, { ...props, labels: [...props.labels, "repo:org/demo"] })],
+      pulls,
+    }),
+  );
+  assert.equal(initial.open_pull_requests["RHCLOUD-4"][0].number, 4);
+  assert.equal(routed.open_pull_requests["RHCLOUD-4"][0].number, 4);
+  assert.equal(routed.plan_snapshot_hash, initial.plan_snapshot_hash);
+  assert.deepEqual(routed.open_pull_requests, initial.open_pull_requests);
+});
+
+test("a qualified Fullsend repo label leaves a new child ready for its planned repo", async () => {
+  const labels = ["phase:01", "repo:demo"];
+  const initial = project(await run({ children: [ticket(4, { labels })] }));
+  const qualified = project(
+    await run({ children: [ticket(4, { labels: [...labels, "repo:org/demo"] })] }),
+  );
+  assert.deepEqual(initial.ready, [{ key: "RHCLOUD-4", repo_candidates: ["demo"] }]);
+  assert.deepEqual(qualified.ready, initial.ready);
+  assert.deepEqual(qualified.blocked_tickets, []);
+  assert.deepEqual(qualified.tickets[0].repo_labels, ["repo:demo"]);
+});
+
+test("Code Review fallback isolates unsupported and failed repositories", async () => {
+  const configured = {
+    demo: repos.demo,
+    broken: { upstream: "https://other.example/org/broken" },
+    gitlab: { host: "gitlab", upstream: "https://github.com/org/gitlab" },
+    "a-limited": { upstream: "https://github.com/org/limited" },
+  };
+  const allowedControl = ticket(2, {
+    labels: [...control.fields.labels, "repo:broken", "repo:gitlab", "repo:a-limited"],
+  });
+  const githubReads = [];
+  const reviewChild = ticket(4, { status: { name: "Code Review" } });
+  const status = {
+    control: allowedControl,
+    repos: configured,
+    children: [reviewChild],
+    pulls: [pr(4, "[RHCLOUD-4] Review")],
+    githubReads,
+    githubStatuses: { "/service/github/repos/org/limited/pulls": 429 },
+  };
+  const result = project(await run(status));
+  assert.equal(result.open_pull_requests["RHCLOUD-4"][0].number, 4);
+  assert.deepEqual(result.github_pr_errors, {
+    "a-limited": "upstream HTTP 429",
+    broken: "Missing or unsupported upstream for repo broken",
+  });
+  assert.deepEqual(githubReads, [
+    "/service/github/repos/org/limited/pulls",
+    "/service/github/repos/org/demo/pulls",
+  ]);
+
+  const released = project(
+    await run({
+      ...status,
+      children: [
+        ticket(4, { status: { name: "Code Review" }, labels: ["phase:01", implementationLabel] }),
+      ],
+    }),
+  );
+  assert.equal(released.open_pull_requests["RHCLOUD-4"][0].number, 4);
+  assert.deepEqual(released.github_pr_errors, result.github_pr_errors);
+
+  const required = await run({
+    ...status,
+    children: [
+      ticket(4, {
+        status: { name: "Code Review" },
+        labels: ["phase:01", implementationLabel, "repo:broken"],
+      }),
+    ],
+  });
+  assert.equal(required.status, "error");
+  assert.match(required.content, /unsupported upstream for handed-off repo broken/);
+});
+
+test("a Code Review child with any explicit out-of-scope repo gets no PR lookup", async () => {
+  const githubReads = [];
+  const children = [
+    ticket(4, {
+      status: { name: "Code Review" },
+      labels: ["phase:01", "repo:demo", "repo:outside"],
+    }),
+    ticket(5, { status: { name: "Code Review" }, labels: ["phase:01", "repo:outside"] }),
+  ];
+  const result = project(
+    await run({ children, githubReads, pulls: [pr(4, "[RHCLOUD-4] Review")] }),
+  );
+  assert.deepEqual(result.open_pull_requests, {});
+  assert.deepEqual(githubReads, []);
 });
 
 test("ticket blockers do not suppress unrelated ready work; orphan control has its own stable gate", async () => {
