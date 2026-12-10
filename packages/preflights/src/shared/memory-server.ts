@@ -230,6 +230,8 @@ export class MemoryAuthRejectedError extends PreflightHttpError {
 
 const TASKS_LIMIT = 50;
 const CAPACITY_MAX = 10;
+// Newest first: propose the first version, but accept any version listed here.
+const MCP_PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"] as const;
 /**
  * Upper bound of pages scanned by one exact-key lookup (50 tasks per page —
  * 10 000 tasks). A pathological server must produce an error, not an
@@ -660,6 +662,7 @@ export function createMemoryServerClient(config: MemoryServerClientConfig): Memo
     if (config.token) baseHeaders.Authorization = `Bearer ${config.token}`;
     if (config.instanceId) baseHeaders["X-Bot-Instance-Id"] = config.instanceId;
     let sessionId: string | undefined;
+    let protocolVersion: string | undefined;
     let rpcId = 0;
 
     const parseResponse = (source: string): Record<string, unknown> => {
@@ -676,10 +679,8 @@ export function createMemoryServerClient(config: MemoryServerClientConfig): Memo
 
     const request = async (payload: Record<string, unknown>, notification = false) => {
       const headers = { ...baseHeaders };
-      if (sessionId) {
-        headers["mcp-session-id"] = sessionId;
-        headers["mcp-protocol-version"] = "2025-03-26";
-      }
+      if (sessionId) headers["mcp-session-id"] = sessionId;
+      if (protocolVersion) headers["mcp-protocol-version"] = protocolVersion;
       let response: Response;
       try {
         response = await fetchImpl(endpoint, {
@@ -754,13 +755,21 @@ export function createMemoryServerClient(config: MemoryServerClientConfig): Memo
         id: ++rpcId,
         method: "initialize",
         params: {
-          protocolVersion: "2025-03-26",
+          protocolVersion: MCP_PROTOCOL_VERSIONS[0],
           capabilities: {},
           clientInfo: { name: "rehor-preflight", version: "1" },
         },
       });
       if (!initialized || "error" in initialized)
         throw new Error("Bot Memory MCP initialization failed");
+      const version = isRecord(initialized.result) ? initialized.result.protocolVersion : undefined;
+      if (typeof version !== "string" || version === "")
+        throw new Error(
+          "Bot Memory MCP initialize result has a missing or invalid protocolVersion",
+        );
+      if (!MCP_PROTOCOL_VERSIONS.some((supported) => supported === version))
+        throw new Error("Bot Memory MCP initialize result has an unsupported protocolVersion");
+      protocolVersion = version;
       await request({ jsonrpc: "2.0", method: "notifications/initialized" }, true);
       const listed = await callTool("task_document_list", {
         external_key: externalKey,
@@ -788,14 +797,14 @@ export function createMemoryServerClient(config: MemoryServerClientConfig): Memo
       }
       return result as unknown as MemoryTaskDocument;
     } finally {
-      if (sessionId) {
+      if (sessionId && protocolVersion) {
         try {
           await fetchImpl(endpoint, {
             method: "DELETE",
             headers: {
               ...baseHeaders,
               "mcp-session-id": sessionId,
-              "mcp-protocol-version": "2025-03-26",
+              "mcp-protocol-version": protocolVersion,
             },
             signal: AbortSignal.timeout(Math.min(timeoutMs, 2_000)),
             redirect: "error",

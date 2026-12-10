@@ -16,7 +16,10 @@ import { recordMcpRequest } from "./metrics.js";
 import type { createToolRegistry } from "./tools.js";
 
 const legacyVersion = "2025-11-25";
+// Python mcp 1.30.0 and TS SDK overlap, newest first for the SDK's fallback.
+const legacyVersions = [legacyVersion, "2025-06-18", "2025-03-26", "2024-11-05"];
 const modernVersion = "2026-07-28";
+const modernVersions = [modernVersion];
 const logger = createLogger("bot_memory_server.mcp");
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 
@@ -41,6 +44,7 @@ const rejectionMessages: Partial<Record<number, string>> = {
 
 async function sanitizeRejection(
   response: Response,
+  supportedVersions: readonly string[],
   documentRejection?: string,
 ): Promise<Response> {
   if (!response.headers.get("content-type")?.startsWith("application/json")) return response;
@@ -61,7 +65,7 @@ async function sanitizeRejection(
             ? documentRejection
             : (rejectionMessages[code] ?? "MCP request failed"),
         ...(code === ProtocolErrorCode.UnsupportedProtocolVersion && {
-          data: { supported: [modernVersion] },
+          data: { supported: supportedVersions },
         }),
       },
     },
@@ -69,23 +73,37 @@ async function sanitizeRejection(
   );
 }
 
+class LegacySessionTransport extends WebStandardStreamableHTTPServerTransport {
+  #versions = legacyVersions;
+
+  get versions(): readonly string[] {
+    return this.#versions;
+  }
+
+  setProtocolVersion(version: string): void {
+    // Once initialize negotiates a version, only that version is valid for this session.
+    this.#versions = [version];
+    this.setSupportedProtocolVersions(this.#versions);
+  }
+}
+
 export function mountMcp(app: FastifyInstance, tools: ReturnType<typeof createToolRegistry>): void {
   // Associate the guard result with the SDK's request context, not its session.
   const requestRejections = new WeakMap<Request, string>();
-  const makeServer = (version: string) => {
+  const makeServer = (supportedProtocolVersions: string[]) => {
     const server = new Server(
       { name: "Bot Memory", version: "0.0.0" },
-      { capabilities: { tools: {} }, supportedProtocolVersions: [version] },
+      { capabilities: { tools: {} }, supportedProtocolVersions },
     );
     tools.attach(server, requestRejections);
     server.onerror = reportSdkError;
     return server;
   };
-  const modern = createMcpHandler(() => makeServer(modernVersion), {
+  const modern = createMcpHandler(() => makeServer(modernVersions), {
     legacy: "reject",
     onerror: reportSdkError,
   });
-  const sessions = new Map<string, WebStandardStreamableHTTPServerTransport>();
+  const sessions = new Map<string, LegacySessionTransport>();
   app.addHook("preClose", async () => {
     await Promise.all([
       modern.close(),
@@ -123,6 +141,7 @@ export function mountMcp(app: FastifyInstance, tools: ReturnType<typeof createTo
               version = modernVersion;
               return sanitizeRejection(
                 await modern.fetch(webRequest, { parsedBody: body }),
+                modernVersions,
                 rejection,
               );
             }
@@ -130,7 +149,7 @@ export function mountMcp(app: FastifyInstance, tools: ReturnType<typeof createTo
             const sessionId = webRequest.headers.get("mcp-session-id");
             let transport = sessionId ? sessions.get(sessionId) : undefined;
             if (!sessionId && isPost && isInitializeRequest(body)) {
-              const session = new WebStandardStreamableHTTPServerTransport({
+              const session = new LegacySessionTransport({
                 sessionIdGenerator: randomUUID,
                 onsessioninitialized: (id) => {
                   sessions.set(id, session);
@@ -139,7 +158,7 @@ export function mountMcp(app: FastifyInstance, tools: ReturnType<typeof createTo
               session.onclose = () => {
                 if (session.sessionId) sessions.delete(session.sessionId);
               };
-              await makeServer(legacyVersion).connect(session);
+              await makeServer(legacyVersions).connect(session);
               transport = session;
             }
             if (!transport) {
@@ -147,9 +166,11 @@ export function mountMcp(app: FastifyInstance, tools: ReturnType<typeof createTo
                 ? rpcError(404, -32001, "Session not found")
                 : rpcError(400, -32000, "Bad Request: Mcp-Session-Id header is required");
             }
+            // Keep the existing legacy-era metric label.
             version = legacyVersion;
             return sanitizeRejection(
               await transport.handleRequest(webRequest, { parsedBody: body }),
+              transport.versions,
             );
           },
         },
