@@ -276,12 +276,15 @@ test("memory client treats other failures as execution errors and retries on the
 // --- Bot Memory MCP task documents (FastMCP wire shapes) ---
 
 /**
- * A fake Bot Memory MCP endpoint: initialize issues an mcp-session-id,
+ * A fake Bot Memory MCP endpoint: initialize normally issues an mcp-session-id,
  * notifications/initialized is acknowledged with 202, and every tools/call
  * replies with the registered wire result. The fixtures copy the Python
  * FastMCP server's content/structuredContent shapes byte for byte.
  */
-const mcpEndpoint = (tools) => {
+const mcpEndpoint = (
+  tools,
+  { protocolVersion, hasSession = true } = { protocolVersion: "2025-03-26" },
+) => {
   const calls = [];
   const fetch = async (url, init) => {
     calls.push({ path: new URL(url).pathname, init });
@@ -293,12 +296,12 @@ const mcpEndpoint = (tools) => {
           jsonrpc: "2.0",
           id: request.id,
           result: {
-            protocolVersion: "2025-03-26",
+            protocolVersion,
             capabilities: {},
             serverInfo: { name: "memory", version: "1" },
           },
         },
-        { headers: { "mcp-session-id": "test-session" } },
+        { headers: hasSession ? { "mcp-session-id": "test-session" } : {} },
       );
     if (request.method === "notifications/initialized") return new Response(null, { status: 202 });
     return Response.json({
@@ -355,28 +358,65 @@ test("getTaskDocument resolves undefined for FastMCP's text-less empty list", as
   }
 });
 
-test("getTaskDocument reads the stored document when the list is non-empty", async () => {
-  // Non-empty results carry text JSON alongside the structured payload, and
-  // the document get returns the record itself as unwrapped structuredContent.
-  const mcp = mcpEndpoint({
-    task_document_list: {
-      content: [{ type: "text", text: JSON.stringify([descriptor]) }],
-      structuredContent: { result: [descriptor] },
-      isError: false,
-    },
-    task_document_get: {
-      content: [{ type: "text", text: JSON.stringify(document) }],
-      structuredContent: document,
-      isError: false,
-    },
+for (const [protocolVersion, hasSession] of [
+  ["2025-11-25", true],
+  ["2025-06-18", false],
+  ["2025-03-26", true],
+  ["2024-11-05", true],
+]) {
+  test(`getTaskDocument uses negotiated MCP ${protocolVersion}${hasSession ? "" : " without a session ID"}`, async () => {
+    const mcp = mcpEndpoint(
+      {
+        task_document_list: {
+          content: [{ type: "text", text: JSON.stringify([descriptor]) }],
+          structuredContent: { result: [descriptor] },
+          isError: false,
+        },
+        task_document_get: {
+          content: [{ type: "text", text: JSON.stringify(document) }],
+          structuredContent: document,
+          isError: false,
+        },
+      },
+      { protocolVersion, hasSession },
+    );
+    const client = createMemoryServerClient({ baseUrl: "http://memory:8080", fetch: mcp.fetch });
+    assert.deepEqual(await client.getTaskDocument("REHOR-1", "planner-plan-v1"), document);
+    assert.deepEqual(
+      mcp.toolCalls().map((request) => request.params.name),
+      ["task_document_list", "task_document_get"],
+    );
+    assert.deepEqual(
+      mcp.calls.map(({ init }) => [
+        init.body ? JSON.parse(init.body).method : init.method,
+        new Headers(init.headers).get("mcp-protocol-version"),
+      ]),
+      [
+        ["initialize", null],
+        ["notifications/initialized", protocolVersion],
+        ["tools/call", protocolVersion],
+        ["tools/call", protocolVersion],
+        ...(hasSession ? [["DELETE", protocolVersion]] : []),
+      ],
+    );
+    assert.equal(JSON.parse(mcp.calls[0].init.body).params.protocolVersion, "2025-11-25");
   });
-  const client = createMemoryServerClient({ baseUrl: "http://memory:8080", fetch: mcp.fetch });
-  assert.deepEqual(await client.getTaskDocument("REHOR-1", "planner-plan-v1"), document);
-  assert.deepEqual(
-    mcp.toolCalls().map((request) => request.params.name),
-    ["task_document_list", "task_document_get"],
-  );
-});
+}
+
+for (const [label, protocolVersion, error] of [
+  ["unsupported", "2099-01-01", /initialize result has an unsupported protocolVersion/],
+  ["missing", undefined, /initialize result has a missing or invalid protocolVersion/],
+  ["empty", "", /initialize result has a missing or invalid protocolVersion/],
+  ["non-string", 42, /initialize result has a missing or invalid protocolVersion/],
+]) {
+  test(`getTaskDocument rejects ${label} MCP protocolVersion before any follow-up request`, async () => {
+    const mcp = mcpEndpoint({}, { protocolVersion });
+    const client = createMemoryServerClient({ baseUrl: "http://memory:8080", fetch: mcp.fetch });
+    await assert.rejects(() => client.getTaskDocument("REHOR-1", "planner-plan-v1"), error);
+    assert.equal(mcp.calls.length, 1);
+    assert.equal(JSON.parse(mcp.calls[0].init.body).method, "initialize");
+  });
+}
 
 test("text content that is not JSON still fails closed", async () => {
   const mcp = mcpEndpoint({
