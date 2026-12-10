@@ -430,6 +430,7 @@ export const fabricProjectState = definePreflight({
               requestComments,
               controlLabel,
               blockedRequestCommentId ? new Set([blockedRequestCommentId]) : undefined,
+              plannerDocument?.data,
             );
         if (planner)
           return {

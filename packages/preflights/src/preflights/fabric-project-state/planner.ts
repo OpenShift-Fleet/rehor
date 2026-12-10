@@ -278,38 +278,66 @@ export function currentPlannerPlan(
 }
 
 /**
- * The oldest PLANNER-routed comment without a matching receipt or a caller-
- * supplied task-backed suppression wins. Key and comment-id shapes are
- * validated before routing so malformed input fails closed instead of
- * emitting an unusable route.
+ * Recover a prepared publication before considering the latest Planner
+ * command. An acknowledged or suppressed latest command leaves no route.
  */
 export function pendingPlannerRequest(
   control: RecordData,
   comments: readonly CommentRecord[],
   controlLabel: string,
   suppressedCommentIds: ReadonlySet<string> = new Set(),
+  plannerDocument?: unknown,
 ): PlannerRequest | null {
   const parent = parentKey(control);
   if (!parent || !labels(control).includes(controlLabel)) return null;
-  const handled = new Set(
-    comments
-      .map((comment) => plannerReceipt(comment))
-      .filter((receipt): receipt is string => receipt !== null),
-  );
+  const controlKey = keyOf(control);
+  const state = record(plannerDocument);
+  const handled = new Set<string>();
+  let recoveryRequestId: string | undefined;
   for (const comment of comments) {
+    const requestId = plannerReceipt(comment);
+    if (!requestId) continue;
+    const lines = comment.body
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const publicationInput = /^Planner publication input: ([0-9a-f]{64})$/.exec(
+      lines.at(-2) ?? "",
+    )?.[1];
+    const matchesDraft =
+      publicationInput !== undefined &&
+      state?.control_key === controlKey &&
+      state.task_key === controlKey &&
+      state.request_comment_id === requestId &&
+      state.publication_input === publicationInput;
     if (
-      !COMMENT_ID.test(comment.id) ||
-      handled.has(comment.id) ||
-      suppressedCommentIds.has(comment.id)
-    )
-      continue;
-    if (plannerFocus(comment) === null) continue;
-    const controlKey = keyOf(control);
-    // planner_request_path validated both shapes before routing; the comment
-    // id already passed COMMENT_ID above, so only the key can still fail.
-    if (!CONTROL_KEY.test(controlKey))
-      throw new Error("Invalid control ticket key or planner comment ID");
-    return { control_key: controlKey, comment_id: comment.id, parent_key: parent };
+      matchesDraft &&
+      state?.status === "prepared" &&
+      state.schema_version === 1 &&
+      state.parent_key === parent &&
+      comment.botAuthor === true &&
+      COMMENT_ID.test(comment.id)
+    ) {
+      recoveryRequestId = requestId;
+    }
+    // An input-bound Jira comment only completes a request after Bot Memory
+    // commits this publication. A superseded writer can still post a candidate.
+    if (
+      !publicationInput ||
+      (matchesDraft && state?.status === "published" && state.published_comment_id === comment.id)
+    ) {
+      handled.add(requestId);
+    }
   }
-  return null;
+  const isCommand = (comment: CommentRecord) =>
+    COMMENT_ID.test(comment.id) && plannerFocus(comment) !== null;
+  const recovery = comments.find(
+    (comment) => comment.id === recoveryRequestId && isCommand(comment),
+  );
+  const request = recovery ?? [...comments].reverse().find(isCommand);
+  if (!request || (!recovery && (handled.has(request.id) || suppressedCommentIds.has(request.id))))
+    return null;
+  if (!CONTROL_KEY.test(controlKey))
+    throw new Error("Invalid control ticket key or planner comment ID");
+  return { control_key: controlKey, comment_id: request.id, parent_key: parent };
 }
