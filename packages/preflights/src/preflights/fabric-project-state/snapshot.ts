@@ -20,6 +20,8 @@ export const field = (issue: RecordData, name: string): unknown => {
 };
 export const keyOf = (issue: unknown): string =>
   text(issue) || text(record(issue)?.key) || text(record(issue)?.issue_key);
+export const isPlanRepoLabel = (label: string): boolean =>
+  label.startsWith("repo:") && !label.includes("/");
 export const parentKey = (issue: RecordData): string =>
   keyOf(field(issue, "parent")) || keyOf(field(issue, "epic_key"));
 export const statusName = (issue: RecordData): string => {

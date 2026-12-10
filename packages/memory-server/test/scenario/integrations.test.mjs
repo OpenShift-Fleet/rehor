@@ -148,7 +148,7 @@ describe("integration tools", { skip: process.env.CONTRACT_WRITES !== "1" }, () 
     const args = { external_key: "integration-retry", message: "Retry me" };
     const rejected = await call(notification, { ...args, webhook_url: `${fixture}/notify-error` });
     assert.equal(rejected.sent, false);
-    assert.match(rejected.reason, /^Webhook error: .*503/);
+    assert.equal(rejected.reason, "Webhook error: HTTP 503");
     assert.deepEqual(
       await call(notification, { ...args, webhook_url: `${fixture}/notify-timeout` }, 13_000),
       { sent: false, reason: "Webhook error: " },
@@ -220,7 +220,7 @@ describe("integration tools", { skip: process.env.CONTRACT_WRITES !== "1" }, () 
     });
     assert.equal(failed.sent, false);
     assert.equal(failed.count, 2);
-    assert.match(failed.reason, /^Webhook error: .*503/);
+    assert.equal(failed.reason, "Webhook error: HTTP 503");
     assert.deepEqual(await notifications("integration-digest-error"), []);
     assert.deepEqual(await call(digest, { webhook_url, instance_id }), {
       sent: true,

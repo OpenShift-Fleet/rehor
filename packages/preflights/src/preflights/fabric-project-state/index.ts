@@ -16,6 +16,7 @@ import {
   fingerprint,
   isAssigned,
   isCoordinationFeedback,
+  isPlanRepoLabel,
   issueComments,
   keyOf,
   labels,
@@ -44,7 +45,7 @@ const input = z.strictObject({
 const PHASE = /^phase:\d{2}$/;
 const COMPLETE = new Set(["done", "closed", "resolved", "release pending"]);
 const NOT_STARTED = new Set(["new", "backlog", "refinement", "to do"]);
-const repoLabels = (items: string[]) => items.filter((label) => label.startsWith("repo:"));
+const repoLabels = (items: string[]) => items.filter(isPlanRepoLabel);
 const repoNames = (items: string[]) => new Set(repoLabels(items).map((label) => label.slice(5)));
 const baseFields = ["summary", "description", "status"];
 
@@ -540,11 +541,20 @@ export const fabricProjectState = definePreflight({
           assessment.ready = [];
         }
         operation = `read GitHub PR snapshot for ${controlKey}`;
-        const pullRequests = await reads.prSnapshot(children, implementationLabel, ctx.repos);
-        const snapshot_hash = fingerprint(parentIssue, control, children, teamFieldId, comments, {
-          tickets: pullRequests,
-          errors: {},
-        });
+        const pullRequests = await reads.prSnapshot(
+          assessment.allowed_repos,
+          children,
+          implementationLabel,
+          ctx.repos,
+        );
+        const snapshot_hash = fingerprint(
+          parentIssue,
+          control,
+          children,
+          teamFieldId,
+          comments,
+          pullRequests,
+        );
         const planner_plan = currentPlannerPlan(
           plannerDocument?.data,
           controlKey,
@@ -632,8 +642,8 @@ export const fabricProjectState = definePreflight({
               comments,
               metadata?.processed_comment_ids,
             ),
-            open_pull_requests: pullRequests,
-            github_pr_errors: {},
+            open_pull_requests: pullRequests.tickets,
+            github_pr_errors: pullRequests.errors,
             ...assessment,
           });
         }

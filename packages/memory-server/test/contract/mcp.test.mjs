@@ -72,51 +72,6 @@ test("MCP tools/list matches the agent-facing golden", async () => {
   assert.deepEqual(JSON.parse(json), JSON.parse(readFileSync(golden, "utf8")));
 });
 
-test("MCP tools/list matches the golden subset", {
-  skip: process.env.MCP_GOLDEN_SUBSET !== "1",
-}, async () => {
-  const expected = new Map(
-    JSON.parse(readFileSync(golden, "utf8")).map((tool) => [tool.name, tool]),
-  );
-  const { tools } = await client.listTools();
-  const names = new Set(tools.map((tool) => tool.name));
-  for (const name of [
-    "bot_status_update",
-    "check_org_member",
-    "konflux_get_build_logs",
-    "memory_delete",
-    "memory_list",
-    "memory_search",
-    "memory_store",
-    "progress_load",
-    "progress_store",
-    "slack_notify",
-    "slack_send_digest",
-    "store_org_member",
-    "task_add",
-    "task_check_capacity",
-    "task_document_create",
-    "task_document_delete",
-    "task_document_get",
-    "task_document_list",
-    "task_document_update",
-    "task_get",
-    "task_list",
-    "task_outcome_report",
-    "task_remove",
-    "task_update",
-  ]) {
-    assert.ok(names.has(name), `${name} is missing`);
-  }
-  for (const tool of tools) {
-    assert.deepEqual(
-      JSON.parse(JSON.stringify(normalizeTool(tool))),
-      expected.get(tool.name),
-      tool.name,
-    );
-  }
-});
-
 for (const [name, request, status] of [
   [
     "invalid tool argument",
@@ -160,9 +115,75 @@ for (const [name, request, status] of [
   });
 }
 
-test("MCP stateless 2026-07-28 tools/list", {
-  skip: process.env.MCP_STATELESS !== "1",
-}, async () => {
+test("MCP accepts the preflights 2025-03-26 task document sequence", async () => {
+  const revision = "2025-03-26";
+  const headers = {
+    accept: "application/json, text/event-stream",
+    "content-type": "application/json",
+    "X-Bot-Instance-Id": "contract-preflight",
+  };
+  const post = (payload) =>
+    fetch(url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ jsonrpc: "2.0", ...payload }),
+      signal: AbortSignal.timeout(10_000),
+      redirect: "error",
+    });
+  const readReply = async (response) => {
+    const text = await response.text();
+    const data = text.split(/\r?\n/).findLast((line) => line.startsWith("data:"));
+    return JSON.parse(data ? data.slice(5) : text);
+  };
+
+  // Use raw requests: SDK clients automatically replace the header with the server's reply.
+  const init = await post({
+    id: 1,
+    method: "initialize",
+    params: {
+      protocolVersion: revision,
+      capabilities: {},
+      clientInfo: { name: "rehor-preflight", version: "1" },
+    },
+  });
+  assert.equal(init.status, 200);
+  const session = init.headers.get("mcp-session-id");
+  assert.ok(session);
+  const handshake = await readReply(init);
+  headers["mcp-session-id"] = session;
+  headers["mcp-protocol-version"] = revision;
+
+  const initialized = await post({ method: "notifications/initialized" });
+  assert.equal(initialized.status, 202, "preflights must be able to initialize the session");
+  assert.equal(handshake.result.protocolVersion, revision);
+
+  // No task fixture needed: a tool-level not-found reply proves the call reached the handler.
+  const externalKey = `CONTRACT-${randomUUID()}`;
+  const listed = await post({
+    id: 2,
+    method: "tools/call",
+    params: {
+      name: "task_document_list",
+      arguments: { external_key: externalKey, source_type: "jira" },
+    },
+  });
+  assert.equal(listed.status, 200);
+  const reply = await readReply(listed);
+  assert.equal(reply.id, 2);
+  assert.equal(reply.result.isError, true);
+  assert.ok(reply.result.content[0].text.includes(`Task ${externalKey} not found`));
+
+  const deleted = await fetch(url, {
+    method: "DELETE",
+    headers,
+    signal: AbortSignal.timeout(2000),
+    redirect: "error",
+  });
+  assert.equal(deleted.status, 200);
+  await deleted.text();
+});
+
+test("MCP stateless 2026-07-28 tools/list", async () => {
   const revision = "2026-07-28";
   const stateless = new Client(
     { name: "memory-server-contract", version: "0.0.0" },

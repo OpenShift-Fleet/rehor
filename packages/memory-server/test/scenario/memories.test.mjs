@@ -99,7 +99,7 @@ describe("memory scenarios", { skip: process.env.CONTRACT_WRITES !== "1" }, () =
     return stored;
   }
 
-  test("embedding map exactly matches Python with two, one or no rows", async () => {
+  test("returns exact embedding maps with two, one or no rows", async () => {
     const newest = {
       id: -1,
       category: "projection",
@@ -326,9 +326,11 @@ describe("memory scenarios", { skip: process.env.CONTRACT_WRITES !== "1" }, () =
     assert.equal(result.errors.length, 4);
     assert.deepEqual(dupe, { index: 1, title: "Import", reason: "duplicate" });
     assert.deepEqual(missing, { index: 2, reason: "missing field: 'title'" });
-    // Drivers use different wording for malformed upload row values.
-    assert.deepEqual(invalid, { index: 3, title: "Wrong content type", reason: invalid.reason });
-    assert.match(invalid.reason, /str/);
+    assert.deepEqual(invalid, {
+      index: 3,
+      title: "Wrong content type",
+      reason: "content: expected string",
+    });
     assert.deepEqual(notNull, { index: 4, title: "Null content", reason: notNull.reason });
     assert.match(
       notNull.reason,
