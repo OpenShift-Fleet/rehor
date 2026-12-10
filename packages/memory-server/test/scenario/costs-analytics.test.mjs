@@ -398,12 +398,6 @@ describe("costs, analytics and stats REST scenarios", {
   test("date ranges include the full end day but exclude the following midnight", async () => {
     for (const withFrom of [false, true]) {
       const query = `instance_id=cost-range&to=2025-01-03${withFrom ? "&from=2025-01-02" : ""}`;
-      if (process.env.MCP_STATELESS !== "1") {
-        // Python's memory-server/bot_memory_server/api.py _parse_date_filter leaves `to` uncast.
-        await serverError("GET", `${costs}?${query}`);
-        await serverError("GET", `${analytics}?${query}`);
-        continue;
-      }
       const { items, daily } = await json("GET", `${costs}?${query}`);
       const expectedItems = [
         "2025-01-03T23:59:59+00:00",

@@ -312,7 +312,7 @@ describe("task-outcome REST scenarios", { skip: process.env.CONTRACT_WRITES !== 
     ]);
   });
 
-  test("validation returns Python's 400 messages and missing tasks return 404", async () => {
+  test("validation returns exact 400 errors and missing tasks return 404", async () => {
     for (const [route, error] of [
       ["summary?category=other", "category must be delivery, monitoring, or grooming"],
       [

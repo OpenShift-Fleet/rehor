@@ -113,7 +113,7 @@ describe("session registry scenarios", { skip: process.env.CONTRACT_WRITES !== "
     assert.deepEqual(await list("?state=completed"), []);
   });
 
-  test("validation matches Python messages and precedence; unknown run is 404", async () => {
+  test("validates fields in order and returns 404 for an unknown run", async () => {
     const body = { run_id: randomUUID(), agent_id: "agent-a", holder: "pod-a" };
     const runIdError = "run_id must be a UUID string";
     const stateError = "state must be a string of 1..32 characters";
