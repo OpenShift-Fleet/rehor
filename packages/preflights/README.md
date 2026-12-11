@@ -118,6 +118,10 @@ payload or a legacy local file.
   reuse the old review ID or import old comment data.
 - A document that exists but fails schema or semantic validation blocks the
   cycle. The runner must not silently replace it with an empty ledger.
+- If the runner records a publication validation blocker before saving a
+  publication, preflight skips automatic work for that exact head and base.
+  A new `/review-bot re-review` from an organization member can request the
+  usual approval. A different revision is evaluated normally.
 
 Approvals for revision changes and explicit re-reviews remain bound to the PR,
 head/base SHAs, and request. Paused and archived tasks stay skipped. The

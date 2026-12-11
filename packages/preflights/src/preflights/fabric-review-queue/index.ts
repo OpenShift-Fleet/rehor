@@ -383,6 +383,7 @@ async function scanFeedback(
   labelAdded: boolean,
 ): Promise<boolean> {
   const { work, meta, status } = candidate;
+  const blockedAt = publicationBlockedAt(candidate);
   const since = timestamp(meta.last_seen_updated_at || meta.last_reviewed_at || EPOCH);
   const through = timestamp(work.updated_at);
   if (!Number.isFinite(since) || since > through) throw new Error("Invalid review task watermark");
@@ -414,7 +415,11 @@ async function scanFeedback(
   }
   if (contextOnly) return false;
 
-  const exact = async (command: string, seenValue: unknown): Promise<number[]> => {
+  const exact = async (
+    command: string,
+    seenValue: unknown,
+    strictlyAfter?: number,
+  ): Promise<number[]> => {
     const processed = seen(seenValue, id);
     const ids: number[] = [];
     for (const c of [...humans].sort(chronological)) {
@@ -422,6 +427,7 @@ async function scanFeedback(
         c.source === "issue" &&
         c.original &&
         within(c.created, since, through) &&
+        (strictlyAfter === undefined || c.created > strictlyAfter) &&
         !processed.has(c.id) &&
         c.body.trim().toLowerCase() === `/review-bot ${command}` &&
         (await member(work.repo, c.login))
@@ -431,6 +437,7 @@ async function scanFeedback(
     return ids;
   };
   if (
+    blockedAt === undefined &&
     !labelAdded &&
     work.kind !== "resume" &&
     status === "pr_open" &&
@@ -448,7 +455,7 @@ async function scanFeedback(
       return true;
     }
   }
-  const rereviewIds = await exact("re-review", meta.seen_rereview_comment_ids);
+  const rereviewIds = await exact("re-review", meta.seen_rereview_comment_ids, blockedAt);
   if (rereviewIds.length) {
     work.rereview_comment_ids = rereviewIds;
     work.kind = "review";
@@ -482,6 +489,26 @@ function decisionId(candidate: Candidate): string {
     .update(parts.map((part) => part || "").join("|"))
     .digest("hex")
     .slice(0, 12)}`;
+}
+
+/** A runner-recorded validation failure parks the current revision before dispatch. */
+function publicationBlockedAt({ work, meta }: Candidate): number | undefined {
+  const blocker = meta.publication_blocker;
+  if (
+    !object(blocker) ||
+    blocker.reason !== "validation" ||
+    (blocker.operation !== "review" && blocker.operation !== "verify") ||
+    blocker.head_sha !== work.head_sha ||
+    blocker.base_sha !== work.base_sha
+  )
+    return undefined;
+
+  const pending = meta.pending_publication;
+  if (object(pending) && pending.head_sha === work.head_sha && pending.base_sha === work.base_sha)
+    return undefined;
+
+  const failedAt = timestamp(blocker.failed_at);
+  return Number.isFinite(failedAt) ? failedAt : undefined;
 }
 
 /** Python `_status_review_url`: the footer link only when metadata confirms it. */
@@ -934,6 +961,7 @@ async function select(
   const boundary: Candidate[] = [];
   const approvalWaits: string[] = [];
   const reinitializationWaits: string[] = [];
+  const publicationWaits: string[] = [];
   const issueCache = new Map<string, Promise<Comment[]>>();
   const issue = (work: Work) => {
     const pending =
@@ -1096,6 +1124,14 @@ async function select(
   async function choose(items: Candidate[]): Promise<PreflightExecutionResult | undefined> {
     for (const candidate of items.sort(order)) {
       const { work } = candidate;
+      if (
+        (work.kind === "review" || work.kind === "resume" || work.kind === "verify") &&
+        publicationBlockedAt(candidate) !== undefined &&
+        !work.rereview_comment_ids?.length
+      ) {
+        publicationWaits.push(`${work.repo}#${work.number}`);
+        continue;
+      }
       if (work.kind === "review" && !work.task_active && activeCount >= CAPACITY_MAX) {
         return {
           status: "skip",
@@ -1166,6 +1202,9 @@ async function select(
   }
   if (reinitializationWaits.length) {
     detail = `Asked for a fresh /review-bot re-review before restoring missing task state on ${reinitializationWaits.join(", ")}; ${detail}`;
+  }
+  if (publicationWaits.length) {
+    detail = `Review publication blocked on ${publicationWaits.join(", ")}. Request a fresh /review-bot re-review; ${detail}`;
   }
   return attachDiagnostics({ status: errors.length ? "error" : "skip", content: detail });
 }
