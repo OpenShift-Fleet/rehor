@@ -1,15 +1,7 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import { strip, whitespace } from "./text.js";
 import { isoFraction } from "./time.js";
 
-type Context = {
-  run_id?: string | null;
-  task_key?: string | null;
-  model?: string | null;
-  cost?: number | string | null;
-};
-const context = new AsyncLocalStorage<Context | null>();
-const levels = { DEBUG: 10, INFO: 20, WARNING: 30, ERROR: 40, CRITICAL: 50 } as const;
+const levels = { DEBUG: 10, INFO: 20, WARNING: 30, ERROR: 40 } as const;
 let threshold: number = levels.INFO;
 const secretPatterns: [RegExp, string][] = [
   [new RegExp(`(Bearer[${whitespace}]+)[A-Za-z0-9_.~+/-]+=*`, "giu"), "$1[REDACTED]"],
@@ -45,14 +37,6 @@ export function setupLogging(debug: boolean): void {
   envSecrets = readEnvSecrets();
 }
 
-export function bind(fields: Context): void {
-  context.enterWith({ ...context.getStore(), ...fields });
-}
-
-export function clear(): void {
-  context.enterWith(null);
-}
-
 function redact(text: string): string {
   for (const [pattern, replacement] of secretPatterns) text = text.replace(pattern, replacement);
   // Configuration can fail before setupLogging; redact that startup error too.
@@ -79,16 +63,15 @@ export function createLogger(logger: string) {
   function at(level: keyof typeof levels) {
     return (message: string, error?: unknown) => {
       if (levels[level] < threshold) return;
-      const { run_id, task_key, model, cost } = context.getStore() ?? {};
       const record = {
         timestamp: logTimestamp(new Date()),
         level,
         logger,
         message: truncate(redact(message)),
-        run_id: run_id == null ? null : truncate(run_id),
-        task_key: task_key == null ? null : truncate(task_key),
-        model: model == null ? null : truncate(model),
-        cost: cost ?? null,
+        run_id: null,
+        task_key: null,
+        model: null,
+        cost: null,
         ...(error === undefined
           ? {}
           : {
@@ -105,6 +88,5 @@ export function createLogger(logger: string) {
     info: at("INFO"),
     warn: at("WARNING"),
     error: at("ERROR"),
-    fatal: at("CRITICAL"),
   };
 }
