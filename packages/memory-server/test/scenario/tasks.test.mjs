@@ -368,8 +368,18 @@ describe("task scenarios", { skip: process.env.CONTRACT_WRITES !== "1" }, () => 
     test(`REST ${action} is ambiguous only with two eligible tasks`, async () => {
       const key = `transition-identity-${action}`;
       const get = (source_type) => tool("task_get", { external_key: key, source_type }, true);
-      const jira = await add(key, { status });
-      const manual = await add(key, { source_type: "manual", status });
+      async function seed(source_type) {
+        const task = await add(key, {
+          source_type,
+          status: status === "archived" ? "done" : status,
+        });
+        if (status !== "archived") return task;
+        await rest("DELETE", `${path(key)}?manual=true&source_type=${source_type}`);
+        await events.expect("task_archived", { external_key: key, source_type });
+        return get(source_type);
+      }
+      const jira = await seed("jira");
+      const manual = await seed("manual");
       const url = `${path(key)}/${action}`;
       assert.deepEqual(await rest("POST", url, 409), {
         error: "Ambiguous task key; specify source_type.",
