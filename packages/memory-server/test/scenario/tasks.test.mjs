@@ -152,6 +152,12 @@ describe("task scenarios", { skip: process.env.CONTRACT_WRITES !== "1" }, () => 
       { status: "paused", category: "monitoring", summary: "Review requested" },
     );
     assert.deepEqual(categoryOnly, { ...response, category: "monitoring" });
+    const refresh = await update(
+      key,
+      { paused_reason: "still blocked" },
+      { status: "paused", category: "monitoring", summary: "Review requested" },
+    );
+    assert.deepEqual(refresh, { ...categoryOnly, paused_reason: "still blocked" });
     await toolError("task_update", { external_key: key }, "No fields to update");
     await toolError(
       "task_update",
@@ -199,6 +205,32 @@ describe("task scenarios", { skip: process.env.CONTRACT_WRITES !== "1" }, () => 
       "Invalid isoformat string: 'not-a-date'",
     );
     await transition(key, "unpause", "unpaused", { status: "in_progress" }, undefined, "jira");
+    const next = await update(
+      key,
+      { status: "pr_open", metadata: { last_step: "implemented" } },
+      { status: "pr_open", category: "monitoring", summary: "Review requested" },
+    );
+    const paused = await update(
+      key,
+      { status: "paused" },
+      { status: "paused", category: "monitoring", summary: "Review requested" },
+    );
+    assert.deepEqual(paused.metadata, { ...next.metadata, status_before_pause: "pr_open" });
+    assert.equal(paused.paused_reason, null);
+    assert.ok(paused.last_addressed >= next.last_addressed);
+    await transition(key, "unpause", "unpaused", { status: "pr_open" }, undefined, "jira");
+    const merged = await update(
+      key,
+      { paused_reason: "verification blocked", metadata: { next_step: "retry" } },
+      { status: "paused", category: "monitoring", summary: "Review requested" },
+    );
+    assert.deepEqual(merged.metadata, {
+      last_step: "implemented",
+      next_step: "retry",
+      status_before_pause: "pr_open",
+    });
+    assert.ok(merged.last_addressed >= paused.last_addressed);
+    await transition(key, "unpause", "unpaused", { status: "pr_open" }, undefined, "jira");
     const done = await update(
       key,
       { status: "done" },

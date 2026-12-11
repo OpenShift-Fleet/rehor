@@ -40,25 +40,25 @@ function taskRow(overrides = {}) {
   };
 }
 
-function makePool(currentRow, updateRow) {
+function makePool(currentRow) {
   const calls = [];
-  const state = { currentRow, updateRow: updateRow ?? currentRow };
   const client = Object.assign(new EventEmitter(), {
     async query(sql, values) {
       calls.push({ sql, values });
       if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK") return { rows: [] };
       if (sql.includes("FOR UPDATE")) {
-        const row = state.currentRow;
-        return { rows: row ? [{ ...row, metadata_json: JSON.stringify(row.metadata) }] : [] };
+        return {
+          rows: currentRow
+            ? [{ ...currentRow, metadata_json: JSON.stringify(currentRow.metadata) }]
+            : [],
+        };
       }
-      if (sql.startsWith("UPDATE tasks SET")) return { rows: [state.updateRow] };
       throw new Error(`unexpected query: ${sql}`);
     },
     release() {},
   });
   return {
     calls,
-    state,
     pool: {
       async connect() {
         return client;
@@ -85,33 +85,6 @@ async function makeTools(pool) {
   };
 }
 
-function updateCall(calls) {
-  const updates = calls.filter(({ sql }) => sql.startsWith("UPDATE tasks SET"));
-  assert.ok(updates.length > 0, `no UPDATE issued; calls: ${calls.map((c) => c.sql)}`);
-  return updates.at(-1);
-}
-
-test("paused_reason pauses the task: status='paused' plus status_before_pause", async () => {
-  const { calls, pool } = makePool(
-    taskRow(),
-    taskRow({ status: "paused", paused_reason: "CT/E2E blocked" }),
-  );
-  const tools = await makeTools(pool);
-  const result = await tools.call("task_update", {
-    external_key: KEY,
-    paused_reason: "CT/E2E blocked",
-  });
-  const { sql, values } = updateCall(calls);
-  assert.match(sql, /status = \$3::task_status/);
-  assert.match(sql, /paused_reason = \$4/);
-  assert.match(sql, /status_before_pause/);
-  assert.match(sql, /last_addressed = NOW\(\)/);
-  assert.equal(values[0], KEY);
-  assert.equal(values[2], "paused");
-  assert.equal(values[3], "CT/E2E blocked");
-  assert.equal(result.structuredContent.status, "paused");
-});
-
 test("paused_reason with a conflicting status is rejected before any write", async () => {
   const { calls, pool } = makePool(taskRow());
   const tools = await makeTools(pool);
@@ -124,77 +97,6 @@ test("paused_reason with a conflicting status is rejected before any write", asy
     /Cannot set paused_reason together with status='in_progress'/,
   );
   assert.equal(calls.filter(({ sql }) => sql.startsWith("UPDATE tasks SET")).length, 0);
-});
-
-test("task_update cannot resume a paused task — only the unpause endpoint wakes it", async () => {
-  const { calls, pool } = makePool(
-    taskRow({ status: "paused", paused_reason: "waiting on humans" }),
-  );
-  const tools = await makeTools(pool);
-  await assert.rejects(
-    tools.call("task_update", { external_key: KEY, status: "in_progress" }),
-    /only the unpause endpoint/,
-  );
-  assert.equal(calls.filter(({ sql }) => sql.startsWith("UPDATE tasks SET")).length, 0);
-});
-
-test("a reason refresh on a paused task keeps the pause and the original status_before_pause", async () => {
-  const { calls, pool } = makePool(
-    taskRow({
-      status: "paused",
-      paused_reason: "old",
-      metadata: { status_before_pause: "in_progress" },
-    }),
-  );
-  const tools = await makeTools(pool);
-  await tools.call("task_update", { external_key: KEY, paused_reason: "still blocked" });
-  const { sql, values } = updateCall(calls);
-  assert.match(sql, /paused_reason = \$3/);
-  assert.doesNotMatch(sql, /status = \$/);
-  assert.doesNotMatch(sql, /status_before_pause/);
-  assert.equal(values[2], "still blocked");
-});
-
-test("status='paused' records status_before_pause like the dashboard pause endpoint", async () => {
-  const { calls, pool } = makePool(taskRow({ status: "pr_open" }));
-  const tools = await makeTools(pool);
-  await tools.call("task_update", { external_key: KEY, status: "paused" });
-  const { sql, values } = updateCall(calls);
-  assert.match(sql, /status = \$3::task_status/);
-  assert.match(sql, /status_before_pause/);
-  assert.equal(values[2], "paused");
-});
-
-test("a pause with metadata records status_before_pause inside the merged metadata", async () => {
-  const { calls, pool } = makePool(
-    taskRow({ status: "in_progress", metadata: { last_step: "implemented" } }),
-  );
-  const tools = await makeTools(pool);
-  await tools.call("task_update", {
-    external_key: KEY,
-    paused_reason: "blocked",
-    metadata: { last_step: "verification_blocked" },
-  });
-  const { sql, values } = updateCall(calls);
-  assert.match(sql, /metadata = \$5::jsonb/);
-  const merged = JSON.parse(values[4]);
-  assert.equal(merged.status_before_pause, "in_progress");
-  assert.equal(merged.last_step, "verification_blocked");
-});
-
-test("after the dashboard unpause, ordinary status writes flow again", async () => {
-  const { calls, pool } = makePool(taskRow(), taskRow({ status: "pr_open" }));
-  const tools = await makeTools(pool);
-  const result = await tools.call("task_update", {
-    external_key: KEY,
-    status: "pr_open",
-    summary: "PR opened",
-  });
-  const { sql, values } = updateCall(calls);
-  assert.match(sql, /status = \$3::task_status/);
-  assert.doesNotMatch(sql, /status_before_pause/);
-  assert.equal(values[2], "pr_open");
-  assert.equal(result.structuredContent.status, "pr_open");
 });
 
 test("a missing task fails on the locked select before any pause decision", async () => {
