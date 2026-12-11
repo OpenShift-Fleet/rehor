@@ -185,6 +185,27 @@ func TestLightwellGatewayForeignRedirectFailsClosed(t *testing.T) {
 	}
 }
 
+func TestLightwellGatewayAllowsEncodedPlusInArtifactPath(t *testing.T) {
+	transport := registryRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path != "/api/pulp-content/lightwell/python/validated/pkg+local.whl" {
+			t.Fatalf("Path=%q", req.URL.Path)
+		}
+		if req.URL.RawPath != "/api/pulp-content/lightwell/python/validated/pkg%2Blocal.whl" {
+			t.Fatalf("RawPath=%q", req.URL.RawPath)
+		}
+		return registryResponse(req, http.StatusOK, "wheel"), nil
+	})
+	h, err := newLightwellGateway(http.NotFoundHandler(), lightwellCredentials{username: "u", token: "t"}, transport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/packages-redhat/api/pulp-content/lightwell/python/validated/pkg%2Blocal.whl", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestLightwellGatewayRejectsInvalidRequests(t *testing.T) {
 	h, err := newLightwellGateway(http.NotFoundHandler(), lightwellCredentials{username: "u", token: "t"}, registryRoundTripFunc(func(req *http.Request) (*http.Response, error) {
 		t.Fatal("rejected request reached upstream")
@@ -201,6 +222,7 @@ func TestLightwellGatewayRejectsInvalidRequests(t *testing.T) {
 		{http.MethodGet, "/packages-redhat/other/path", http.StatusNotFound},
 		{http.MethodGet, "/packages-redhat/api/pypi/../../admin", http.StatusNotFound},
 		{http.MethodGet, "/packages-redhat/api/pypi/a%2Fb", http.StatusNotFound},
+		{http.MethodGet, "/packages-redhat/api/pulp-content/lightwell%2Fpython/validated/pkg.whl", http.StatusNotFound},
 	} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))

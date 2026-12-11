@@ -39,9 +39,13 @@ func newLightwellGateway(next http.Handler, creds lightwellCredentials, transpor
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
 			outPath := strings.TrimPrefix(r.In.URL.Path, "/packages-redhat")
+			outRawPath := ""
+			if r.In.URL.RawPath != "" {
+				outRawPath = strings.TrimPrefix(r.In.URL.RawPath, "/packages-redhat")
+			}
 			r.SetURL(upstream)
 			r.Out.URL.Path = outPath
-			r.Out.URL.RawPath = ""
+			r.Out.URL.RawPath = outRawPath
 			r.Out.URL.RawQuery = r.In.URL.RawQuery
 			r.Out.Host = upstream.Host
 			h := r.Out.Header
@@ -83,7 +87,7 @@ func newLightwellGateway(next http.Handler, creds lightwellCredentials, transpor
 			next.ServeHTTP(w, r)
 			return
 		}
-		if r.URL.RawPath != "" || r.URL.ForceQuery {
+		if r.URL.ForceQuery || lightwellRawPathRejected(r.URL.RawPath) {
 			http.NotFound(w, r)
 			return
 		}
@@ -107,6 +111,11 @@ func newLightwellGateway(next http.Handler, creds lightwellCredentials, transpor
 		}
 		proxy.ServeHTTP(w, r)
 	}), nil
+}
+
+func lightwellRawPathRejected(rawPath string) bool {
+	lower := strings.ToLower(rawPath)
+	return strings.Contains(lower, "%2f") || strings.Contains(lower, "%5c")
 }
 
 func rewriteLightwellIndexBody(resp *http.Response) error {
