@@ -111,6 +111,9 @@ test("redacts trimmed env values by name, without interpreting replacement synta
     .map((value) => value.trim())
     .join(" ")} short visible-fixture`;
   const expected = `${"[REDACTED] ".repeat(6)}short visible-fixture`;
+  setupLogging(false);
+  for (const key of Object.keys(env)) delete process.env[key];
+  t.after(() => setupLogging(false));
   const lines = capture(t);
   logger.error(input, new Error(input));
   assert.equal(lines[0].message, expected);

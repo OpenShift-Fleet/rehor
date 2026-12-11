@@ -28,8 +28,21 @@ const secretPatterns: [RegExp, string][] = [
 const secretEnvName = /TOKEN|SECRET|KEY|PASSWORD|AUTH|CREDENTIAL/i;
 const maxFieldLength = 8192;
 
+let envSecrets: string[] | undefined;
+
+function readEnvSecrets(): string[] {
+  const secrets: string[] = [];
+  for (const [name, value] of Object.entries(process.env)) {
+    if (!secretEnvName.test(name) || !value) continue;
+    const secret = strip(value);
+    if ([...secret].length >= 6) secrets.push(secret);
+  }
+  return secrets;
+}
+
 export function setupLogging(debug: boolean): void {
   threshold = debug ? levels.DEBUG : levels.INFO;
+  envSecrets = readEnvSecrets();
 }
 
 export function bind(fields: Context): void {
@@ -42,11 +55,9 @@ export function clear(): void {
 
 function redact(text: string): string {
   for (const [pattern, replacement] of secretPatterns) text = text.replace(pattern, replacement);
-  for (const [name, value] of Object.entries(process.env)) {
-    if (!secretEnvName.test(name) || !value) continue;
-    const secret = strip(value);
-    if ([...secret].length >= 6) text = text.replaceAll(secret, "[REDACTED]");
-  }
+  // Configuration can fail before setupLogging; redact that startup error too.
+  envSecrets ??= readEnvSecrets();
+  for (const secret of envSecrets) text = text.replaceAll(secret, "[REDACTED]");
   return text;
 }
 
