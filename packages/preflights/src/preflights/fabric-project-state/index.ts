@@ -20,10 +20,12 @@ import {
 import { createProjectReads, issueKey, readError } from "./reads.js";
 import {
   assertSnapshotField,
+  COMPLETE,
   COORD_STATES,
   type CommentRecord,
   field,
   fingerprint,
+  HUMAN_ONLY,
   isAssigned,
   isCoordinationFeedback,
   isPlacementCommand,
@@ -36,6 +38,7 @@ import {
   plannerReceipt,
   type RecordData,
   record,
+  requiresPlacement,
   sorted,
   statusName,
   teamId,
@@ -56,7 +59,6 @@ const input = z.strictObject({
 });
 
 const PHASE = /^phase:\d{2}$/;
-const COMPLETE = new Set(["done", "closed", "resolved", "release pending"]);
 const NOT_STARTED = new Set(["new", "backlog", "refinement", "to do"]);
 const repoLabels = (items: string[]) => items.filter(isPlanRepoLabel);
 const repoNames = (items: string[]) => new Set(repoLabels(items).map((label) => label.slice(5)));
@@ -113,6 +115,27 @@ function planRoute(
   if (result === ready) return { planner };
   if (result === rejected) return undefined;
   return { placement: { ...placement, request_comment_id: command.id } };
+}
+
+// Placement offers can fail before either Jira or Bot Memory records the outcome.
+const placementOffers = new Map<string, number>();
+
+function placementRetryWaiting(
+  instanceId: string,
+  route: PlanRoute,
+  minutes: number | undefined,
+): boolean {
+  if (!("placement" in route) || minutes === undefined) return false;
+  const { control_key, plan_comment_id, request_comment_id } = route.placement;
+  const key = JSON.stringify([instanceId, control_key, plan_comment_id, request_comment_id]);
+  const now = Date.now();
+  const expires = placementOffers.get(key);
+  if (expires !== undefined && expires > now) return true;
+  for (const [offer, expiry] of placementOffers) {
+    if (expiry <= now) placementOffers.delete(offer);
+  }
+  placementOffers.set(key, now + minutes * 60_000);
+  return false;
 }
 
 function isPlannerActivity(comment: CommentRecord): boolean {
@@ -233,8 +256,11 @@ function assess(
     gaps.push("Phase labels belong on implementation tickets, not the control ticket");
   if (controlLabels.includes(params.implementationLabel))
     gaps.push("Control ticket has the implementation bot label");
+  const placementChildren = params.placement_required
+    ? children.filter(requiresPlacement)
+    : children;
   const allowed = params.placement_required
-    ? new Set(children.flatMap((issue) => [...repoNames(labels(issue))]))
+    ? new Set(placementChildren.flatMap((issue) => [...repoNames(labels(issue))]))
     : repoNames(controlLabels);
   if (!params.placement_required && !allowed.size)
     gaps.push("Control ticket needs one or more allowed repo: labels");
@@ -257,7 +283,9 @@ function assess(
   );
   const byKey = new Map(tickets.map((ticket) => [ticket.key, ticket]));
   const phases = new Map<string, Ticket[]>();
+  const complete = (ticket: Ticket) => COMPLETE.has(ticket.status.toLowerCase());
   for (const ticket of tickets) {
+    if (params.placement_required && complete(ticket)) continue;
     const phase = ticket.phase_labels[0];
     if (ticket.phase_labels.length === 0) gaps.push(`${ticket.key} has no phase label`);
     else if (ticket.phase_labels.length > 1) gaps.push(`${ticket.key} has multiple phase labels`);
@@ -267,10 +295,10 @@ function assess(
       phases.set(phase, phaseTickets);
     }
   }
-  if (!phases.has("phase:01")) gaps.push("No direct Epic child has phase:01");
+  if (!phases.has("phase:01") && (!params.placement_required || !tickets.some(complete)))
+    gaps.push("No direct Epic child has phase:01");
   if (cyclicDependencies(tickets, byKey))
     gaps.push("Implementation ticket dependency links form a cycle");
-  const complete = (ticket: Ticket) => COMPLETE.has(ticket.status.toLowerCase());
   const current = sorted(phases.keys()).find((phase) =>
     (phases.get(phase) ?? []).some((ticket) => !complete(ticket)),
   );
@@ -279,8 +307,16 @@ function assess(
   const blocked_tickets: { key: string; reasons: string[] }[] = [];
   const ready: { key: string; repo_candidates: string[] }[] = [];
   if (current && !gaps.length && (team || !params.placement_required)) {
+    const humanOnly = new Set(
+      children.filter((issue) => labels(issue).includes(HUMAN_ONLY)).map(issueKey),
+    );
     for (const ticket of phases.get(current) ?? []) {
-      if (complete(ticket) || ticket.implementation_labeled) continue;
+      if (
+        complete(ticket) ||
+        ticket.implementation_labeled ||
+        (params.placement_required && humanOnly.has(ticket.key))
+      )
+        continue;
       if (
         ticket.blockers.some((key) => {
           const blocker = byKey.get(key);
@@ -404,8 +440,8 @@ export const fabricProjectState = definePreflight({
           // comment, same recorded task blockers) for the configured window,
           // while a new human comment or changed blockers still wakes
           // immediately through a different fingerprint.
-          let paced = false;
-          if (blockedRetry) {
+          let paced = placementRetryWaiting(ctx.instanceId, route, params.blocked_retry_minutes);
+          if ("planner" in route && blockedRetry) {
             operation = `read coordinator task for ${issueKey(control)}`;
             const task = await ctx.memory.getTaskByKey(issueKey(control), {
               scopeByInstance: true,
@@ -509,7 +545,7 @@ export const fabricProjectState = definePreflight({
             );
         if (planner) {
           const route = planRoute(planner, comments, params.placement_required);
-          if (route)
+          if (route && !placementRetryWaiting(ctx.instanceId, route, params.blocked_retry_minutes))
             return {
               status: "start",
               content: JSON.stringify(route),
