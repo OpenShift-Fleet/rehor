@@ -2023,3 +2023,58 @@ test("ambiguous Python numeric and object representations fail closed", async ()
     /Unsupported Jira number representation in snapshot/,
   );
 });
+
+test("placement gates the planner and resumes the original request after a verified check", async () => {
+  const user = (id, text) => ({ id, body: adf("paragraph", text), author: approval.author });
+  const bot = (id, marker) => ({
+    id,
+    body: adf("paragraph", `Coordinator action: ${marker}`),
+    author: ownComment.author,
+  });
+  const request = user("100", "/coord plan Focus on rollout");
+  const proposal = bot("101", "placement-proposal-100");
+  const approve = user("102", "/coord placement approve");
+  const rejected = bot("103", "placement-result-100-102");
+  const check = user("104", "/coord placement check");
+  const ready = bot("105", "placement-ready-100-104");
+  const runPlacement = (comments) =>
+    run({
+      params: { placement_required: true },
+      control: ticket(2, { labels: [controlLabel], [teamFieldId]: null }),
+      comments,
+    });
+  const plan = { control_key: control.key, plan_comment_id: "100" };
+  assert.deepEqual(JSON.parse((await runPlacement([request])).content), { placement: plan });
+  assert.equal((await runPlacement([request, proposal])).status, "skip");
+  assert.deepEqual(JSON.parse((await runPlacement([request, proposal, approve])).content), {
+    placement: { ...plan, request_comment_id: "102" },
+  });
+  assert.equal((await runPlacement([request, proposal, approve, rejected])).status, "skip");
+  assert.deepEqual(
+    JSON.parse((await runPlacement([request, proposal, approve, rejected, check])).content),
+    {
+      placement: { ...plan, request_comment_id: "104" },
+    },
+  );
+  assert.deepEqual(
+    JSON.parse(
+      (
+        await runPlacement([
+          request,
+          proposal,
+          approve,
+          rejected,
+          check,
+          user("105", "Coordinator action: placement-ready-100-104"),
+        ])
+      ).content,
+    ),
+    { placement: { ...plan, request_comment_id: "104" } },
+  );
+  assert.deepEqual(
+    JSON.parse((await runPlacement([request, proposal, approve, rejected, check, ready])).content),
+    {
+      planner: { control_key: control.key, comment_id: "100", parent_key: parentKey },
+    },
+  );
+});
