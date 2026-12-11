@@ -128,12 +128,12 @@ export function mountTaskRoutes(
       if (source === "") return reply.code(400).send({ error: "source_type must not be empty" });
       const reason = action === "pause" ? pauseReason(request.body) : null;
       const previous = action === "unarchive" ? "archived" : "paused";
+      const eligible = action === "pause" ? activeStatuses : [previous];
       try {
         const row = await inTransaction(pool, async (db) => {
-          const existing = await lockTask(db, external_key, source);
-          if (!existing) return;
+          const existing = await lockTask(db, external_key, source, eligible);
+          if (!existing || !eligible.includes(existing.status)) return;
           if (reason !== null) {
-            if (!activeStatuses.includes(existing.status)) return;
             const { rows } = await db.query<TaskRow>(
               `UPDATE tasks SET status = 'paused', outcome_report_id = NULL, last_addressed = NOW(),
                 paused_reason = $2, metadata = jsonb_set(COALESCE(metadata, '{}'), '{status_before_pause}', to_jsonb(status::text))
@@ -142,7 +142,6 @@ export function mountTaskRoutes(
             );
             return rows[0];
           }
-          if (existing.status !== previous) return;
           const { rows } = await db.query<TaskRow>(
             `UPDATE tasks SET status = $2::task_status, paused_reason = NULL, outcome_report_id = NULL,
               ${action === "unarchive" ? "archived_at = NULL," : ""}

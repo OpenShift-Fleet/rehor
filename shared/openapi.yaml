@@ -269,7 +269,7 @@ paths:
         - name: source_type
           in: query
           required: false
-          description: Task source identity. Omit only when the external key identifies exactly one task; ambiguous keys are rejected.
+          description: Task source identity. If omitted, the external key must match exactly one active task.
           schema: { type: string, minLength: 1 }
       requestBody:
         content:
@@ -295,8 +295,13 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '404':
+          description: No matching active task.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
         '409':
-          description: Ambiguous task key. Specify source_type; no task was changed.
+          description: More than one active task matches the key. Specify source_type; no task was changed.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorResponse' }
@@ -313,7 +318,7 @@ paths:
         - name: source_type
           in: query
           required: false
-          description: Task source identity. Omit only when the external key identifies exactly one task; ambiguous keys are rejected.
+          description: Task source identity. If omitted, the external key must match exactly one paused task.
           schema: { type: string, minLength: 1 }
       responses:
         '200':
@@ -332,8 +337,13 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '404':
+          description: No matching paused task.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
         '409':
-          description: Ambiguous task key. Specify source_type; no task was changed.
+          description: More than one paused task matches the key. Specify source_type; no task was changed.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorResponse' }
@@ -350,7 +360,7 @@ paths:
         - name: source_type
           in: query
           required: false
-          description: Task source identity. Omit only when the external key identifies exactly one task; ambiguous keys are rejected.
+          description: Task source identity. If omitted, the external key must match exactly one archived task.
           schema: { type: string, minLength: 1 }
       responses:
         '200':
@@ -369,8 +379,13 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '404':
+          description: No matching archived task.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
         '409':
-          description: Ambiguous task key. Specify source_type; no task was changed.
+          description: More than one archived task matches the key. Specify source_type; no task was changed.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorResponse' }

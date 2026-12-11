@@ -360,25 +360,17 @@ describe("task scenarios", { skip: process.env.CONTRACT_WRITES !== "1" }, () => 
     });
   });
 
-  test("REST transitions reject ambiguous keys and change only the selected source", async () => {
-    const key = "transition-identity";
-    const get = (source_type) => tool("task_get", { external_key: key, source_type }, true);
-    await add(key, { status: "pr_changes" });
-    await add(key, { source_type: "manual", status: "pr_open" });
-    for (const [action, flag, before, event] of [
-      ["pause", "paused", "pr_open", { status: "paused", summary: "Paused via dashboard" }],
-      ["unpause", "unpaused", "pr_open", { status: "pr_changes" }],
-      ["unarchive", "unarchived", "archived", { status: "in_progress" }],
-    ]) {
-      if (action === "unarchive") {
-        for (const source of ["jira", "manual"]) {
-          await rest("DELETE", `${path(key)}?manual=true&source_type=${source}`);
-          await events.expect("task_archived", { external_key: key, source_type: source });
-        }
-      }
+  for (const [action, flag, status, requiredState, event] of [
+    ["pause", "paused", "pr_open", "active", { status: "paused", summary: "Paused via dashboard" }],
+    ["unpause", "unpaused", "paused", "paused", { status: "in_progress" }],
+    ["unarchive", "unarchived", "archived", "archived", { status: "in_progress" }],
+  ]) {
+    test(`REST ${action} is ambiguous only with two eligible tasks`, async () => {
+      const key = `transition-identity-${action}`;
+      const get = (source_type) => tool("task_get", { external_key: key, source_type }, true);
+      const jira = await add(key, { status });
+      const manual = await add(key, { source_type: "manual", status });
       const url = `${path(key)}/${action}`;
-      const jira = await get("jira");
-      const manual = await get("manual");
       assert.deepEqual(await rest("POST", url, 409), {
         error: "Ambiguous task key; specify source_type.",
       });
@@ -387,16 +379,24 @@ describe("task scenarios", { skip: process.env.CONTRACT_WRITES !== "1" }, () => 
       });
       assert.deepEqual(await get("jira"), jira);
       assert.deepEqual(await get("manual"), manual);
-      assert.equal(
-        (await transition(key, action, flag, event, undefined, "jira")).status,
-        event.status,
-      );
-      assert.equal((await get("manual")).status, before);
-    }
-    // Leave the new fixtures out of subsequent active-task capacity assertions.
-    await rest("DELETE", `${path(key)}?manual=true&source_type=jira`);
-    await events.expect("task_archived", { external_key: key, source_type: "jira" });
-  });
+      assert.equal((await transition(key, action, flag, event, undefined, "jira")).id, jira.id);
+      const changedJira = await get("jira");
+      assert.deepEqual(await get("manual"), manual);
+      assert.deepEqual(await rest("POST", `${url}?source_type=jira`, 404), {
+        error: `Task ${key} not found or not ${requiredState}`,
+      });
+      assert.equal((await transition(key, action, flag, event)).id, manual.id);
+      assert.deepEqual(await get("jira"), changedJira);
+      assert.deepEqual(await rest("POST", url, 404), {
+        error: `Task ${key} not found or not ${requiredState}`,
+      });
+      // Leave the fixtures out of subsequent task capacity assertions.
+      for (const source of ["jira", "manual"]) {
+        await rest("DELETE", `${path(key)}?manual=true&source_type=${source}`);
+        await events.expect("task_archived", { external_key: key, source_type: source });
+      }
+    });
+  }
 
   test("REST manual archive scopes identity and unarchive restores status", async () => {
     const key = "archive";

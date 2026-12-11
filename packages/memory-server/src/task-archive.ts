@@ -69,7 +69,12 @@ export class AmbiguousTaskKeyError extends Error {
   }
 }
 
-export async function lockTask(db: PoolClient, key: string, source: string | null) {
+export async function lockTask(
+  db: PoolClient,
+  key: string,
+  source: string | null,
+  eligibleStatuses?: readonly string[],
+) {
   const { rows } =
     source === null
       ? await db.query<TaskRow>(
@@ -80,8 +85,12 @@ export async function lockTask(db: PoolClient, key: string, source: string | nul
           "SELECT * FROM tasks WHERE external_key = $1 AND source_type = $2 FOR UPDATE",
           [key, source],
         );
-  if (rows.length > 1) throw new AmbiguousTaskKeyError();
-  return rows[0];
+  const candidates =
+    source === null && eligibleStatuses
+      ? rows.filter((row) => eligibleStatuses.includes(row.status))
+      : rows;
+  if (candidates.length > 1) throw new AmbiguousTaskKeyError();
+  return candidates[0];
 }
 
 export function archiveTask(pool: Pool, key: string, source: string | null, manual = false) {
