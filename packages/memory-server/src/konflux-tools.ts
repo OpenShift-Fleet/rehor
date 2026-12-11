@@ -5,6 +5,7 @@ import { type createToolRegistry, toolResult } from "./tools.js";
 const detailsPattern =
   /https?:\/\/konflux-ui\.apps\.([a-zA-Z0-9.-]+)\/ns\/([^/?#]+)\/pipelinerun\/([^/?#]+)/;
 const dnsLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const labelValue = /^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,61}[A-Za-z0-9])?$/;
 // Do not assume KubeArchive honors Kubernetes' tailLines for archived logs.
 const maxLogBytes = 1024 * 1024;
 const maxOutputChars = 8000;
@@ -167,7 +168,7 @@ Returns failed TaskRun details with step-level logs for diagnosis.`,
       if (!allowedClusters.has(cluster)) {
         return toolResult({ error: "unsupported Konflux cluster" });
       }
-      if (!dnsLabel.test(namespace) || !dnsLabel.test(pipelinerun)) {
+      if (!dnsLabel.test(namespace) || !labelValue.test(pipelinerun)) {
         return toolResult({ error: "could not parse details_url" });
       }
       const base = `https://kubearchive-api-server-product-kubearchive.apps.${cluster}`;

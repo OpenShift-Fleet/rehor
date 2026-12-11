@@ -136,8 +136,10 @@ test("Konflux rejects invalid Kubernetes namespaces and PipelineRun names withou
   for (const url of [
     detailsUrl.replace("/tenant/", "/Invalid/"),
     detailsUrl.replace("/tenant/", `/${"a".repeat(64)}/`),
-    detailsUrl.replace("/build", "/build_invalid"),
-    detailsUrl.replace("/build", "/build.extra"),
+    detailsUrl.replace("/tenant/", "/tenant.invalid/"),
+    detailsUrl.replace("/build", "/_build"),
+    detailsUrl.replace("/build", "/build."),
+    detailsUrl.replace("/build", "/build%2Cother"),
     detailsUrl.replace("/build", `/${"a".repeat(64)}`),
   ]) {
     assert.deepEqual(await tool.call({ details_url: url }), {
@@ -145,6 +147,18 @@ test("Konflux rejects invalid Kubernetes namespaces and PipelineRun names withou
     });
   }
   tool.expectGets();
+});
+
+test("Konflux accepts a Kubernetes label value for PipelineRun and encodes its selector", async (t) => {
+  const tool = setup(t, [Response.json({ items: [] })]);
+  const name = `Build.extra_${"a".repeat(51)}`;
+  assert.equal(name.length, 63);
+  assert.deepEqual(await tool.call({ details_url: detailsUrl.replace("/build", `/${name}`) }), {
+    pipelinerun: name,
+    namespace: "tenant",
+    error: "No TaskRuns found for this PipelineRun",
+  });
+  tool.expectGets(taskRunsUrl.replace(/build$/, name));
 });
 
 function failedRun(podName, stepName) {
