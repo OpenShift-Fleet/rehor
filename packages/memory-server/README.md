@@ -2,7 +2,8 @@
 
 Build from the repository root with `npm exec -- nx run @rehor/memory-server:build`
 (Node 22.15+). Set `DATABASE_URL` or the `PGSQL_*` variables and run
-`node packages/memory-server/dist/main.js` (HTTP on 8080, metrics on 9091).
+`node packages/memory-server/dist/main.js` (main HTTP on 8080, readonly HTTP on
+8081, metrics on 9091).
 Set `STATIC_DIR` to serve a local dashboard build. Run unit tests with
 `npm exec -- nx run @rehor/memory-server:test`.
 
@@ -182,8 +183,9 @@ and resource limits before changing deployment.
 ## Session coordination parity
 
 Locks and registry are served only on the main port (8080). The dispatcher
-reads status codes and response fields, not `error` text. PostgreSQL decides
-lock expiry and takeover. As in Python, valid attempts emit `/ws` events even
+reads status codes and response fields, not `error` text. Keep validation error
+text exact for API compatibility. PostgreSQL decides lock expiry and takeover.
+As in Python, valid attempts emit `/ws` events even
 on contention or no-op writes, including registry updates for missing runs.
 TypeScript accepts only hyphenated UUIDs and uses normal JS JSON number handling
 rather than preserving Python's integer and float spellings.
