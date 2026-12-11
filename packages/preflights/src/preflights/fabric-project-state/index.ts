@@ -22,10 +22,10 @@ import {
   assertSnapshotField,
   COMPLETE,
   COORD_STATES,
-  HUMAN_ONLY,
   type CommentRecord,
   field,
   fingerprint,
+  HUMAN_ONLY,
   isAssigned,
   isCoordinationFeedback,
   isPlacementCommand,
@@ -256,7 +256,9 @@ function assess(
     gaps.push("Phase labels belong on implementation tickets, not the control ticket");
   if (controlLabels.includes(params.implementationLabel))
     gaps.push("Control ticket has the implementation bot label");
-  const placementChildren = params.placement_required ? children.filter(requiresPlacement) : children;
+  const placementChildren = params.placement_required
+    ? children.filter(requiresPlacement)
+    : children;
   const allowed = params.placement_required
     ? new Set(placementChildren.flatMap((issue) => [...repoNames(labels(issue))]))
     : repoNames(controlLabels);
@@ -305,9 +307,15 @@ function assess(
   const blocked_tickets: { key: string; reasons: string[] }[] = [];
   const ready: { key: string; repo_candidates: string[] }[] = [];
   if (current && !gaps.length && (team || !params.placement_required)) {
-    const humanOnly = new Set(children.filter((issue) => labels(issue).includes(HUMAN_ONLY)).map(issueKey));
+    const humanOnly = new Set(
+      children.filter((issue) => labels(issue).includes(HUMAN_ONLY)).map(issueKey),
+    );
     for (const ticket of phases.get(current) ?? []) {
-      if (complete(ticket) || ticket.implementation_labeled || (params.placement_required && humanOnly.has(ticket.key)))
+      if (
+        complete(ticket) ||
+        ticket.implementation_labeled ||
+        (params.placement_required && humanOnly.has(ticket.key))
+      )
         continue;
       if (
         ticket.blockers.some((key) => {

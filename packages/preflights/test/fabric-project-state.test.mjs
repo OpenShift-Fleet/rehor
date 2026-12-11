@@ -2239,7 +2239,6 @@ test("placement assesses child repositories and the saved Team without control l
   assert.equal(fallback.team_id, "team-1");
 });
 
-
 test("placement retries an unreceipted operation after the window and offers a new command immediately", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: 0 });
   const request = placementUser("810", "/coord plan");
@@ -2283,7 +2282,10 @@ test("confirmed placement keeps completed and human-only children in a runnable 
   assert.equal(result.planner_plan.current, true);
   assert.deepEqual(result.gaps, []);
   assert.deepEqual(result.ready, [{ key: primary.key, repo_candidates: ["demo"] }]);
-  assert.deepEqual(result.tickets.map(({ key }) => key), children.map(({ key }) => key));
+  assert.deepEqual(
+    result.tickets.map(({ key }) => key),
+    children.map(({ key }) => key),
+  );
 
   manual.fields.labels.pop();
   const stale = project(await runPlacement([], options));

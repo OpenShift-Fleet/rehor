@@ -81,8 +81,7 @@ export function currentPlannerPlan(
   });
   const state = record(document);
   if (
-    !state ||
-    state.schema_version !== 1 ||
+    state?.schema_version !== 1 ||
     state.status !== "published" ||
     state.task_key !== controlKey ||
     state.control_key !== controlKey ||
@@ -252,8 +251,12 @@ export function currentPlannerPlan(
   for (const [ticketId, assignment] of Object.entries(assignments)) {
     const item = record(assignment);
     const original = originalByKey.get(ticketId);
-    const noRepository = placementRequired && original && !requiresPlacement(original)
-      && item?.lane === "human" && item.repository === "";
+    const noRepository =
+      placementRequired &&
+      original &&
+      !requiresPlacement(original) &&
+      item?.lane === "human" &&
+      item.repository === "";
     if (
       !item ||
       !PHASE.test(String(item.phase ?? "")) ||
