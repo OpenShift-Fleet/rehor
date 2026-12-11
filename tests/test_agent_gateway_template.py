@@ -40,6 +40,7 @@ DUMMY = {
 GATEWAY_ENV = {
     "AGENT_HTTP_GATEWAY_ENABLED": "false",
     "AGENT_HTTP_REGISTRY_GATEWAY_ENABLED": "false",
+    "AGENT_HTTP_LIGHTWELL_GATEWAY_ENABLED": "false",
 }
 
 
@@ -96,6 +97,8 @@ def test_gateway_parameters_default_inert():
     params = {p["name"]: p for p in load_template()["parameters"]}
     assert params["AGENT_HTTP_GATEWAY_ENABLED"]["value"] == "false"
     assert params["AGENT_HTTP_REGISTRY_GATEWAY_ENABLED"]["value"] == "false"
+    assert params["AGENT_HTTP_LIGHTWELL_GATEWAY_ENABLED"]["value"] == "false"
+    assert params["LIGHTWELL_SECRET_NAME"]["value"] == "lightwell-python-credentials"
     assert params["SERVICE_GATEWAY_URL"]["value"] == ""
     # The dropped gRPC/forward endpoints and cert must not resurface.
     for name in (
@@ -260,6 +263,21 @@ def test_proxy_gateway_env_contract():
         assert name not in env
 
 
+def test_lightwell_credentials_are_proxy_only():
+    spec = proxy_deployment(render_objects(LIGHTWELL_SECRET_NAME="custom-lightwell"))
+    env = {e["name"]: e for e in container(spec, "proxy")["env"]}
+    assert env["LIGHTWELL_USERNAME"]["valueFrom"]["secretKeyRef"] == {
+        "name": "custom-lightwell",
+        "key": "lightwell-username",
+        "optional": True,
+    }
+    assert env["LIGHTWELL_TOKEN"]["valueFrom"]["secretKeyRef"] == {
+        "name": "custom-lightwell",
+        "key": "lightwell-token",
+        "optional": True,
+    }
+
+
 def test_no_gateway_certificate_volume_dependency():
     spec = proxy_deployment(render_objects())
     volume_names = {v["name"] for v in spec["volumes"]}
@@ -415,6 +433,16 @@ def test_dispatcher_profile_gateway_flag_default_false_and_deployment_owned():
 def test_dispatcher_registry_gateway_flag_default_false_and_deployment_owned():
     template = yaml.safe_load(DISPATCHER_TEMPLATE.read_text())
     flag = "AGENT_DISPATCHER_REGISTRY_GATEWAY_ENABLED"
+    params = {p["name"]: p for p in template["parameters"]}
+    assert params[flag]["value"] == "false"
+    deployment = next(o for o in template["objects"] if o["kind"] == "Deployment")
+    containers = deployment["spec"]["template"]["spec"]["containers"]
+    assert env_map(containers[0])[flag] == "${" + flag + "}"
+
+
+def test_dispatcher_lightwell_gateway_flag_default_false_and_deployment_owned():
+    template = yaml.safe_load(DISPATCHER_TEMPLATE.read_text())
+    flag = "AGENT_DISPATCHER_LIGHTWELL_GATEWAY_ENABLED"
     params = {p["name"]: p for p in template["parameters"]}
     assert params[flag]["value"] == "false"
     deployment = next(o for o in template["objects"] if o["kind"] == "Deployment")

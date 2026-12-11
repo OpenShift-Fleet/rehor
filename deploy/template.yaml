@@ -30,6 +30,9 @@ parameters:
 - name: REGISTRY_SECRET_NAME
   description: Optional Vault-backed Secret with registry-redhat-username and registry-redhat-token
   value: redhat-registry-credentials
+- name: LIGHTWELL_SECRET_NAME
+  description: Optional Vault-backed Secret with lightwell-username and lightwell-token
+  value: lightwell-python-credentials
 - name: GIT_AUTH_ENABLED
   value: "false"
 - name: GITLAB_TLS_SKIP_VERIFY
@@ -68,6 +71,10 @@ parameters:
   description: >
     Opt-in for Skopeo registry mirror and signature routes. Requires the
     oauth-services settings in docs/redhat-registry-proxy.md.
+  value: "false"
+- name: AGENT_HTTP_LIGHTWELL_GATEWAY_ENABLED
+  description: >
+    Opt-in for proxy-only Lightwell Python package access through the services gateway.
   value: "false"
 - name: SERVICE_GATEWAY_URL
   description: >
@@ -600,6 +607,18 @@ objects:
                 name: ${REGISTRY_SECRET_NAME}
                 key: registry-redhat-token
                 optional: true
+          - name: LIGHTWELL_USERNAME
+            valueFrom:
+              secretKeyRef:
+                name: ${LIGHTWELL_SECRET_NAME}
+                key: lightwell-username
+                optional: true
+          - name: LIGHTWELL_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: ${LIGHTWELL_SECRET_NAME}
+                key: lightwell-token
+                optional: true
           - name: OPENAI_ALLOWED_MODELS
             value: ${OPENAI_ALLOWED_MODELS}
           - name: JIRA_URL
@@ -649,6 +668,8 @@ objects:
             value: ${AGENT_HTTP_GATEWAY_ENABLED}
           - name: AGENT_HTTP_REGISTRY_GATEWAY_ENABLED
             value: ${AGENT_HTTP_REGISTRY_GATEWAY_ENABLED}
+          - name: AGENT_HTTP_LIGHTWELL_GATEWAY_ENABLED
+            value: ${AGENT_HTTP_LIGHTWELL_GATEWAY_ENABLED}
           # HTTP /metrics avoids Squid logging TCP kubelet probes as
           # DENIED error:transaction-end-before-headers (TCP:3128).
           livenessProbe:
