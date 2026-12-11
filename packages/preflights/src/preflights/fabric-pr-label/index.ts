@@ -169,7 +169,12 @@ export async function runFabricPrLabel(
         continue;
       }
       const key = prLabelTaskKey(upstreamPath, pr.number);
-      if (ownTasks.some((task) => task.external_key === key)) {
+      // The active-work listing omits paused tasks and is capped. Check the
+      // full GitHub task history before offering an unmatched PR.
+      if (
+        ownTasks.some((task) => task.external_key === key && task.source_type === "github") ||
+        (await deps.memory.getTaskByKey(key, { sourceType: "github" }))
+      ) {
         tracked += 1;
         continue;
       }

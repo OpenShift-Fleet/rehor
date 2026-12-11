@@ -30,7 +30,15 @@ async function run({
     repos,
     memory: {
       baseUrl: "http://memory:8080",
-      fetch: async () => Response.json({ items: tasks }, { status: memoryStatus }),
+      fetch: async (url) => {
+        const query = new URL(url).searchParams;
+        const offset = Number(query.get("offset") ?? 0);
+        const limit = Number(query.get("limit") ?? 50);
+        return Response.json(
+          { items: tasks.slice(offset, offset + limit), total: tasks.length },
+          { status: memoryStatus },
+        );
+      },
     },
     proxy: {
       baseUrl: PROXY,
@@ -107,7 +115,7 @@ test("only scans GitHub repos and skips a healthy empty listing", async () => {
 test("excludes tracked PRs by legacy external key, not by repo alone", async () => {
   const result = await run({
     tasks: [
-      { external_key: "pr-label:org/demo#7", status: "pr_open" },
+      { external_key: "pr-label:org/demo#7", source_type: "github", status: "pr_open" },
       { external_key: "konflux-pr-squash:org/demo", status: "pr_open" },
     ],
     listings: { "org/demo": [pr(7), pr(8, { title: "Add feature RHCLOUD-7" })] },
@@ -120,6 +128,36 @@ test("excludes tracked PRs by legacy external key, not by repo alone", async () 
   );
   assert.equal(candidates[0].jira_key, null);
   assert.equal(candidates[0].can_push, true);
+});
+
+test("does not offer a paused or older GitHub task missing from the initial listing", async () => {
+  const result = await run({
+    tasks: [
+      {
+        external_key: "pr-label:org/demo#7",
+        source_type: "github",
+        status: "in_progress",
+        paused_reason: "Waiting for semaphore permissions",
+      },
+      ...Array.from({ length: 49 }, (_, i) => ({
+        external_key: `RHCLOUD-${i + 1}`,
+        status: "done",
+      })),
+      { external_key: "pr-label:org/demo#8", source_type: "github", status: "pr_open" },
+    ],
+    listings: { "org/demo": [pr(7), pr(8)] },
+  });
+  assert.equal(result.status, "skip");
+  assert.match(result.content, /2 already tracked/);
+});
+
+test("offers a labeled PR when only a different source has its key", async () => {
+  const result = await run({
+    tasks: [{ external_key: "pr-label:org/demo#7", source_type: "manual", status: "done" }],
+    listings: { "org/demo": [pr(7)] },
+  });
+  assert.equal(result.status, "start");
+  assert.deepEqual(payloadOf(result).prs.map(({ number }) => number), [7]);
 });
 
 test("the configured label alone selects PRs regardless of branch or author", async () => {
@@ -143,7 +181,7 @@ test("the configured label alone selects PRs regardless of branch or author", as
 
 test("starts for a labeled bot PR and still suppresses already tracked PRs", async () => {
   const result = await run({
-    tasks: [{ external_key: "pr-label:org/demo#1", status: "pr_open" }],
+    tasks: [{ external_key: "pr-label:org/demo#1", source_type: "github", status: "pr_open" }],
     listings: {
       "org/demo": [
         pr(1, { headRefName: "bot/RHCLOUD-1", author: { login: "platex-rehor-bot" } }),
