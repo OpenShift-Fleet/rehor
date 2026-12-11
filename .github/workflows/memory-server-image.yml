@@ -84,13 +84,13 @@ jobs:
             'http://127.0.0.1:8080/api/memories/search?q=offline-embedding' | jq -e '. == []'
 
       - name: Run HTTP, REST and MCP contracts
-        run: node --test --test-timeout=15000 packages/memory-server/test/contract/*.test.mjs
+        run: npm exec -- nx run @rehor/memory-server:contract --output-style=static
 
       - name: Run all write scenarios
         if: ${{ !cancelled() }}
         run: |
           psql -v ON_ERROR_STOP=1 "$DATABASE_URL" -f packages/memory-server/test/scenario/fixtures.sql
-          CONTRACT_WRITES=1 node --test --test-concurrency=1 --test-timeout=15000 packages/memory-server/test/scenario/*.test.mjs
+          CONTRACT_WRITES=1 npm exec -- nx run @rehor/memory-server:scenario --output-style=static
 
       - name: Stop server
         if: always()
