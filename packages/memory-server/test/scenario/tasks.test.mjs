@@ -93,8 +93,9 @@ describe("task scenarios", { skip: process.env.CONTRACT_WRITES !== "1" }, () => 
     return task;
   }
 
-  async function transition(key, action, flag, event, body) {
-    const result = await rest("POST", `${path(key)}/${action}`, 200, body);
+  async function transition(key, action, flag, event, body, source) {
+    const query = source ? `?source_type=${encodeURIComponent(source)}` : "";
+    const result = await rest("POST", `${path(key)}/${action}${query}`, 200, body);
     await events.expect("task_updated", { external_key: key, ...event });
     assert.deepEqual(result, { [flag]: true, external_key: key, task: result.task });
     assert.equal(result.task.external_key, key);
@@ -198,7 +199,7 @@ describe("task scenarios", { skip: process.env.CONTRACT_WRITES !== "1" }, () => 
       { external_key: key, last_addressed: "not-a-date" },
       "Invalid isoformat string: 'not-a-date'",
     );
-    await transition(key, "unpause", "unpaused", { status: "in_progress" });
+    await transition(key, "unpause", "unpaused", { status: "in_progress" }, undefined, "jira");
     const done = await update(
       key,
       { status: "done" },
@@ -334,6 +335,44 @@ describe("task scenarios", { skip: process.env.CONTRACT_WRITES !== "1" }, () => 
     });
   });
 
+  test("REST transitions reject ambiguous keys and change only the selected source", async () => {
+    const key = "transition-identity";
+    const get = (source_type) => tool("task_get", { external_key: key, source_type }, true);
+    await add(key, { status: "pr_changes" });
+    await add(key, { source_type: "manual", status: "pr_open" });
+    for (const [action, flag, before, event] of [
+      ["pause", "paused", "pr_open", { status: "paused", summary: "Paused via dashboard" }],
+      ["unpause", "unpaused", "pr_open", { status: "pr_changes" }],
+      ["unarchive", "unarchived", "archived", { status: "in_progress" }],
+    ]) {
+      if (action === "unarchive") {
+        for (const source of ["jira", "manual"]) {
+          await rest("DELETE", `${path(key)}?manual=true&source_type=${source}`);
+          await events.expect("task_archived", { external_key: key, source_type: source });
+        }
+      }
+      const url = `${path(key)}/${action}`;
+      const jira = await get("jira");
+      const manual = await get("manual");
+      assert.deepEqual(await rest("POST", url, 409), {
+        error: "Ambiguous task key; specify source_type.",
+      });
+      assert.deepEqual(await rest("POST", `${url}?source_type=`, 400), {
+        error: "source_type must not be empty",
+      });
+      assert.deepEqual(await get("jira"), jira);
+      assert.deepEqual(await get("manual"), manual);
+      assert.equal(
+        (await transition(key, action, flag, event, undefined, "jira")).status,
+        event.status,
+      );
+      assert.equal((await get("manual")).status, before);
+    }
+    // Leave the new fixtures out of subsequent active-task capacity assertions.
+    await rest("DELETE", `${path(key)}?manual=true&source_type=jira`);
+    await events.expect("task_archived", { external_key: key, source_type: "jira" });
+  });
+
   test("REST manual archive scopes identity and unarchive restores status", async () => {
     const key = "archive";
     const staged = await add(key, {
@@ -393,10 +432,19 @@ describe("task scenarios", { skip: process.env.CONTRACT_WRITES !== "1" }, () => 
       "done",
     );
     assert.equal(
-      (await transition(key, "unarchive", "unarchived", { status: "pr_changes" })).status,
+      (
+        await transition(
+          key,
+          "unarchive",
+          "unarchived",
+          { status: "pr_changes" },
+          undefined,
+          "jira",
+        )
+      ).status,
       "pr_changes",
     );
-    assert.deepEqual(await rest("POST", `${path(key)}/unarchive`, 404), {
+    assert.deepEqual(await rest("POST", `${path(key)}/unarchive?source_type=jira`, 404), {
       error: `Task ${key} not found or not archived`,
     });
     assert.deepEqual(await rest("POST", "//unarchive", 400), { error: "missing key" });

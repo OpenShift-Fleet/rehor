@@ -266,6 +266,11 @@ paths:
           in: path
           required: true
           schema: { type: string }
+        - name: source_type
+          in: query
+          required: false
+          description: Task source identity. Omit only when the external key identifies exactly one task; ambiguous keys are rejected.
+          schema: { type: string, minLength: 1 }
       requestBody:
         content:
           application/json:
@@ -285,6 +290,16 @@ paths:
                   paused: { type: boolean }
                   external_key: { type: string }
                   task: { $ref: '#/components/schemas/TaskItem' }
+        '400':
+          description: Invalid source_type query parameter.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '409':
+          description: Ambiguous task key. Specify source_type; no task was changed.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
 
   /api/tasks/{key}/unpause:
     post:
@@ -295,6 +310,11 @@ paths:
           in: path
           required: true
           schema: { type: string }
+        - name: source_type
+          in: query
+          required: false
+          description: Task source identity. Omit only when the external key identifies exactly one task; ambiguous keys are rejected.
+          schema: { type: string, minLength: 1 }
       responses:
         '200':
           description: Task unpaused
@@ -307,12 +327,16 @@ paths:
                   unpaused: { type: boolean }
                   external_key: { type: string }
                   task: { $ref: '#/components/schemas/TaskItem' }
-        '409':
-          description: Too many active tasks
+        '400':
+          description: Invalid source_type query parameter.
           content:
             application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '409':
+          description: Ambiguous task key. Specify source_type; no task was changed.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
 
   /api/tasks/{key}/unarchive:
     post:
@@ -323,6 +347,11 @@ paths:
           in: path
           required: true
           schema: { type: string }
+        - name: source_type
+          in: query
+          required: false
+          description: Task source identity. Omit only when the external key identifies exactly one task; ambiguous keys are rejected.
+          schema: { type: string, minLength: 1 }
       responses:
         '200':
           description: Task unarchived
@@ -335,6 +364,16 @@ paths:
                   unarchived: { type: boolean }
                   external_key: { type: string }
                   task: { $ref: '#/components/schemas/TaskItem' }
+        '400':
+          description: Invalid source_type query parameter.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '409':
+          description: Ambiguous task key. Specify source_type; no task was changed.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
 
   /api/memories:
     get:

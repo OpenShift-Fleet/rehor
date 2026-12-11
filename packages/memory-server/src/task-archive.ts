@@ -1,4 +1,4 @@
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 import { inTransaction } from "./db.js";
 import { outcomeArtifact, outcomeEvidence } from "./outcome-models.js";
@@ -63,21 +63,34 @@ function stagedOutcome(report: OutcomeReportRow | undefined, task: TaskRow) {
   return outcomeFromRow(report);
 }
 
+export class AmbiguousTaskKeyError extends Error {
+  constructor() {
+    super("Ambiguous task key; specify source_type.");
+  }
+}
+
+export async function lockTask(db: PoolClient, key: string, source: string | null) {
+  const { rows } =
+    source === null
+      ? await db.query<TaskRow>(
+          "SELECT * FROM tasks WHERE external_key = $1 ORDER BY id FOR UPDATE",
+          [key],
+        )
+      : await db.query<TaskRow>(
+          "SELECT * FROM tasks WHERE external_key = $1 AND source_type = $2 FOR UPDATE",
+          [key, source],
+        );
+  if (rows.length > 1) throw new AmbiguousTaskKeyError();
+  return rows[0];
+}
+
 export function archiveTask(pool: Pool, key: string, source: string | null, manual = false) {
   return inTransaction(pool, async (db) => {
-    const { rows } =
-      source === null
-        ? await db.query<TaskRow>(
-            "SELECT * FROM tasks WHERE external_key = $1 ORDER BY id FOR UPDATE",
-            [key],
-          )
-        : await db.query<TaskRow>(
-            "SELECT * FROM tasks WHERE external_key = $1 AND source_type = $2 FOR UPDATE",
-            [key, source],
-          );
-    if (rows.length > 1)
-      throw new TaskArchiveError("Ambiguous task key; specify source_type.", key, source);
-    const task = rows[0];
+    const task = await lockTask(db, key, source).catch((error) => {
+      if (error instanceof AmbiguousTaskKeyError)
+        throw new TaskArchiveError(error.message, key, source);
+      throw error;
+    });
     if (!task) throw new TaskArchiveError(`Task ${key} not found`, key, source, 404);
     let outcome = null;
     if (!manual) {
