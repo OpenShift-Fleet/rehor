@@ -133,7 +133,6 @@ async function lockedTaskUpdate(
   for (const [key, value] of Object.entries(fields)) {
     if (value !== null) sets.push(`${key} = $${params.push(value)}`);
   }
-  if (!sets.length && metadata === null) throw new Error("No fields to update");
   if (metadata !== null) {
     const existing = taskMetadata(current);
     const changed = (key: string) =>

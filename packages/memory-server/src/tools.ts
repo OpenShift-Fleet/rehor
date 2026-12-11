@@ -98,7 +98,7 @@ export function createToolRegistry() {
         if (!tool) throw new ProtocolError(ProtocolErrorCode.InvalidParams, "Tool not found");
         const result = await tool.call(
           params.arguments ?? {},
-          ctx.http?.req?.headers ?? new Headers(),
+          request?.headers ?? new Headers(),
         );
         return server.projectCallToolResult(result, undefined);
       });

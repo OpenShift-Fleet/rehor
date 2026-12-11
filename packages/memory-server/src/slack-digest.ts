@@ -4,7 +4,7 @@ export type DigestTask = {
   external_key: string;
   status: string;
   title: string | null;
-  repo?: string | null;
+  repo: string | null;
   artifacts: unknown;
   metadata: unknown;
   created_at: string;
@@ -38,7 +38,7 @@ export function formatPrLabel(row: DigestTask): string {
   if (isObject(metadata) && Array.isArray(metadata.prs) && metadata.prs.length) {
     const { url, number = "?" } = metadata.prs[0];
     if (pythonTruthy(url))
-      return `${display(row.repo === undefined ? "" : row.repo)}#${display(number)} — ${display(url)}`;
+      return `${display(row.repo)}#${display(number)} — ${display(url)}`;
   }
   return "PR (no link)";
 }

@@ -86,7 +86,7 @@ export async function listMemories(
   } = await pool.query<{ count: number }>(`SELECT COUNT(*) FROM memories ${where}`, params);
   const { rows } = await queryMemoryRows(
     pool,
-    `SELECT ${surface === "mcp" ? "*" : memoryColumns} FROM memories ${where}
+    `SELECT ${memoryColumns} FROM memories ${where}
      ORDER BY created_at DESC LIMIT $${params.push(limit)} OFFSET $${params.push(offset)}`,
     params,
   );
@@ -116,7 +116,7 @@ export async function searchMemories(
   const where = memoryWhere(params, filters);
   const { rows } = await queryMemoryRows<MemoryRow & { distance: number }>(
     pool,
-    `SELECT ${surface === "mcp" ? "*" : memoryColumns}, embedding <=> $1 AS distance
+    `SELECT ${memoryColumns}, embedding <=> $1 AS distance
      FROM memories ${where} ORDER BY distance LIMIT $2`,
     params,
   );

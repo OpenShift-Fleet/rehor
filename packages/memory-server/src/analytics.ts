@@ -42,10 +42,10 @@ export async function analytics(
     `
         SELECT
             CASE
-                WHEN summary ILIKE '%%investigation%%' OR work_type = 'investigation' THEN 'investigation'
+                WHEN summary ILIKE '%investigation%' OR work_type = 'investigation' THEN 'investigation'
                 WHEN external_key IS NOT NULL AND (
-                    summary ILIKE '%%CVE%%' OR summary ILIKE '%%cve%%'
-                    OR external_key IN (SELECT DISTINCT external_key FROM tasks WHERE title ILIKE '%%CVE%%')
+                    summary ILIKE '%cve%'
+                    OR external_key IN (SELECT DISTINCT external_key FROM tasks WHERE title ILIKE '%cve%')
                 ) THEN 'cve'
                 WHEN work_type = 'pr_review' THEN 'pr_review'
                 WHEN work_type = 'new_ticket' THEN 'new_ticket'

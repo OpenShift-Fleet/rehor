@@ -48,7 +48,7 @@ Call this after checking \`gh api orgs/{org}/members/{username}\` (204 = member,
          VALUES ($1, $2, $3, NOW())
          ON CONFLICT (username, org)
          DO UPDATE SET is_member = $3, checked_at = NOW()
-         RETURNING *`,
+         RETURNING username, org, is_member, checked_at`,
         [username.toLowerCase(), org.toLowerCase(), is_member],
       );
       return toolResult({

@@ -91,7 +91,7 @@ export function mountSessionLocks(
     if (error) return reply.code(400).send({ error });
 
     const { rowCount } = await pool.query(
-      "DELETE FROM session_locks WHERE lock_key = $1 AND lock_token = $2 RETURNING lock_token",
+      "DELETE FROM session_locks WHERE lock_key = $1 AND lock_token = $2",
       [key, lock_token],
     );
     bus.publish("session_locks", { action: "release", key });
