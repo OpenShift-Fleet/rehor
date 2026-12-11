@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import { EventEmitter, once } from "node:events";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import pg from "pg";
 import { mainUrl, metricsUrl } from "../contract/urls.mjs";
+
+export function scenarioDatabase() {
+  const connectionString = process.env.DATABASE_URL;
+  assert.ok(connectionString, "write scenarios require a disposable DATABASE_URL");
+  return new pg.Pool({ connectionString });
+}
 
 export async function connect(headers) {
   const client = new Client(

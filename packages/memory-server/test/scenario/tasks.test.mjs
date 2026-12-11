@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
-import pg from "pg";
-import { connect, normalizeTask, rest, subscribe } from "./client.mjs";
+import { connect, normalizeTask, rest, scenarioDatabase, subscribe } from "./client.mjs";
 
 const recovery =
   "Archive failed; ignore DONE. Call task_outcome_report for same task (artifacts,evidence,notes), then task_remove. Do not rerun skill; other steps may have completed.";
@@ -270,8 +269,7 @@ describe("task scenarios", { skip: process.env.CONTRACT_WRITES !== "1" }, () => 
   test("MCP metadata updates preserve stored integers beyond JS number precision", async (t) => {
     const key = "precise-task-metadata";
     const { id } = await add(key, { status: "done" });
-    const db = new pg.Client({ connectionString: process.env.DATABASE_URL });
-    await db.connect();
+    const db = scenarioDatabase();
     t.after(() => db.end());
     await db.query("UPDATE tasks SET metadata = $2::jsonb WHERE id = $1", [
       id,
@@ -644,9 +642,7 @@ describe("task scenarios", { skip: process.env.CONTRACT_WRITES !== "1" }, () => 
   describe("outcome writes", () => {
     let db;
     before(async () => {
-      assert.ok(process.env.DATABASE_URL, "outcome scenarios need a disposable DATABASE_URL");
-      db = new pg.Client({ connectionString: process.env.DATABASE_URL });
-      await db.connect();
+      db = scenarioDatabase();
       await db.query("SET TIME ZONE 'UTC'");
     });
     after(() => db?.end());

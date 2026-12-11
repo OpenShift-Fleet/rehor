@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import pg from "pg";
 import { mainUrl, metricsUrl, readonlyUrl } from "../contract/urls.mjs";
-import { assertRestTimestamp, request, subscribe } from "./client.mjs";
+import { assertRestTimestamp, request, scenarioDatabase, subscribe } from "./client.mjs";
 
 const costs = "/api/costs";
 const analytics = "/api/analytics";
@@ -39,8 +38,7 @@ describe("costs, analytics and stats REST scenarios", {
 }, () => {
   let db;
   before(() => {
-    assert.ok(process.env.DATABASE_URL, "write scenarios need a disposable PostgreSQL database");
-    db = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+    db = scenarioDatabase();
   });
   after(() => db?.end());
 
