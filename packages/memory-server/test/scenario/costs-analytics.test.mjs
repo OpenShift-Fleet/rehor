@@ -188,7 +188,7 @@ describe("costs, analytics and stats REST scenarios", {
       for (const [key, value] of Object.entries(daily)) sums[key] = (sums[key] ?? 0) + value;
       return sums;
     }, {});
-    assert.ok(Math.abs(totals.total_cost - 1.1) < 1e-7);
+    assert.equal(totals.total_cost, 1.1);
     assert.deepEqual(
       { ...totals, total_cost: undefined },
       {
@@ -263,6 +263,26 @@ describe("costs, analytics and stats REST scenarios", {
     assert.deepEqual(await json("GET", `${costs}?${scope}&days=0`), { items: [], daily: [] });
     await serverError("GET", `${costs}?limit=-1`);
     await serverError("GET", `${costs}?limit=1.5`);
+  });
+
+  test("decimal costs are summed before rounding across every cost breakdown", async () => {
+    const instance_id = "cost-sum-precision";
+    const external_key = "cost-sum-key";
+    const repo = "org/cost-precision";
+    for (const cost_usd of [1000000, 0.01]) {
+      await json("POST", costs, 201, { instance_id, external_key, repo, cost_usd });
+    }
+    const scope = `instance_id=${instance_id}`;
+    const { daily } = await json("GET", `${costs}?${scope}`);
+    assert.equal(
+      daily.reduce((sum, day) => sum + day.total_cost, 0),
+      1000000.01,
+    );
+    const { summary, work_types, repos, tickets } = await json("GET", `${analytics}?${scope}`);
+    assert.deepEqual(
+      [summary, ...work_types, ...repos, ...tickets].map(({ total_cost }) => total_cost),
+      [1000000.01, 1000000.01, 1000000.01, 1000000.01],
+    );
   });
 
   test("analytics preserves classification, unqualified task joins, and fleet-wide resolution counts", async () => {

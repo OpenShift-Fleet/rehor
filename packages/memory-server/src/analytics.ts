@@ -54,7 +54,7 @@ export async function analytics(
                 ELSE 'other'
             END AS category,
             COUNT(*) AS cycles,
-            ROUND(SUM(cost_usd)::numeric, 2) AS total_cost,
+            ROUND(SUM(cost_usd::numeric), 2) AS total_cost,
             ROUND(AVG(cost_usd)::numeric, 2) AS avg_cost,
             ROUND(AVG(num_turns)::numeric, 1) AS avg_turns,
             ROUND(AVG(duration_ms)::numeric, 0) AS avg_duration_ms
@@ -70,7 +70,7 @@ export async function analytics(
         SELECT repo,
             COUNT(DISTINCT external_key) AS tickets,
             COUNT(*) AS cycles,
-            ROUND(SUM(cost_usd)::numeric, 2) AS total_cost,
+            ROUND(SUM(cost_usd::numeric), 2) AS total_cost,
             ROUND(AVG(num_turns)::numeric, 1) AS avg_turns
         FROM cycles
         WHERE ${where} AND repo IS NOT NULL AND NOT no_work
@@ -92,7 +92,7 @@ export async function analytics(
             COUNT(*) AS total_cycles,
             SUM(CASE WHEN c.work_type = 'new_ticket' THEN 1 ELSE 0 END) AS impl_cycles,
             SUM(CASE WHEN c.work_type = 'pr_review' THEN 1 ELSE 0 END) AS review_cycles,
-            ROUND(SUM(c.cost_usd)::numeric, 2) AS total_cost,
+            ROUND(SUM(c.cost_usd::numeric), 2) AS total_cost,
             ROUND(EXTRACT(EPOCH FROM (MAX(c.timestamp) - MIN(c.timestamp)))/3600.0, 1) AS hours_span
         FROM cycles c
         LEFT JOIN tasks t ON t.external_key = c.external_key
@@ -110,7 +110,7 @@ export async function analytics(
         SELECT
             COUNT(*) AS total_cycles,
             COUNT(DISTINCT external_key) FILTER (WHERE external_key IS NOT NULL AND NOT no_work) AS unique_tickets,
-            ROUND(SUM(cost_usd)::numeric, 2) AS total_cost,
+            ROUND(SUM(cost_usd::numeric), 2) AS total_cost,
             ROUND(AVG(cost_usd) FILTER (WHERE NOT no_work)::numeric, 2) AS avg_cost_per_work_cycle,
             ROUND(AVG(num_turns) FILTER (WHERE NOT no_work)::numeric, 1) AS avg_turns,
             ROUND(AVG(duration_ms) FILTER (WHERE NOT no_work)::numeric, 0) AS avg_duration_ms,

@@ -46,7 +46,7 @@ type CycleRow = z.output<typeof cycleBody> & {
 type DailyRow = {
   day: string;
   cycles: number;
-  total_cost: number;
+  total_cost: string;
   input_tokens: number;
   output_tokens: number;
   cache_read: number;
@@ -83,7 +83,7 @@ export function mountCostRoutes(
         `
         SELECT DATE(timestamp) AS day,
                COUNT(*) AS cycles,
-               SUM(cost_usd) AS total_cost,
+               SUM(cost_usd::numeric) AS total_cost,
                SUM(input_tokens) AS input_tokens,
                SUM(output_tokens) AS output_tokens,
                SUM(cache_read_tokens) AS cache_read,
