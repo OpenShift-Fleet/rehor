@@ -1,16 +1,11 @@
 import type { Pool } from "pg";
 import { z } from "zod";
 import { statusFields, updateStatus } from "./bot-status.js";
-import type { createEventBus } from "./events.js";
-import { type createToolRegistry, resolveInstanceId, toolResult } from "./tools.js";
+import type { EventBus } from "./events.js";
+import { nullableString } from "./schemas.js";
+import { resolveInstanceId, type ToolRegistry, toolResult } from "./tools.js";
 
-const nullableString = z.string().nullable().default(null);
-
-export function registerStatusTools(
-  tools: ReturnType<typeof createToolRegistry>,
-  pool: Pool,
-  bus: ReturnType<typeof createEventBus>,
-): void {
+export function registerStatusTools(tools: ToolRegistry, pool: Pool, bus: EventBus): void {
   tools.register({
     name: "bot_status_update",
     description: `Update the bot's current activity status. Call this at the start and end of each cycle,
@@ -34,6 +29,7 @@ Do NOT pass an instance_id parameter: the bot instance identity is bound to the 
         instance_id,
       });
       const { source_type: _sourceType, ...fields } = statusFields(row);
+      // REST can persist an empty instance ID. A headerless MCP update reports it as null.
       const result = { ...fields, instance_id: row.instance_id || instance_id };
       bus.publish("bot_status", result);
       return toolResult(result);

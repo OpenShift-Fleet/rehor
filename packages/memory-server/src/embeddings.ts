@@ -1,12 +1,10 @@
 import { readFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import type { FeatureExtractionPipeline } from "@huggingface/transformers";
+import { resolveModelDir } from "./config.js";
 
 export const DIMENSIONS = 384;
-export const modelDir = resolve(
-  process.env.MODEL_DIR ?? fileURLToPath(new URL("../model", import.meta.url)),
-);
+export const modelDir = resolveModelDir();
 
 let extractor: Promise<FeatureExtractionPipeline> | undefined;
 

@@ -1,13 +1,16 @@
 import { isDeepStrictEqual } from "node:util";
 import type { Pool } from "pg";
 import { z } from "zod";
-import { buildArtifacts, isObject } from "./artifacts.js";
+import { buildArtifacts } from "./artifacts.js";
+import { jiraBrowseUrl } from "./config.js";
 import { inTransaction } from "./db.js";
 import { readDocumentJson } from "./document-json.js";
-import type { createEventBus } from "./events.js";
+import type { EventBus } from "./events.js";
+import { taskIdentityFields as identity, nullableString } from "./schemas.js";
 import { archiveEvidence, archiveRecovery, archiveTask } from "./task-archive.js";
 import {
   activeStatuses,
+  maxActive,
   mcpTask,
   type TaskRow,
   taskCall,
@@ -15,12 +18,10 @@ import {
   taskMetadata,
 } from "./task-rows.js";
 import { parseTaskTimestamp } from "./time.js";
-import { type createToolRegistry, toolResult as result } from "./tools.js";
+import { toolResult as result, type ToolRegistry } from "./tools.js";
+import { isObject } from "./values.js";
 
-const maxActive = 10;
-const nullableString = z.string().nullable().default(null);
 const metadataInput = z.record(z.string(), z.unknown()).nullable().default(null);
-const identity = { external_key: z.string(), source_type: z.string().default("jira") };
 const bookkeeping = new Set(["last_step", "next_step", "status_before_pause"]);
 
 /**
@@ -182,11 +183,11 @@ async function activeCount(pool: Pool, instanceId: string | null): Promise<numbe
 }
 
 export function registerTaskTools(
-  tools: ReturnType<typeof createToolRegistry>,
+  tools: ToolRegistry,
   pool: Pool,
-  bus: ReturnType<typeof createEventBus>,
+  bus: EventBus,
+  jiraBrowse = jiraBrowseUrl(),
 ): void {
-  const jiraBrowse = `${(process.env.JIRA_URL ?? "").replace(/\/+$/, "")}/browse`;
   tools.register({
     name: "task_list",
     description: `List tasks, optionally filtered by status and instance_id. Archived tasks are excluded by default.

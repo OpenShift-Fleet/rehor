@@ -4,6 +4,8 @@ import type { FastifyInstance } from "fastify";
 type Event = { type: string; data: unknown; timestamp: number };
 type Subscriber = (event: Event) => void;
 
+export type EventBus = ReturnType<typeof createEventBus>;
+
 export function createEventBus() {
   const subscribers = new Set<Subscriber>();
   return {
@@ -18,7 +20,7 @@ export function createEventBus() {
   };
 }
 
-export function mountEvents(app: FastifyInstance, bus: ReturnType<typeof createEventBus>): void {
+export function mountEvents(app: FastifyInstance, bus: EventBus): void {
   app.register(websocket, {
     preClose(done) {
       for (const socket of this.websocketServer.clients) socket.terminate();

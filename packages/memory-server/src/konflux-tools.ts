@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { isObject } from "./artifacts.js";
-import { type createToolRegistry, toolResult } from "./tools.js";
+import { type ToolRegistry, toolResult } from "./tools.js";
+import { isObject } from "./values.js";
 
 const detailsPattern =
   /https?:\/\/konflux-ui\.apps\.([a-zA-Z0-9.-]+)\/ns\/([^/?#]+)\/pipelinerun\/([^/?#]+)/;
@@ -144,7 +144,7 @@ function exceedsOutputBudget(result: object): boolean {
 }
 
 export function registerKonfluxTools(
-  tools: ReturnType<typeof createToolRegistry>,
+  tools: ToolRegistry,
   allowedClusters: ReadonlySet<string>,
   token?: string,
   fetchImpl: typeof fetch = fetch,

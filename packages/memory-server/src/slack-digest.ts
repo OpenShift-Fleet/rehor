@@ -1,4 +1,4 @@
-import { isObject, pythonTruthy } from "./artifacts.js";
+import { isObject, pythonTruthy } from "./values.js";
 
 export type DigestTask = {
   external_key: string;
@@ -37,8 +37,7 @@ export function formatPrLabel(row: DigestTask): string {
   const metadata = parseJson(row.metadata);
   if (isObject(metadata) && Array.isArray(metadata.prs) && metadata.prs.length) {
     const { url, number = "?" } = metadata.prs[0];
-    if (pythonTruthy(url))
-      return `${display(row.repo)}#${display(number)} — ${display(url)}`;
+    if (pythonTruthy(url)) return `${display(row.repo)}#${display(number)} — ${display(url)}`;
   }
   return "PR (no link)";
 }

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { nullableString } from "./schemas.js";
 
 const evidenceKind = z.enum(["state", "comment"]).meta({
   description:
@@ -33,8 +34,8 @@ export const outcomeEvidence = z
 
 const artifactFields = z.looseObject({
   type: z.string(),
-  url: z.string().nullable().default(null),
-  id: z.string().nullable().default(null),
+  url: nullableString,
+  id: nullableString,
   supersedes: z.array(z.string()).optional(),
 });
 const { $schema: _dialect, ...artifactJsonSchema } = z.toJSONSchema(artifactFields, {

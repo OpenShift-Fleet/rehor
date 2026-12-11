@@ -34,6 +34,8 @@ export function toolResult(value: object | null, wrap = false): CallToolResult {
   };
 }
 
+export type ToolRegistry = ReturnType<typeof createToolRegistry>;
+
 export function createToolRegistry() {
   const tools = new Map<
     string,
@@ -96,10 +98,7 @@ export function createToolRegistry() {
         if (rejection) throw new ProtocolError(ProtocolErrorCode.InvalidParams, rejection);
         const tool = tools.get(params.name);
         if (!tool) throw new ProtocolError(ProtocolErrorCode.InvalidParams, "Tool not found");
-        const result = await tool.call(
-          params.arguments ?? {},
-          request?.headers ?? new Headers(),
-        );
+        const result = await tool.call(params.arguments ?? {}, request?.headers ?? new Headers());
         return server.projectCallToolResult(result, undefined);
       });
     },

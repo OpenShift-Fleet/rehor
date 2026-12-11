@@ -1,10 +1,10 @@
 import pg, { type Pool } from "pg";
 import { toSql } from "pgvector/pg";
-import { isObject } from "./artifacts.js";
 import { databaseTypes } from "./db.js";
 import { embed } from "./embeddings.js";
-import type { createEventBus } from "./events.js";
-import { mcpTimestamp } from "./task-rows.js";
+import type { EventBus } from "./events.js";
+import { mcpTimestamp } from "./time.js";
+import { isObject } from "./values.js";
 
 export const memoryColumns =
   "id, category, repo, external_key, source_type, title, content, tags, created_at, metadata";
@@ -98,9 +98,11 @@ export async function listMemories(
   };
 }
 
-function restSimilarity(similarity: number): number {
+function roundPythonHalfEvenFourDecimals(similarity: number): number {
   if (!Number.isFinite(similarity)) throw new Error("Non-finite similarity");
-  // Python rounds exact half ties to even, unlike toFixed.
+  // A four-decimal halfway point is an odd multiple of 1/20000.
+  // Only odd multiples of 1/32 are exact binary halfway points (20000 = 32 * 625).
+  // Python rounds those to even, unlike toFixed.
   if (Math.abs(similarity * 32) % 2 === 1) return (Math.round(similarity * 5000) * 2) / 10000;
   return Number(similarity.toFixed(4));
 }
@@ -122,11 +124,12 @@ export async function searchMemories(
   );
   return rows.map((row) => ({
     ...memoryFields(row, surface),
-    similarity: surface === "mcp" ? 1 - row.distance : restSimilarity(1 - row.distance),
+    similarity:
+      surface === "mcp" ? 1 - row.distance : roundPythonHalfEvenFourDecimals(1 - row.distance),
   }));
 }
 
-export async function deleteMemory(pool: Pool, bus: ReturnType<typeof createEventBus>, id: number) {
+export async function deleteMemory(pool: Pool, bus: EventBus, id: number) {
   const { rowCount } = await pool.query("DELETE FROM memories WHERE id = $1", [id]);
   if (!rowCount) return null;
   bus.publish("memory_deleted", { id });

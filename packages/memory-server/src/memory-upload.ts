@@ -1,12 +1,12 @@
 import type { Pool } from "pg";
 import { toSql } from "pgvector/pg";
 import { z } from "zod";
-import { isObject, pythonTruthy } from "./artifacts.js";
 import { constraintError } from "./db.js";
 import { embed } from "./embeddings.js";
-import type { createEventBus } from "./events.js";
+import type { EventBus } from "./events.js";
 import { createLogger } from "./log.js";
 import { formatArgIssues } from "./tool-input.js";
+import { isObject, pythonTruthy } from "./values.js";
 
 const logger = createLogger("bot_memory_server.api");
 const text = z.string().nullable();
@@ -25,11 +25,7 @@ function uploadArgs<S extends z.ZodObject>(schema: S, raw: unknown): z.output<S>
   return parsed.data;
 }
 
-export async function uploadMemories(
-  pool: Pool,
-  bus: ReturnType<typeof createEventBus>,
-  raw: unknown,
-) {
+export async function uploadMemories(pool: Pool, bus: EventBus, raw: unknown) {
   const body: unknown = JSON.parse(String(raw));
   if (!isObject(body)) throw new Error("Expected a JSON object");
   const memories = pythonTruthy(body.memories) ? body.memories : [];

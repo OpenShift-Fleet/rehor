@@ -1,22 +1,17 @@
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
-import { isObject, pythonTruthy } from "./artifacts.js";
 import { inTransaction } from "./db.js";
-import type { createEventBus } from "./events.js";
+import type { EventBus } from "./events.js";
 import { createLogger } from "./log.js";
-import { configureRawBodyRoutes } from "./rest-routes.js";
+import { configureRawBodyRoutes, lastParam, queryParamsOf } from "./rest-routes.js";
 import { AmbiguousTaskKeyError, archiveTask, lockTask, TaskArchiveError } from "./task-archive.js";
 import { activeStatuses, restoredStatus, type TaskRow, taskFields } from "./task-rows.js";
+import { isObject, pythonTruthy } from "./values.js";
 
 const logger = createLogger("bot_memory_server.api");
 
-function params(request: FastifyRequest): URLSearchParams {
-  const query = request.url.indexOf("?");
-  return new URLSearchParams(query < 0 ? "" : request.url.slice(query));
-}
-
 function last(query: URLSearchParams, key: string): string | null {
-  return query.getAll(key).at(-1) ?? null;
+  return lastParam(query, key) ?? null;
 }
 
 function pageInt(value: string | null, fallback: bigint): bigint {
@@ -90,18 +85,14 @@ function pauseReason(raw: unknown): string {
   return reason;
 }
 
-export function mountTaskRoutes(
-  app: FastifyInstance,
-  pool: Pool,
-  bus: ReturnType<typeof createEventBus>,
-): void {
+export function mountTaskRoutes(app: FastifyInstance, pool: Pool, bus: EventBus): void {
   app.register(async (routes) => {
     configureRawBodyRoutes(routes, (error) => logger.error("Task request failed", error));
-    routes.get("/api/tasks", (request) => listTasks(pool, params(request)));
+    routes.get("/api/tasks", (request) => listTasks(pool, queryParamsOf(request)));
     routes.delete<{ Params: { "*": string } }>("/api/tasks/*", async (request, reply) => {
       const external_key = request.params["*"];
       if (!external_key) return reply.code(400).send({ error: "missing key" });
-      const query = params(request);
+      const query = queryParamsOf(request);
       const manual = (last(query, "manual") ?? "false").toLowerCase();
       if (manual !== "true" && manual !== "false")
         return reply.code(400).send({ error: "manual must be true or false" });
@@ -124,7 +115,7 @@ export function mountTaskRoutes(
         return reply.callNotFound();
       const external_key = path.slice(0, split);
       if (!external_key) return reply.code(400).send({ error: "missing key" });
-      const source = last(params(request), "source_type");
+      const source = last(queryParamsOf(request), "source_type");
       if (source === "") return reply.code(400).send({ error: "source_type must not be empty" });
       const reason = action === "pause" ? pauseReason(request.body) : null;
       const previous = action === "unarchive" ? "archived" : "paused";

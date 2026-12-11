@@ -1,13 +1,13 @@
 import type { Pool } from "pg";
 import { z } from "zod";
-import { type createToolRegistry, toolResult } from "./tools.js";
+import { type ToolRegistry, toolResult } from "./tools.js";
 
 const membership = z.strictObject({ username: z.string(), org: z.string() });
 type Member = { username: string; org: string; is_member: boolean; checked_at: string };
 const cacheTtl = 24 * 60 * 60 * 1000;
 
 export function registerOrgMemberTools(
-  tools: ReturnType<typeof createToolRegistry>,
+  tools: ToolRegistry,
   pool: Pool,
   trustedBots: ReadonlySet<string>,
 ): void {

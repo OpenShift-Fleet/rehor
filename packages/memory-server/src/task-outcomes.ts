@@ -1,22 +1,22 @@
 import type { Pool } from "pg";
 import { z } from "zod";
-import { isObject, pythonTruthy } from "./artifacts.js";
 import { inTransaction } from "./db.js";
-import type { createEventBus } from "./events.js";
+import type { EventBus } from "./events.js";
 import { classifyTaskOutcome } from "./outcome-classifier.js";
 import { outcomeArtifact, outcomeEvidence } from "./outcome-models.js";
+import { nullableString, taskIdentityFields } from "./schemas.js";
 import { mcpTask, type TaskRow, taskCall } from "./task-rows.js";
 import { strip } from "./text.js";
 import { parseTaskTimestamp } from "./time.js";
-import { type createToolRegistry, toolResult } from "./tools.js";
+import { type ToolRegistry, toolResult } from "./tools.js";
+import { isObject, pythonTruthy } from "./values.js";
 
-const nullableString = z.string().nullable().default(null);
 const input = z.strictObject({
-  external_key: z.string(),
+  external_key: taskIdentityFields.external_key,
   artifacts: z.array(outcomeArtifact),
   evidence: z.array(outcomeEvidence),
   notes: z.string().nullable(),
-  source_type: z.string().default("jira"),
+  source_type: taskIdentityFields.source_type,
   verified_at: nullableString,
   run_id: nullableString,
   reporting_cycle_id: z.int().nullable().default(null),
@@ -156,11 +156,7 @@ async function recordTaskOutcome(pool: Pool, args: z.output<typeof input>) {
   });
 }
 
-export function registerOutcomeTools(
-  tools: ReturnType<typeof createToolRegistry>,
-  pool: Pool,
-  bus: ReturnType<typeof createEventBus>,
-): void {
+export function registerOutcomeTools(tools: ToolRegistry, pool: Pool, bus: EventBus): void {
   tools.register({
     name: "task_outcome_report",
     description: `Record evidence before archival; reports are append-only.

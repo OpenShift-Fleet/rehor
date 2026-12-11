@@ -1,12 +1,14 @@
 import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 import { z } from "zod";
-import { isObject, pythonTruthy } from "./artifacts.js";
 import { type StatusRow, statusFields, updateStatus } from "./bot-status.js";
-import type { createEventBus } from "./events.js";
+import type { EventBus } from "./events.js";
 import { loadInstanceNavigation } from "./instance-navigation.js";
 import { createLogger } from "./log.js";
+import { configureRawBodyRoutes } from "./rest-routes.js";
+import { activeStatuses, maxActive } from "./task-rows.js";
 import { parseTaskTimestamp } from "./time.js";
+import { isObject, pythonTruthy } from "./values.js";
 
 const logger = createLogger("bot_memory_server.api");
 type InstanceRow = StatusRow & {
@@ -32,14 +34,15 @@ const idleCycles = z.int32().nullish();
 export function mountStatusRoutes(
   app: FastifyInstance,
   pool: Pool,
-  bus: ReturnType<typeof createEventBus>,
+  bus: EventBus,
+  rawNavigation: string,
 ): void {
-  const navigation = loadInstanceNavigation(process.env.INSTANCE_NAVIGATION ?? "");
+  const navigation = loadInstanceNavigation(rawNavigation);
   function instanceFields(row: InstanceRow, activeTasks = 0) {
     return {
       ...statusFields(row),
       active_tasks: activeTasks,
-      max_tasks: 10,
+      max_tasks: maxActive,
       ...navigation.get(row.instance_id),
       idle_consecutive_cycles: row.idle_consecutive_cycles || 0,
       last_idle_reminder_sent_at: row.last_idle_reminder_sent_at,
@@ -47,14 +50,7 @@ export function mountStatusRoutes(
   }
 
   app.register(async (routes) => {
-    routes.removeAllContentTypeParsers();
-    routes.addContentTypeParser("*", { parseAs: "string" }, (_request, body, done) =>
-      done(null, body),
-    );
-    routes.setErrorHandler((error, _request, reply) => {
-      logger.error("Status request failed", error);
-      return reply.code(500).type("text/plain; charset=utf-8").send("Internal Server Error");
-    });
+    configureRawBodyRoutes(routes, (error) => logger.error("Status request failed", error));
     routes.get("/api/bot-status", async () => {
       const {
         rows: [row],
@@ -93,9 +89,10 @@ export function mountStatusRoutes(
       const { rows: counts } = await pool.query<{ instance_id: string; active: number }>(
         `SELECT instance_id, COUNT(*) AS active
         FROM tasks
-        WHERE status IN ('in_progress', 'pr_open', 'pr_changes')
+        WHERE status = ANY($1::task_status[])
         AND instance_id IS NOT NULL
         GROUP BY instance_id`,
+        [activeStatuses],
       );
       const active = new Map(counts.map((row) => [row.instance_id, row.active]));
       return rows.map((row) => instanceFields(row, active.get(row.instance_id)));

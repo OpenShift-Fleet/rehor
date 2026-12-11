@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import pg, { type Pool } from "pg";
 import { databaseTypes } from "./db.js";
-import type { createEventBus } from "./events.js";
+import type { EventBus } from "./events.js";
 import { queryOf } from "./rest-routes.js";
 import { isUuid, lockTokenError, sessionBody, textError, validText } from "./session-input.js";
 
@@ -39,11 +39,7 @@ type RegistryRow = {
   detail: string | null;
 };
 
-export function mountSessionRegistry(
-  app: FastifyInstance,
-  pool: Pool,
-  bus: ReturnType<typeof createEventBus>,
-): void {
+export function mountSessionRegistry(app: FastifyInstance, pool: Pool, bus: EventBus): void {
   app.get("/api/session-registry", async (request, reply) => {
     const state = queryOf(request)("state");
     if (state !== undefined && !validText(state, stateMax))

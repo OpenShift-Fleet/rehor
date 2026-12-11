@@ -1,5 +1,5 @@
 import type { Pool } from "pg";
-import { type costFilter, costNumber } from "./cost-query.js";
+import { type costFilter, finiteNumber } from "./cost-query.js";
 
 type Breakdown = { cycles: number; total_cost: string; avg_turns: string };
 type WorkType = Breakdown & { category: string; avg_cost: string; avg_duration_ms: string };
@@ -58,7 +58,7 @@ export async function analytics(
             ROUND(AVG(cost_usd)::numeric, 2) AS avg_cost,
             ROUND(AVG(num_turns)::numeric, 1) AS avg_turns,
             ROUND(AVG(duration_ms)::numeric, 0) AS avg_duration_ms
-        FROM cycles
+        FROM cycles c
         WHERE ${where}
         GROUP BY category
         ORDER BY cycles DESC
@@ -72,16 +72,13 @@ export async function analytics(
             COUNT(*) AS cycles,
             ROUND(SUM(cost_usd::numeric), 2) AS total_cost,
             ROUND(AVG(num_turns)::numeric, 1) AS avg_turns
-        FROM cycles
+        FROM cycles c
         WHERE ${where} AND repo IS NOT NULL AND NOT no_work
         GROUP BY repo
         ORDER BY cycles DESC
         `,
     params,
   );
-  const cycleWhere = where
-    .replaceAll("instance_id", "c.instance_id")
-    .replaceAll("timestamp", "c.timestamp");
   const { rows: tickets } = await pool.query<Ticket>(
     `
         SELECT
@@ -96,7 +93,7 @@ export async function analytics(
             ROUND(EXTRACT(EPOCH FROM (MAX(c.timestamp) - MIN(c.timestamp)))/3600.0, 1) AS hours_span
         FROM cycles c
         LEFT JOIN tasks t ON t.external_key = c.external_key
-        WHERE ${cycleWhere} AND c.external_key IS NOT NULL AND NOT c.no_work
+        WHERE ${where} AND c.external_key IS NOT NULL AND NOT c.no_work
         GROUP BY c.external_key, t.title, t.status, t.repo
         ORDER BY total_cycles DESC
         LIMIT 30
@@ -118,7 +115,7 @@ export async function analytics(
             COUNT(*) FILTER (WHERE is_error) AS error_cycles,
             COUNT(*) FILTER (WHERE NOT no_work AND NOT is_error) AS work_cycles,
             COUNT(DISTINCT repo) FILTER (WHERE repo IS NOT NULL) AS repos_touched
-        FROM cycles
+        FROM cycles c
         WHERE ${where}
         `,
     params,
@@ -145,7 +142,7 @@ export async function analytics(
             COUNT(*) FILTER (WHERE review_count > 1) AS multi_review
         FROM (
             SELECT external_key, COUNT(*) FILTER (WHERE work_type = 'pr_review') AS review_count
-            FROM cycles
+            FROM cycles c
             WHERE ${where} AND external_key IS NOT NULL AND NOT no_work
             GROUP BY external_key
         ) sub
@@ -156,31 +153,31 @@ export async function analytics(
   return {
     summary: {
       ...summary,
-      total_cost: costNumber(summary.total_cost),
-      avg_cost_per_work_cycle: costNumber(summary.avg_cost_per_work_cycle),
-      avg_turns: costNumber(summary.avg_turns),
-      avg_duration_ms: costNumber(summary.avg_duration_ms),
+      total_cost: finiteNumber(summary.total_cost),
+      avg_cost_per_work_cycle: finiteNumber(summary.avg_cost_per_work_cycle),
+      avg_turns: finiteNumber(summary.avg_turns),
+      avg_duration_ms: finiteNumber(summary.avg_duration_ms),
       tickets_resolved: ticketsResolved,
     },
     work_types: workTypes.map((row) => ({
       ...row,
-      total_cost: costNumber(row.total_cost),
-      avg_cost: costNumber(row.avg_cost),
-      avg_turns: costNumber(row.avg_turns),
-      avg_duration_ms: costNumber(row.avg_duration_ms),
+      total_cost: finiteNumber(row.total_cost),
+      avg_cost: finiteNumber(row.avg_cost),
+      avg_turns: finiteNumber(row.avg_turns),
+      avg_duration_ms: finiteNumber(row.avg_duration_ms),
     })),
     repos: repos.map((row) => ({
       ...row,
-      total_cost: costNumber(row.total_cost),
-      avg_turns: costNumber(row.avg_turns),
+      total_cost: finiteNumber(row.total_cost),
+      avg_turns: finiteNumber(row.avg_turns),
     })),
     tickets: tickets.map(({ task_status, ...row }) => ({
       ...row,
       status: task_status,
-      total_cost: costNumber(row.total_cost),
-      hours_span: costNumber(row.hours_span),
+      total_cost: finiteNumber(row.total_cost),
+      hours_span: finiteNumber(row.hours_span),
     })),
-    feedback: { ...feedback, avg_review_rounds: costNumber(feedback.avg_review_rounds) },
+    feedback: { ...feedback, avg_review_rounds: finiteNumber(feedback.avg_review_rounds) },
   };
 }
 
