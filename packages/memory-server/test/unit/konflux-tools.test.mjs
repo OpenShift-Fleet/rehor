@@ -163,6 +163,40 @@ test("Konflux keeps pod and step identifier characters in their URL components",
   );
 });
 
+test("Konflux rejects nonpositive tail lengths before fetching logs", async (t) => {
+  const tool = setup(t);
+  for (const tail_lines of [0, -1]) {
+    await assert.rejects(tool.call({ tail_lines }), /tail_lines/);
+  }
+  tool.expectGets();
+});
+
+test("Konflux does not truncate to zero when one log line exceeds the output budget", async (t) => {
+  const line = "a".repeat(8_000);
+  const tool = setup(t, [failedRun("build-pod", "compile"), new Response(line)]);
+  const result = await tool.call({ tail_lines: 1 });
+  assert.equal(result.failed_tasks[0].steps[0].logs, line);
+});
+
+test("Konflux cancels a streamed pod log that exceeds the byte budget", async (t) => {
+  let remaining = 4;
+  let canceled = false;
+  const chunk = new Uint8Array(512 * 1024).fill(97);
+  const stream = new ReadableStream({
+    pull(controller) {
+      if (remaining-- > 0) controller.enqueue(chunk);
+      else controller.close();
+    },
+    cancel() {
+      canceled = true;
+    },
+  });
+  const tool = setup(t, [failedRun("build-pod", "compile"), new Response(stream)]);
+  const result = await tool.call();
+  assert.equal(canceled, true);
+  assert.equal(result.failed_tasks[0].steps[0].logs, "[log fetch failed: log exceeds byte limit]");
+});
+
 test("Konflux matches allowlisted cluster hosts case-insensitively", async (t) => {
   const tool = setup(t, [Response.json({ items: [] })]);
   assert.deepEqual(

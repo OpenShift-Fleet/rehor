@@ -5,6 +5,8 @@ import { type createToolRegistry, toolResult } from "./tools.js";
 const detailsPattern =
   /https?:\/\/konflux-ui\.apps\.([a-zA-Z0-9.-]+)\/ns\/([^/?#]+)\/pipelinerun\/([^/?#]+)/;
 const dnsLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+// Do not assume KubeArchive honors Kubernetes' tailLines for archived logs.
+const maxLogBytes = 1024 * 1024;
 const maxOutputChars = 8000;
 
 type Condition = { type?: string; status?: string; message?: string; reason?: string };
@@ -30,7 +32,12 @@ function encodeComponent(value: string): string {
   );
 }
 
-async function apiGet(url: string, token: string, fetchImpl: typeof fetch): Promise<unknown> {
+async function apiGet(
+  url: string,
+  token: string,
+  fetchImpl: typeof fetch,
+  byteLimit?: number,
+): Promise<unknown> {
   let raw: string;
   let contentType: string | null;
   try {
@@ -43,7 +50,28 @@ async function apiGet(url: string, token: string, fetchImpl: typeof fetch): Prom
       return { error: `HTTP ${response.status}`, message: "" };
     }
     const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
-    raw = decoder.decode(await response.arrayBuffer());
+    if (byteLimit !== undefined && response.body) {
+      const reader = response.body.getReader();
+      let bytes = 0;
+      raw = "";
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          bytes += value.byteLength;
+          if (bytes > byteLimit) {
+            await reader.cancel();
+            return { error: "log exceeds byte limit", message: "" };
+          }
+          raw += decoder.decode(value, { stream: true });
+        }
+        raw += decoder.decode();
+      } finally {
+        reader.releaseLock();
+      }
+    } else {
+      raw = decoder.decode(await response.arrayBuffer());
+    }
     contentType = response.headers.get("content-type");
   } catch (error) {
     const timedOut = error instanceof Error && error.name === "TimeoutError";
@@ -86,7 +114,7 @@ Use when a Konflux pipeline check fails on a PR. Provide the
 details_url from the GitHub check's detailsUrl field (the Konflux UI URL).
 
 Returns failed TaskRun details with step-level logs for diagnosis.`,
-    schema: z.strictObject({ details_url: z.string(), tail_lines: z.int().default(100) }),
+    schema: z.strictObject({ details_url: z.string(), tail_lines: z.int().min(1).default(100) }),
     async handler({ details_url, tail_lines }) {
       if (!token) return toolResult({ error: "KUBEARCHIVE_TOKEN not configured" });
       if (!details_url) return toolResult({ error: "details_url is required" });
@@ -141,6 +169,7 @@ Returns failed TaskRun details with step-level logs for diagnosis.`,
               `${base}/api/v1/namespaces/${ns}/pods/${encodeComponent(pod)}/log?container=${encodeComponent(`step-${step.name}`)}`,
               token,
               fetchImpl,
+              maxLogBytes,
             );
             if (typeof log === "string") logs = tail(log, tail_lines);
             else if (isObject(log) && "error" in log) {
@@ -155,7 +184,7 @@ Returns failed TaskRun details with step-level logs for diagnosis.`,
       }
       const result = { pipelinerun, namespace, total_tasks: items.length, failed_tasks, summary };
       // These passes reduce log line counts, not necessarily the overall response size.
-      for (const count of [Math.floor(tail_lines / 2), 30]) {
+      for (const count of [Math.max(1, Math.floor(tail_lines / 2)), 30]) {
         if (!exceedsOutputBudget(result)) break;
         for (const task of failed_tasks) {
           for (const step of task.steps) step.logs = tail(step.logs, count);
