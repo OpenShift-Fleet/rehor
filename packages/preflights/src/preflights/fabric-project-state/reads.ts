@@ -1,7 +1,7 @@
 import { createHttpClient, isPreflightHttpError } from "../../shared/http.js";
 import type { ProjectReposMap } from "../../shared/repos.js";
 import type { ProxyWiring } from "../../shared/run-context.js";
-import { issueDelegation } from "./delegated-implementation.js";
+import { type IssueDelegations, implementationReleased } from "./delegated-implementation.js";
 import {
   isPlanRepoLabel,
   jiraAccountId,
@@ -181,16 +181,18 @@ export function createProjectReads(proxy: ProxyWiring) {
     children: readonly RecordData[],
     implementationLabel: string,
     repos: ProjectReposMap,
-    teamFieldId: string,
+    delegations: IssueDelegations,
   ) {
     const byRepo = new Map<string, { tickets: Set<string>; required: boolean }>();
     const allowedRepos = new Set(allowedRepositoryNames);
     for (const child of children) {
       const childLabels = labels(child);
-      const delegatedLabel = issueDelegation(child, teamFieldId, repos)?.label;
-      const released =
-        childLabels.includes(implementationLabel) ||
-        (delegatedLabel !== undefined && childLabels.includes(delegatedLabel));
+      const key = issueKey(child);
+      const released = implementationReleased(
+        childLabels,
+        implementationLabel,
+        delegations.get(key)?.label,
+      );
       const codeReview = statusName(child).trim().toLowerCase() === "code review";
       if (!released && !codeReview) continue;
       const childRepos = childLabels.filter(isPlanRepoLabel).map((label) => label.slice(5));
@@ -204,7 +206,7 @@ export function createProjectReads(proxy: ProxyWiring) {
           lookup = { tickets: new Set(), required: false };
           byRepo.set(name, lookup);
         }
-        lookup.tickets.add(issueKey(child));
+        lookup.tickets.add(key);
         // Legacy lookups for explicitly assigned, released tickets are required.
         if (released && !fallback) lookup.required = true;
       }

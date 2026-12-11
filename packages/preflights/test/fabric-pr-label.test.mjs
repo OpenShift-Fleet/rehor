@@ -25,12 +25,32 @@ async function run({
   memoryStatus = 200,
 } = {}) {
   const searches = [];
+  const globalTaskOffsets = [];
   const ctx = createPreflightRunContext({
     instanceId: "bot-1",
     repos,
     memory: {
       baseUrl: "http://memory:8080",
-      fetch: async () => Response.json({ items: tasks }, { status: memoryStatus }),
+      fetch: async (url) => {
+        const query = new URL(url).searchParams;
+        const offset = Number(query.get("offset") ?? 0);
+        const limit = Number(query.get("limit") ?? 50);
+        const instanceId = query.get("instance_id");
+        const exclude = query.get("exclude_status");
+        const status = query.get("status");
+        if (instanceId === null) globalTaskOffsets.push(offset);
+        const matching = tasks
+          .map((task) => ({ instance_id: "bot-1", ...task }))
+          .filter(
+            (task) =>
+              (instanceId === null || task.instance_id === instanceId) &&
+              (status !== null ? task.status === status : task.status !== exclude),
+          );
+        return Response.json(
+          { items: matching.slice(offset, offset + limit), total: matching.length },
+          { status: memoryStatus },
+        );
+      },
     },
     proxy: {
       baseUrl: PROXY,
@@ -46,7 +66,7 @@ async function run({
     },
   });
   const result = await fabricPrLabel.run(ctx, fabricPrLabel.input.parse(params));
-  return { ...result, searches, candidateCount: ctx.state.get("labeled_prs") };
+  return { ...result, searches, globalTaskOffsets, candidateCount: ctx.state.get("labeled_prs") };
 }
 
 const payloadOf = (result) => JSON.parse(result.content.split("\n\n")[0]);
@@ -107,7 +127,7 @@ test("only scans GitHub repos and skips a healthy empty listing", async () => {
 test("excludes tracked PRs by legacy external key, not by repo alone", async () => {
   const result = await run({
     tasks: [
-      { external_key: "pr-label:org/demo#7", status: "pr_open" },
+      { external_key: "pr-label:org/demo#7", source_type: "github", status: "pr_open" },
       { external_key: "konflux-pr-squash:org/demo", status: "pr_open" },
     ],
     listings: { "org/demo": [pr(7), pr(8, { title: "Add feature RHCLOUD-7" })] },
@@ -120,6 +140,46 @@ test("excludes tracked PRs by legacy external key, not by repo alone", async () 
   );
   assert.equal(candidates[0].jira_key, null);
   assert.equal(candidates[0].can_push, true);
+});
+
+test("tracks paused, older, terminal, and cross-instance PR tasks", async () => {
+  const result = await run({
+    tasks: [
+      {
+        external_key: "pr-label:org/demo#7",
+        source_type: "jira",
+        status: "in_progress",
+        paused_reason: "Waiting for semaphore permissions",
+      },
+      ...Array.from({ length: 49 }, (_, i) => ({
+        external_key: `RHCLOUD-${i + 1}`,
+        status: "done",
+      })),
+      { external_key: "pr-label:org/demo#8", source_type: "github", status: "pr_open" },
+      { external_key: "pr-label:org/demo#9", source_type: "github", status: "done" },
+      { external_key: "pr-label:org/demo#10", source_type: "github", status: "archived" },
+      {
+        external_key: "pr-label:org/demo#11",
+        source_type: "github",
+        status: "pr_open",
+        instance_id: "bot-2",
+      },
+    ],
+    listings: { "org/demo": [pr(7), pr(8), pr(9), pr(10), pr(11)] },
+  });
+  assert.equal(result.status, "skip");
+  assert.match(result.content, /5 already tracked/);
+  assert.deepEqual(result.globalTaskOffsets, [0, 50]);
+});
+
+test("tracks a PR on the fast path when the task defaulted to Jira source", async () => {
+  const result = await run({
+    tasks: [{ external_key: "pr-label:org/demo#7", source_type: "jira", status: "pr_open" }],
+    listings: { "org/demo": [pr(7)] },
+  });
+  assert.equal(result.status, "skip");
+  assert.match(result.content, /1 already tracked/);
+  assert.deepEqual(result.globalTaskOffsets, []);
 });
 
 test("the configured label alone selects PRs regardless of branch or author", async () => {
@@ -143,7 +203,7 @@ test("the configured label alone selects PRs regardless of branch or author", as
 
 test("starts for a labeled bot PR and still suppresses already tracked PRs", async () => {
   const result = await run({
-    tasks: [{ external_key: "pr-label:org/demo#1", status: "pr_open" }],
+    tasks: [{ external_key: "pr-label:org/demo#1", source_type: "github", status: "pr_open" }],
     listings: {
       "org/demo": [
         pr(1, { headRefName: "bot/RHCLOUD-1", author: { login: "platex-rehor-bot" } }),

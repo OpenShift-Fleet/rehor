@@ -54,7 +54,12 @@ test("fabric-project-state validates the flattened coordinator inputs", () => {
   };
   const result = validateConfig([{ id, with: params }], registry);
   assert.equal(result.ok, true);
-  assert.deepEqual(result.entries, [{ id, params }]);
+  assert.deepEqual(result.entries, [{ id, params: { ...params, placement_required: false } }]);
+  const placement = validateConfig(
+    [{ id, with: { ...params, placement_required: true } }],
+    registry,
+  );
+  assert.equal(placement.ok, true);
   assert.equal(validateConfig([id], registry).ok, false);
 });
 
