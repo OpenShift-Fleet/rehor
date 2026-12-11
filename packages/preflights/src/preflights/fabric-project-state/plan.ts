@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
+import type { ProjectReposMap } from "../../shared/repos.js";
 import { pyTruthy } from "../jira-common/shapes.js";
+import { issueDelegation } from "./delegated-implementation.js";
 import { mcpDescription, mcpSummaryText, pyScalarStr, simplifyLinks } from "./mcp.js";
 import { issueKey } from "./reads.js";
 import {
@@ -117,6 +119,7 @@ export function planSnapshot(
   children: readonly RecordData[],
   teamFieldId: string,
   implementationLabel: string,
+  repos: ProjectReposMap = {},
 ): Record<string, RecordData> {
   const snapshot: Record<string, RecordData> = {};
   const byKey = new Map(children.map((issue) => [issueKey(issue), issue]));
@@ -124,6 +127,7 @@ export function planSnapshot(
     const issue = byKey.get(key);
     if (!issue) throw new Error(`Missing Jira issue ${key}`);
     const issueLabels = labels(issue);
+    const delegatedLabel = issueDelegation(issue, teamFieldId, repos)?.label;
     snapshot[key] = {
       // The Fabric Python digests mcp-atlassian output, so every field below
       // is normalized through the same server transformation before hashing:
@@ -143,7 +147,8 @@ export function planSnapshot(
             !label.startsWith("dev-bot-coordinator:") &&
             !PLANNER_OUTPUT_LABELS.has(label) &&
             !label.startsWith("plan-ticket:") &&
-            label !== implementationLabel,
+            label !== implementationLabel &&
+            label !== delegatedLabel,
         ),
       ),
     };

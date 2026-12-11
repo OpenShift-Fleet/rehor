@@ -1,6 +1,7 @@
 import { createHttpClient, isPreflightHttpError } from "../../shared/http.js";
 import type { ProjectReposMap } from "../../shared/repos.js";
 import type { ProxyWiring } from "../../shared/run-context.js";
+import { issueDelegation } from "./delegated-implementation.js";
 import {
   isPlanRepoLabel,
   jiraAccountId,
@@ -180,12 +181,16 @@ export function createProjectReads(proxy: ProxyWiring) {
     children: readonly RecordData[],
     implementationLabel: string,
     repos: ProjectReposMap,
+    teamFieldId: string,
   ) {
     const byRepo = new Map<string, { tickets: Set<string>; required: boolean }>();
     const allowedRepos = new Set(allowedRepositoryNames);
     for (const child of children) {
       const childLabels = labels(child);
-      const released = childLabels.includes(implementationLabel);
+      const delegatedLabel = issueDelegation(child, teamFieldId, repos)?.label;
+      const released =
+        childLabels.includes(implementationLabel) ||
+        (delegatedLabel !== undefined && childLabels.includes(delegatedLabel));
       const codeReview = statusName(child).trim().toLowerCase() === "code review";
       if (!released && !codeReview) continue;
       const childRepos = childLabels.filter(isPlanRepoLabel).map((label) => label.slice(5));

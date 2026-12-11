@@ -303,6 +303,50 @@ function plannerTaskDocument(children, { snapshotChildren = children } = {}) {
   };
 }
 
+test("preflight tracks a Framework-owned Chrome ticket through its approved delegation", async () => {
+  const delegation = { agent: "framework-config", team_id: "framework-team", label: "hcc-ai-bot" };
+  const chrome = ticket(3, {
+    [teamFieldId]: { id: delegation.team_id },
+    labels: ["phase:01", "repo:insights-chrome", "dev-bot-agent-ready"],
+  });
+  const delegatedControl = structuredClone(control);
+  delegatedControl.fields.labels.push("repo:insights-chrome");
+  const document = plannerTaskDocument([chrome]);
+  const delegatedRepos = {
+    ...repos,
+    "insights-chrome": { upstream: repos.demo.upstream, delegated_implementation: delegation },
+  };
+  document.data.validation_manifest = {
+    delegated_implementations: { "insights-chrome": delegation },
+  };
+  const routing = { lane: "agent", repository: "insights-chrome", agent: delegation.agent };
+  document.data.plan.tickets[0].routing = routing;
+  const options = {
+    control: delegatedControl,
+    children: [chrome],
+    repos: delegatedRepos,
+    tasks: [task("previous-snapshot")],
+    taskDocuments: { [control.key]: document },
+  };
+  const ready = project(await run(options));
+  assert.equal(ready.planner_plan.current, true);
+  assert.deepEqual(ready.ready, [{ key: chrome.key, repo_candidates: ["insights-chrome"] }]);
+  assert.equal(ready.planner_plan.assignments[chrome.key].agent, delegation.agent);
+
+  chrome.fields.labels.push(delegation.label);
+  const released = project(await run(options));
+  assert.equal(released.tickets[0].implementation_labeled, true);
+  assert.equal(released.plan_snapshot_hash, ready.plan_snapshot_hash);
+  assert.equal(released.open_pull_requests[chrome.key][0].number, 7);
+  assert.deepEqual(released.ready, []);
+
+  chrome.fields.labels.pop();
+  document.data.plan.tickets[0].routing = { ...routing, agent: "rbac-config" };
+  const invalid = project(await run(options));
+  assert.equal(invalid.planner_plan.current, false);
+  assert.deepEqual(invalid.ready, []);
+});
+
 function blockedPlannerTaskDocument(requestCommentId) {
   return {
     id: 1,

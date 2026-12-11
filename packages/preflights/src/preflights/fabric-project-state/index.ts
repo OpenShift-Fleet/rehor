@@ -4,9 +4,10 @@ import { thrownMessage } from "../../core/results.js";
 import { createBlockedRetry } from "../../shared/blocked-retry.js";
 import type { PreflightRunContext } from "../../shared/run-context.js";
 import { pyTruthy } from "../jira-common/shapes.js";
+import { issueDelegation } from "./delegated-implementation.js";
 import { mcpDescription, mcpSummaryText } from "./mcp.js";
 import { descriptionText, linkedIssues, planChanges, planDigest, planSnapshot } from "./plan.js";
-import { currentPlannerPlan, pendingPlannerRequest } from "./planner.js";
+import { currentPlannerPlan, type PlannerPlan, pendingPlannerRequest } from "./planner.js";
 import { createProjectReads, issueKey, readError } from "./reads.js";
 import {
   assertSnapshotField,
@@ -114,6 +115,7 @@ function summarizeChild(
   implementationLabel: string,
   teamFieldId: string,
   controlTeamId: string,
+  delegatedLabel?: string,
 ) {
   const items = labels(issue);
   const key = issueKey(issue);
@@ -128,7 +130,9 @@ function summarizeChild(
     status,
     phase_labels: sorted(items.filter((label) => PHASE.test(label))),
     repo_labels: sorted(repoLabels(items)),
-    implementation_labeled: items.includes(implementationLabel),
+    implementation_labeled:
+      items.includes(implementationLabel) ||
+      (delegatedLabel !== undefined && items.includes(delegatedLabel)),
     team_id: teamId(issue, teamFieldId),
     suggested_team_id: teamId(issue, teamFieldId) ? "" : controlTeamId,
     blockers: linkedIssues(issue).blockers,
@@ -173,6 +177,7 @@ function assess(
   params: z.infer<typeof input>,
   team: string,
   teamFieldId: string,
+  plannerPlan: PlannerPlan,
 ) {
   const controlLabels = labels(control);
   const state = controlLabels.filter((label) => COORD_STATES.has(label));
@@ -187,8 +192,17 @@ function assess(
   const unknown = sorted([...allowed].filter((name) => !Object.hasOwn(repoMap, name)));
   if (unknown.length) gaps.push(`Control ticket has unknown repos: ${unknown.join(", ")}`);
 
+  const delegated = new Map(
+    children.map((issue) => [issueKey(issue), issueDelegation(issue, teamFieldId, repoMap)]),
+  );
   const tickets = children.map((issue) =>
-    summarizeChild(issue, params.implementationLabel, teamFieldId, team),
+    summarizeChild(
+      issue,
+      params.implementationLabel,
+      teamFieldId,
+      team,
+      delegated.get(issueKey(issue))?.label,
+    ),
   );
   const byKey = new Map(tickets.map((ticket) => [ticket.key, ticket]));
   const phases = new Map<string, Ticket[]>();
@@ -233,7 +247,10 @@ function assess(
       if (!NOT_STARTED.has(ticket.status.toLowerCase()))
         reasons.push(`status ${ticket.status} is not not-started`);
       if (ticket.assignee) reasons.push("ticket is not unassigned");
-      if (ticket.team_id !== team) {
+      const route = delegated.get(ticket.key);
+      const assignment = record(plannerPlan.assignments[ticket.key]);
+      const plannedDelegation = route && plannerPlan.current && assignment?.agent === route.agent;
+      if (ticket.team_id !== team && !plannedDelegation) {
         reasons.push(
           ticket.team_id
             ? "ticket belongs to another Jira Team and must stay human-routed"
@@ -527,7 +544,23 @@ export const fabricProjectState = definePreflight({
           ])
             assertSnapshotField(child, name);
         }
-        const assessment = assess(control, children, ctx.repos, params, team, teamFieldId);
+        const planner_plan = currentPlannerPlan(
+          plannerDocument?.data,
+          controlKey,
+          children,
+          teamFieldId,
+          ctx.repos,
+          team,
+        );
+        const assessment = assess(
+          control,
+          children,
+          ctx.repos,
+          params,
+          team,
+          teamFieldId,
+          planner_plan,
+        );
         if (
           siblings.some(
             (issue) =>
@@ -547,6 +580,7 @@ export const fabricProjectState = definePreflight({
           children,
           implementationLabel,
           ctx.repos,
+          teamFieldId,
         );
         const snapshot_hash = fingerprint(
           parentIssue,
@@ -556,15 +590,7 @@ export const fabricProjectState = definePreflight({
           comments,
           pullRequests,
         );
-        const planner_plan = currentPlannerPlan(
-          plannerDocument?.data,
-          controlKey,
-          children,
-          teamFieldId,
-          new Set(Object.keys(ctx.repos)),
-          team,
-        );
-        const plan_snapshot = planSnapshot(children, teamFieldId, implementationLabel);
+        const plan_snapshot = planSnapshot(children, teamFieldId, implementationLabel, ctx.repos);
         const plan_snapshot_hash = planDigest(plan_snapshot);
         const previousPlanSnapshot = record(metadata?.plan_snapshot);
         const planner_state_missing = plannerDocument === undefined;
