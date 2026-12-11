@@ -89,6 +89,9 @@ async function main(): Promise<void> {
   let pool: Pool | undefined;
   let stopGauges: (() => Promise<void>) | undefined;
   try {
+    await metrics.listen({ host, port: metricsPort });
+    logger.info(`Metrics server listening on port ${metricsPort}`);
+    if (shutdown.signal.aborted) return;
     logger.info("Loading embedding model...");
     await embed("");
     logger.info("Embedding model ready");
@@ -122,9 +125,6 @@ async function main(): Promise<void> {
     if (shutdown.signal.aborted) return;
     await readonly.listen({ host, port: readonlyPort });
     logger.info(`Readonly server listening on port ${readonlyPort}`);
-    if (shutdown.signal.aborted) return;
-    await metrics.listen({ host, port: metricsPort });
-    logger.info(`Metrics server listening on port ${metricsPort}`);
     await stopped;
   } finally {
     try {
