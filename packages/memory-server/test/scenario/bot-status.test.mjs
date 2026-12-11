@@ -172,11 +172,7 @@ describe("bot status and instances", { skip: process.env.CONTRACT_WRITES !== "1"
       error: "state must be working, idle, or error",
     });
     assert.equal(await api("POST", statusPath, 500, "{"), "Internal Server Error");
-    assert.equal(
-      await api("POST", statusPath, 500, { state: "error", message: "Unscoped" }),
-      "Internal Server Error",
-    );
-    const singleton = await api("GET", statusPath);
+    const singleton = await postStatus({ state: "error", message: "Unscoped" });
     assert.deepEqual(normalizeStatus(singleton), {
       state: "error",
       message: "Unscoped",
