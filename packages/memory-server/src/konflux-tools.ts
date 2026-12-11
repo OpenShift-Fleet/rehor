@@ -32,11 +32,66 @@ function encodeComponent(value: string): string {
   );
 }
 
+async function readLogTail(body: ReadableStream<Uint8Array>, limit: number) {
+  // Keep one extra byte so we know whether the window starts mid-line.
+  const window = Buffer.alloc(limit + 1);
+  let end = 0;
+  let size = 0;
+  let trailingNewlines = 0;
+  let newlines = 0;
+  function append(chunk: Uint8Array | number) {
+    const length = typeof chunk === "number" ? chunk : chunk.length;
+    const keep = Math.min(length, window.length);
+    const first = Math.min(keep, window.length - end);
+    if (typeof chunk === "number") {
+      window.fill(10, end, end + first);
+      window.fill(10, 0, keep - first);
+    } else {
+      const start = length - keep;
+      window.set(chunk.subarray(start, start + first), end);
+      window.set(chunk.subarray(start + first), 0);
+    }
+    end = (end + keep) % window.length;
+    size = Math.min(size + keep, window.length);
+  }
+
+  const reader = body.getReader();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      for (const byte of value) if (byte === 10) newlines++;
+      let last = value.length;
+      while (last > 0 && value[last - 1] === 10) last--;
+      if (last > 0) {
+        // Delay writing trailing LFs: tail() ignores them if the stream ends here.
+        append(trailingNewlines);
+        trailingNewlines = 0;
+        append(value.subarray(0, last));
+      }
+      trailingNewlines += value.length - last;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+  if (size <= limit) return { text: decoder.decode(window.subarray(0, size)), skipped: 0 };
+  const bytes = Buffer.concat([window.subarray(end), window.subarray(0, end)]);
+  const boundary = bytes.indexOf(10);
+  const text = boundary < 0 ? "" : decoder.decode(bytes.subarray(boundary + 1));
+  let skipped = newlines - trailingNewlines + 1;
+  if (text) {
+    skipped--;
+    for (const byte of bytes.subarray(boundary + 1)) if (byte === 10) skipped--;
+  }
+  return { text, skipped };
+}
+
 async function apiGet(
   url: string,
   token: string,
   fetchImpl: typeof fetch,
-  byteLimit?: number,
+  tailLines?: number,
 ): Promise<unknown> {
   let raw: string;
   let contentType: string | null;
@@ -49,47 +104,34 @@ async function apiGet(
       await response.body?.cancel();
       return { error: `HTTP ${response.status}`, message: "" };
     }
-    const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
-    if (byteLimit !== undefined && response.body) {
-      const reader = response.body.getReader();
-      let bytes = 0;
-      raw = "";
-      try {
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          bytes += value.byteLength;
-          if (bytes > byteLimit) {
-            await reader.cancel();
-            return { error: "log exceeds byte limit", message: "" };
-          }
-          raw += decoder.decode(value, { stream: true });
-        }
-        raw += decoder.decode();
-      } finally {
-        reader.releaseLock();
-      }
-    } else {
-      raw = decoder.decode(await response.arrayBuffer());
-    }
     contentType = response.headers.get("content-type");
+    if (tailLines !== undefined && response.body) {
+      const { text, skipped } = await readLogTail(response.body, maxLogBytes);
+      if (skipped || !contentType?.includes("json")) return tail(text, tailLines, skipped);
+      raw = text;
+    } else {
+      raw = new TextDecoder("utf-8", { ignoreBOM: true }).decode(await response.arrayBuffer());
+      if (tailLines !== undefined && !contentType?.includes("json")) return tail(raw, tailLines);
+    }
   } catch (error) {
     const timedOut = error instanceof Error && error.name === "TimeoutError";
     return { error: "connection_failed", message: timedOut ? "timed out" : "Request failed" };
   }
   if (!contentType?.includes("json")) return raw;
   try {
-    return JSON.parse(raw);
+    const data: unknown = JSON.parse(raw);
+    return tailLines !== undefined && typeof data === "string" ? tail(data, tailLines) : data;
   } catch {
     throw new Error("Invalid JSON from KubeArchive");
   }
 }
 
-function tail(text: string, count: number): string {
+function tail(text: string, count: number, skipped = 0): string {
   const trimmed = text.replace(/\n+$/, "");
   const lines = trimmed.split("\n");
-  if (lines.length <= count) return trimmed;
-  return `... (${lines.length - count} lines truncated) ...\n${lines.slice(-count).join("\n")}`;
+  const dropped = skipped + (trimmed ? Math.max(0, lines.length - count) : 0);
+  if (!dropped) return trimmed;
+  return `... (${dropped} lines truncated) ...\n${lines.slice(-count).join("\n")}`;
 }
 
 function exceedsOutputBudget(result: object): boolean {
@@ -169,9 +211,9 @@ Returns failed TaskRun details with step-level logs for diagnosis.`,
               `${base}/api/v1/namespaces/${ns}/pods/${encodeComponent(pod)}/log?container=${encodeComponent(`step-${step.name}`)}`,
               token,
               fetchImpl,
-              maxLogBytes,
+              tail_lines,
             );
-            if (typeof log === "string") logs = tail(log, tail_lines);
+            if (typeof log === "string") logs = log;
             else if (isObject(log) && "error" in log) {
               logs = `[log fetch failed: ${log.message || log.error}]`;
             }

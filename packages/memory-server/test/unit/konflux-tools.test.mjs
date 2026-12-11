@@ -178,23 +178,29 @@ test("Konflux does not truncate to zero when one log line exceeds the output bud
   assert.equal(result.failed_tasks[0].steps[0].logs, line);
 });
 
-test("Konflux cancels a streamed pod log that exceeds the byte budget", async (t) => {
-  let remaining = 4;
-  let canceled = false;
-  const chunk = new Uint8Array(512 * 1024).fill(97);
+test("Konflux keeps the tail of an over-limit stream, even across UTF-8 chunks and trailing LFs", async (t) => {
+  const encoder = new TextEncoder();
+  const end = encoder.encode("\nolder\nsecond-to-last\nlast 🙂\n");
+  const chunks = [
+    encoder.encode("first\n"),
+    new Uint8Array(2 * 1024 * 1024).fill(97),
+    end.subarray(0, end.length - 3),
+    end.subarray(end.length - 3),
+    new Uint8Array(1024 * 1024 + 1).fill(10),
+  ];
   const stream = new ReadableStream({
     pull(controller) {
-      if (remaining-- > 0) controller.enqueue(chunk);
+      const chunk = chunks.shift();
+      if (chunk) controller.enqueue(chunk);
       else controller.close();
-    },
-    cancel() {
-      canceled = true;
     },
   });
   const tool = setup(t, [failedRun("build-pod", "compile"), new Response(stream)]);
-  const result = await tool.call();
-  assert.equal(canceled, true);
-  assert.equal(result.failed_tasks[0].steps[0].logs, "[log fetch failed: log exceeds byte limit]");
+  const result = await tool.call({ tail_lines: 4 });
+  assert.equal(
+    result.failed_tasks[0].steps[0].logs,
+    "... (2 lines truncated) ...\nolder\nsecond-to-last\nlast 🙂",
+  );
 });
 
 test("Konflux matches allowlisted cluster hosts case-insensitively", async (t) => {
