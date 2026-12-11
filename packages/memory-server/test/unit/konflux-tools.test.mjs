@@ -7,7 +7,7 @@ const cluster = "stone-prd-rh01.pg1f.p1.openshiftapps.com";
 const { konfluxClusters } = loadConfig({ DATABASE_URL: "postgresql://localhost/memory" });
 const detailsUrl = `https://konflux-ui.apps.${cluster}/ns/tenant/pipelinerun/build?test=1`;
 const api = `https://kubearchive-api-server-product-kubearchive.apps.${cluster}`;
-const taskRunsUrl = `${api}/apis/tekton.dev/v1/namespaces/tenant/taskruns?labelSelector=tekton.dev%2FpipelineRun%3Dbuild%3Ftest%3D1`;
+const taskRunsUrl = `${api}/apis/tekton.dev/v1/namespaces/tenant/taskruns?labelSelector=tekton.dev%2FpipelineRun%3Dbuild`;
 const logUrl = (step) =>
   `${api}/api/v1/namespaces/tenant/pods/build-pod/log?container=step-${step}`;
 const errorBody = "synthetic-private-error-body";
@@ -78,7 +78,7 @@ test("Konflux parses the details URL and fetches only failed steps, without echo
     new Response(errorBody, { status: 503 }),
   ]);
   assert.deepEqual(await tool.call({ tail_lines: 2 }), {
-    pipelinerun: "build?test=1",
+    pipelinerun: "build",
     namespace: "tenant",
     total_tasks: 5,
     failed_tasks: [
@@ -131,12 +131,44 @@ test("Konflux rejects clusters outside the allowlist without a request", async (
   tool.expectGets();
 });
 
+test("Konflux rejects invalid Kubernetes namespaces and PipelineRun names without a request", async (t) => {
+  const tool = setup(t);
+  for (const url of [
+    detailsUrl.replace("/tenant/", "/Invalid/"),
+    detailsUrl.replace("/tenant/", `/${"a".repeat(64)}/`),
+    detailsUrl.replace("/build", "/build_invalid"),
+    detailsUrl.replace("/build", "/build.extra"),
+    detailsUrl.replace("/build", `/${"a".repeat(64)}`),
+  ]) {
+    assert.deepEqual(await tool.call({ details_url: url }), {
+      error: "could not parse details_url",
+    });
+  }
+  tool.expectGets();
+});
+
+function failedRun(podName, stepName) {
+  return Response.json({
+    items: [{ status: { conditions: [failed], podName, steps: [step(stepName, 1)] } }],
+  });
+}
+
+test("Konflux keeps pod and step identifier characters in their URL components", async (t) => {
+  const tool = setup(t, [failedRun("build pod", "compile+upload"), new Response("failure")]);
+  const result = await tool.call();
+  assert.equal(result.failed_tasks[0].steps[0].logs, "failure");
+  tool.expectGets(
+    taskRunsUrl,
+    `${api}/api/v1/namespaces/tenant/pods/build%20pod/log?container=step-compile%2Bupload`,
+  );
+});
+
 test("Konflux matches allowlisted cluster hosts case-insensitively", async (t) => {
   const tool = setup(t, [Response.json({ items: [] })]);
   assert.deepEqual(
     await tool.call({ details_url: detailsUrl.replace(cluster, cluster.toUpperCase()) }),
     {
-      pipelinerun: "build?test=1",
+      pipelinerun: "build",
       namespace: "tenant",
       error: "No TaskRuns found for this PipelineRun",
     },
@@ -147,7 +179,7 @@ test("Konflux matches allowlisted cluster hosts case-insensitively", async (t) =
 test("Konflux reports an empty run", async (t) => {
   const tool = setup(t, [Response.json({ items: [] })]);
   assert.deepEqual(await tool.call(), {
-    pipelinerun: "build?test=1",
+    pipelinerun: "build",
     namespace: "tenant",
     error: "No TaskRuns found for this PipelineRun",
   });

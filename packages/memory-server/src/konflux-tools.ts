@@ -3,7 +3,8 @@ import { isObject } from "./artifacts.js";
 import { type createToolRegistry, toolResult } from "./tools.js";
 
 const detailsPattern =
-  /https?:\/\/konflux-ui\.apps\.([a-zA-Z0-9.-]+)\/ns\/([^/]+)\/pipelinerun\/([^/]+)/;
+  /https?:\/\/konflux-ui\.apps\.([a-zA-Z0-9.-]+)\/ns\/([^/?#]+)\/pipelinerun\/([^/?#]+)/;
+const dnsLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const maxOutputChars = 8000;
 
 type Condition = { type?: string; status?: string; message?: string; reason?: string };
@@ -21,6 +22,13 @@ type FailedTask = {
   reason: string;
   steps: { name: string; exit_code: number; logs: string }[];
 };
+
+function encodeComponent(value: string): string {
+  return encodeURIComponent(value).replace(
+    /[!'()*]/g,
+    (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+}
 
 async function apiGet(url: string, token: string, fetchImpl: typeof fetch): Promise<unknown> {
   let raw: string;
@@ -89,13 +97,14 @@ Returns failed TaskRun details with step-level logs for diagnosis.`,
       if (!allowedClusters.has(cluster)) {
         return toolResult({ error: "unsupported Konflux cluster" });
       }
+      if (!dnsLabel.test(namespace) || !dnsLabel.test(pipelinerun)) {
+        return toolResult({ error: "could not parse details_url" });
+      }
       const base = `https://kubearchive-api-server-product-kubearchive.apps.${cluster}`;
-      const label = encodeURIComponent(`tekton.dev/pipelineRun=${pipelinerun}`).replace(
-        /[!'()*]/g,
-        (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
-      );
+      const ns = encodeComponent(namespace);
+      const label = encodeComponent(`tekton.dev/pipelineRun=${pipelinerun}`);
       const data = await apiGet(
-        `${base}/apis/tekton.dev/v1/namespaces/${namespace}/taskruns?labelSelector=${label}`,
+        `${base}/apis/tekton.dev/v1/namespaces/${ns}/taskruns?labelSelector=${label}`,
         token,
         fetchImpl,
       );
@@ -124,9 +133,12 @@ Returns failed TaskRun details with step-level logs for diagnosis.`,
           const exit_code = step.terminated?.exitCode ?? 0;
           if (exit_code === 0) continue;
           let logs = "";
-          if (pod) {
+          // URL parsing normalizes dot segments even if percent-encoded.
+          if (pod === "." || pod === "..") {
+            logs = "[log fetch failed: invalid pod name]";
+          } else if (pod) {
             const log = await apiGet(
-              `${base}/api/v1/namespaces/${namespace}/pods/${pod}/log?container=step-${step.name}`,
+              `${base}/api/v1/namespaces/${ns}/pods/${encodeComponent(pod)}/log?container=${encodeComponent(`step-${step.name}`)}`,
               token,
               fetchImpl,
             );
