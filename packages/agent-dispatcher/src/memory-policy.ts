@@ -6,6 +6,7 @@ export interface MemoryPolicyOptions {
   memoryRuntime?: boolean;
   serviceGatewayUrl?: URL;
   registryGatewayEnabled?: boolean;
+  lightwellGatewayEnabled?: boolean;
 }
 
 /** Node executables allowed to open credential-bound runtime-service
@@ -144,6 +145,22 @@ export function createMemoryPolicy(memoryUrl: URL, provider: string, runtime: Ru
             ...(credentialBinding ? { credentialBinding } : {}),
           })),
           binaries: [{ path: "/usr/bin/skopeo" }],
+        },
+      } : {}),
+      ...(serviceGatewayUrl && options.lightwellGatewayEnabled ? {
+        service_gateway_lightwell: {
+          name: "service-gateway-lightwell",
+          endpoints: [
+            "/packages-redhat/lightwell/python/validated/**",
+            "/packages-redhat/api/pypi/**",
+            "/packages-redhat/api/pulp-content/**",
+          ].map((path) => ({
+            host: serviceGatewayUrl.hostname, port: serviceGatewayUrl.port ? Number(serviceGatewayUrl.port) : 443,
+            protocol: "rest", tls: NetworkTlsMode.UNSPECIFIED, enforcement: NetworkEnforcementMode.ENFORCE,
+            path, rules: ["GET", "HEAD"].map((method) => ({ allow: { method, path } })),
+            credentialBinding: { provider },
+          })),
+          binaries: [{ path: "/usr/local/bin/uv" }],
         },
       } : {}),
       ...(modelProxyUrl === undefined ? {} : {

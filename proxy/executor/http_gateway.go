@@ -110,6 +110,13 @@ type GatewayConfig struct {
 	// lookaside signatures. The oauth-services sidecar still authenticates pulls.
 	RegistryMirror bool
 
+	// LightwellGateway enables the packages.redhat.com Python package mirror.
+	// The oauth-services sidecar authenticates clients; the proxy injects
+	// Lightwell credentials only on the upstream leg.
+	LightwellGateway  bool
+	LightwellUsername string
+	LightwellToken    string
+
 	// REHOR-263 pathname-routed direct destinations: external upstreams
 	// selected by gateway path prefix (/jira, /github, /gitlab) with the
 	// credential injected by the gateway itself on the upstream leg. The
@@ -477,10 +484,18 @@ func NewHTTPGateway(cfg GatewayConfig) (http.Handler, error) {
 		}
 		http.NotFound(w, r)
 	})
+	var out http.Handler = handler
 	if cfg.RegistryMirror {
-		return newRegistryMirrorGateway(handler, targets["registry"] != nil, http.DefaultTransport), nil
+		out = newRegistryMirrorGateway(out, targets["registry"] != nil, http.DefaultTransport)
 	}
-	return handler, nil
+	if cfg.LightwellGateway {
+		wrapped, err := newLightwellGateway(out, lightwellCredentials{username: cfg.LightwellUsername, token: cfg.LightwellToken}, http.DefaultTransport)
+		if err != nil {
+			return nil, fmt.Errorf("lightwell gateway requires LIGHTWELL_USERNAME and LIGHTWELL_TOKEN when either is set")
+		}
+		out = wrapped
+	}
+	return out, nil
 }
 
 // routeRejection is one request guard's fail-closed verdict: a fixed HTTP

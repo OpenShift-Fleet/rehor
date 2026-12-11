@@ -29,6 +29,7 @@ export type SandboxSessionOptions = {
    * default false. */
   profileGatewayEnabled?: boolean;
   registryGatewayEnabled?: boolean;
+  lightwellGatewayEnabled?: boolean;
   /** Debug retention (REHOR-245): ms to hold gateway resources after a session
    * before cleanup so failed sandboxes stay inspectable; default 0. */
   sandboxRetentionMs?: number;
@@ -227,6 +228,7 @@ export class SandboxSession {
   private readonly publicEgress: boolean;
   private readonly profileGatewayEnabled: boolean;
   private readonly registryGatewayEnabled: boolean;
+  private readonly lightwellGatewayEnabled: boolean;
   private readonly sandboxRetentionMs: number;
   private readonly onRetention: ((info: SandboxRetentionInfo) => void) | undefined;
 
@@ -241,6 +243,7 @@ export class SandboxSession {
     publicEgress = false,
     profileGatewayEnabled = false,
     registryGatewayEnabled = false,
+    lightwellGatewayEnabled = false,
     sandboxRetentionMs = 0,
     onRetention,
   }: SandboxSessionOptions) {
@@ -254,6 +257,7 @@ export class SandboxSession {
     this.publicEgress = publicEgress;
     this.profileGatewayEnabled = profileGatewayEnabled;
     this.registryGatewayEnabled = registryGatewayEnabled;
+    this.lightwellGatewayEnabled = lightwellGatewayEnabled;
     this.sandboxRetentionMs = sandboxRetentionMs;
     this.onRetention = onRetention;
   }
@@ -331,6 +335,7 @@ export class SandboxSession {
           memoryRuntime: this.memoryRuntime,
           ...(serviceGatewayUrl ? { serviceGatewayUrl } : {}),
           ...(this.registryGatewayEnabled ? { registryGatewayEnabled: true } : {}),
+          ...(this.lightwellGatewayEnabled ? { lightwellGatewayEnabled: true } : {}),
         }),
         this.publicEgress,
       );
