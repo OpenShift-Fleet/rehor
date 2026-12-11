@@ -2,7 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import type { FastifyInstance, HTTPMethods } from "fastify";
 import type { Pool } from "pg";
 import { z } from "zod";
-import type { createEventBus } from "./events.js";
+import type { EventBus } from "./events.js";
 import { createLogger } from "./log.js";
 import {
   deleteMemory,
@@ -41,7 +41,7 @@ const idValue = (id: string) => z.int32().parse(Number(decimal(id)));
 export function mountMemoryRoutes(
   app: FastifyInstance,
   pool: Pool,
-  bus: ReturnType<typeof createEventBus>,
+  bus: EventBus,
   uploadMemoryPassword: string | undefined,
 ): void {
   const expectedAuthorization = uploadMemoryPassword

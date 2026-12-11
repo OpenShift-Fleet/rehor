@@ -1,23 +1,22 @@
 import type { Pool } from "pg";
 import { z } from "zod";
-import { isObject, pythonTruthy } from "./artifacts.js";
 import { inTransaction } from "./db.js";
-import type { createEventBus } from "./events.js";
+import type { EventBus } from "./events.js";
 import { classifyTaskOutcome } from "./outcome-classifier.js";
 import { outcomeArtifact, outcomeEvidence } from "./outcome-models.js";
-import { canonicalRepositories } from "./outcome-repositories.js";
+import { nullableString, taskIdentityFields } from "./schemas.js";
 import { mcpTask, type TaskRow, taskCall } from "./task-rows.js";
 import { strip } from "./text.js";
 import { parseTaskTimestamp } from "./time.js";
-import { type createToolRegistry, toolResult } from "./tools.js";
+import { type ToolRegistry, toolResult } from "./tools.js";
+import { isObject, pythonTruthy } from "./values.js";
 
-const nullableString = z.string().nullable().default(null);
 const input = z.strictObject({
-  external_key: z.string(),
+  external_key: taskIdentityFields.external_key,
   artifacts: z.array(outcomeArtifact),
   evidence: z.array(outcomeEvidence),
   notes: z.string().nullable(),
-  source_type: z.string().default("jira"),
+  source_type: taskIdentityFields.source_type,
   verified_at: nullableString,
   run_id: nullableString,
   reporting_cycle_id: z.int().nullable().default(null),
@@ -118,17 +117,17 @@ async function recordTaskOutcome(pool: Pool, args: z.output<typeof input>) {
       evidence,
       external_key,
     );
-    // The shared BEFORE INSERT trigger also includes persisted artifacts and metadata.prs.
+    // The shared BEFORE INSERT trigger computes canonical_repositories.
     const {
       rows: [report],
     } = await db.query<OutcomeReportRow>(
       `INSERT INTO task_outcome_reports (
             task_id, decision, confidence, reason, reported_by, verified_at,
-            artifacts, evidence, canonical_repositories, notes, run_id,
+            artifacts, evidence, notes, run_id,
             reporting_cycle_id, attempt, workflow, instance_id
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9::jsonb,
-                $10, $11, $12, $13, $14, $15)
+        VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb,
+                $9, $10, $11, $12, $13, $14)
         RETURNING *`,
       [
         task.id,
@@ -139,7 +138,6 @@ async function recordTaskOutcome(pool: Pool, args: z.output<typeof input>) {
         verifiedAt,
         JSON.stringify(artifacts),
         JSON.stringify(evidence),
-        JSON.stringify(canonicalRepositories(task.repo, artifacts)),
         args.notes,
         args.run_id,
         args.reporting_cycle_id,
@@ -158,11 +156,7 @@ async function recordTaskOutcome(pool: Pool, args: z.output<typeof input>) {
   });
 }
 
-export function registerOutcomeTools(
-  tools: ReturnType<typeof createToolRegistry>,
-  pool: Pool,
-  bus: ReturnType<typeof createEventBus>,
-): void {
+export function registerOutcomeTools(tools: ToolRegistry, pool: Pool, bus: EventBus): void {
   tools.register({
     name: "task_outcome_report",
     description: `Record evidence before archival; reports are append-only.

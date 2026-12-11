@@ -1,19 +1,20 @@
 import type { Pool } from "pg";
 import { toSql } from "pgvector/pg";
 import { z } from "zod";
-import { isObject, pythonTruthy } from "./artifacts.js";
 import { constraintError } from "./db.js";
 import { embed } from "./embeddings.js";
-import type { createEventBus } from "./events.js";
+import type { EventBus } from "./events.js";
 import { createLogger } from "./log.js";
 import { formatArgIssues } from "./tool-input.js";
+import { isObject, pythonTruthy } from "./values.js";
 
 const logger = createLogger("bot_memory_server.api");
 const text = z.string().nullable();
 const identity = z.object({ title: text, category: text, repo: text.default(null) });
 const fields = z.object({
   content: text,
-  tags: z.array(text),
+  tags: z.array(z.string()),
+  metadata: z.unknown().refine(isObject).nullable().default(null),
   external_key: text.default(null),
   source_type: text.default(null),
 });
@@ -24,11 +25,7 @@ function uploadArgs<S extends z.ZodObject>(schema: S, raw: unknown): z.output<S>
   return parsed.data;
 }
 
-export async function uploadMemories(
-  pool: Pool,
-  bus: ReturnType<typeof createEventBus>,
-  raw: unknown,
-) {
+export async function uploadMemories(pool: Pool, bus: EventBus, raw: unknown) {
   const body: unknown = JSON.parse(String(raw));
   if (!isObject(body)) throw new Error("Expected a JSON object");
   const memories = pythonTruthy(body.memories) ? body.memories : [];
@@ -52,7 +49,7 @@ export async function uploadMemories(
         errors.push({ index, title, reason: "duplicate" });
         continue;
       }
-      const { content, tags, external_key, source_type } = uploadArgs(fields, {
+      const { content, tags, metadata, external_key, source_type } = uploadArgs(fields, {
         ...memory,
         tags: pythonTruthy(memory.tags) ? memory.tags : [],
         source_type: pythonTruthy(memory.source_type) ? memory.source_type : null,
@@ -70,7 +67,7 @@ export async function uploadMemories(
           content,
           tags,
           toSql(vector),
-          JSON.stringify(pythonTruthy(memory.metadata) ? memory.metadata : {}),
+          JSON.stringify(metadata ?? {}),
           external_key,
           source_type || (external_key ? "jira" : null),
         ],

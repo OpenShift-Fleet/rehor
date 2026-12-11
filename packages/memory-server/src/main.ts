@@ -1,5 +1,4 @@
 import { join } from "node:path";
-import { unescape as decodePath } from "node:querystring";
 import fastifyStatic from "@fastify/static";
 import fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import type { Pool } from "pg";
@@ -19,6 +18,7 @@ import { registerOrgMemberTools } from "./org-member-tools.js";
 import { mountOutcomeReadRoutes } from "./outcome-read-routes.js";
 import { registerProgressTools } from "./progress-tools.js";
 import { createReadonlyServer } from "./readonly.js";
+import { decodePath } from "./rest-routes.js";
 import { mountSessionRoutes } from "./session-routes.js";
 import { registerSlackTools } from "./slack-tools.js";
 import { mountStatusRoutes } from "./status-routes.js";
@@ -37,7 +37,7 @@ const readonlyPort = 8081;
 const metricsPort = 9091;
 
 function logAccess(request: FastifyRequest, reply: FastifyReply): string {
-  const path = decodePath(request.url.split("?", 1)[0]);
+  const path = decodePath(request.url);
   access.info(`${request.method} ${path} ${reply.statusCode}`);
   return path;
 }
@@ -46,7 +46,7 @@ async function main(): Promise<void> {
   const config = loadConfig();
   setupLogging(config.debug);
   const app = fastify();
-  const readonlyKey = process.env.READONLY_API_KEY;
+  const { readonlyKey } = config;
   const readonly = createReadonlyServer(readonlyKey);
   const metrics = fastify();
   if (readonlyKey) logger.info("Readonly server: API key authentication enabled");
@@ -89,6 +89,9 @@ async function main(): Promise<void> {
   let pool: Pool | undefined;
   let stopGauges: (() => Promise<void>) | undefined;
   try {
+    await metrics.listen({ host, port: metricsPort });
+    logger.info(`Metrics server listening on port ${metricsPort}`);
+    if (shutdown.signal.aborted) return;
     logger.info("Loading embedding model...");
     await embed("");
     logger.info("Embedding model ready");
@@ -98,7 +101,7 @@ async function main(): Promise<void> {
     logger.info("Database ready");
     if (shutdown.signal.aborted) return;
     const tools = createToolRegistry();
-    registerTaskTools(tools, pool, bus);
+    registerTaskTools(tools, pool, bus, config.jiraBrowse);
     registerOutcomeTools(tools, pool, bus);
     registerStatusTools(tools, pool, bus);
     registerProgressTools(tools, pool, bus);
@@ -112,7 +115,7 @@ async function main(): Promise<void> {
     mountTaskRoutes(app, pool, bus);
     mountOutcomeReadRoutes(app, pool);
     mountOutcomeReadRoutes(readonly, pool);
-    mountStatusRoutes(app, pool, bus);
+    mountStatusRoutes(app, pool, bus, config.instanceNavigation);
     mountSessionRoutes(app, pool, bus);
     mountCycleRunRoutes(app, pool, bus);
     mountCostRoutes(app, pool, bus);
@@ -122,9 +125,6 @@ async function main(): Promise<void> {
     if (shutdown.signal.aborted) return;
     await readonly.listen({ host, port: readonlyPort });
     logger.info(`Readonly server listening on port ${readonlyPort}`);
-    if (shutdown.signal.aborted) return;
-    await metrics.listen({ host, port: metricsPort });
-    logger.info(`Metrics server listening on port ${metricsPort}`);
     await stopped;
   } finally {
     try {

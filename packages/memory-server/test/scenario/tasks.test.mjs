@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
-import pg from "pg";
-import { connect, normalizeTask, rest, subscribe } from "./client.mjs";
+import { connect, normalizeTask, rest, scenarioDatabase, subscribe } from "./client.mjs";
 
 const recovery =
   "Archive failed; ignore DONE. Call task_outcome_report for same task (artifacts,evidence,notes), then task_remove. Do not rerun skill; other steps may have completed.";
@@ -93,8 +92,9 @@ describe("task scenarios", { skip: process.env.CONTRACT_WRITES !== "1" }, () => 
     return task;
   }
 
-  async function transition(key, action, flag, event, body) {
-    const result = await rest("POST", `${path(key)}/${action}`, 200, body);
+  async function transition(key, action, flag, event, body, source) {
+    const query = source ? `?source_type=${encodeURIComponent(source)}` : "";
+    const result = await rest("POST", `${path(key)}/${action}${query}`, 200, body);
     await events.expect("task_updated", { external_key: key, ...event });
     assert.deepEqual(result, { [flag]: true, external_key: key, task: result.task });
     assert.equal(result.task.external_key, key);
@@ -152,6 +152,12 @@ describe("task scenarios", { skip: process.env.CONTRACT_WRITES !== "1" }, () => 
       { status: "paused", category: "monitoring", summary: "Review requested" },
     );
     assert.deepEqual(categoryOnly, { ...response, category: "monitoring" });
+    const refresh = await update(
+      key,
+      { paused_reason: "still blocked" },
+      { status: "paused", category: "monitoring", summary: "Review requested" },
+    );
+    assert.deepEqual(refresh, { ...categoryOnly, paused_reason: "still blocked" });
     await toolError("task_update", { external_key: key }, "No fields to update");
     await toolError(
       "task_update",
@@ -198,7 +204,33 @@ describe("task scenarios", { skip: process.env.CONTRACT_WRITES !== "1" }, () => 
       { external_key: key, last_addressed: "not-a-date" },
       "Invalid isoformat string: 'not-a-date'",
     );
-    await transition(key, "unpause", "unpaused", { status: "in_progress" });
+    await transition(key, "unpause", "unpaused", { status: "in_progress" }, undefined, "jira");
+    const next = await update(
+      key,
+      { status: "pr_open", metadata: { last_step: "implemented" } },
+      { status: "pr_open", category: "monitoring", summary: "Review requested" },
+    );
+    const paused = await update(
+      key,
+      { status: "paused" },
+      { status: "paused", category: "monitoring", summary: "Review requested" },
+    );
+    assert.deepEqual(paused.metadata, { ...next.metadata, status_before_pause: "pr_open" });
+    assert.equal(paused.paused_reason, null);
+    assert.ok(paused.last_addressed >= next.last_addressed);
+    await transition(key, "unpause", "unpaused", { status: "pr_open" }, undefined, "jira");
+    const merged = await update(
+      key,
+      { paused_reason: "verification blocked", metadata: { next_step: "retry" } },
+      { status: "paused", category: "monitoring", summary: "Review requested" },
+    );
+    assert.deepEqual(merged.metadata, {
+      last_step: "implemented",
+      next_step: "retry",
+      status_before_pause: "pr_open",
+    });
+    assert.ok(merged.last_addressed >= paused.last_addressed);
+    await transition(key, "unpause", "unpaused", { status: "pr_open" }, undefined, "jira");
     const done = await update(
       key,
       { status: "done" },
@@ -264,6 +296,30 @@ describe("task scenarios", { skip: process.env.CONTRACT_WRITES !== "1" }, () => 
       items.map((item) => normalizeTask(item, true)),
       [{ ...normalizeTask(rebuilt), jira_key: key }],
     );
+  });
+
+  test("MCP metadata updates preserve stored integers beyond JS number precision", async (t) => {
+    const key = "precise-task-metadata";
+    const { id } = await add(key, { status: "done" });
+    const db = scenarioDatabase();
+    t.after(() => db.end());
+    await db.query("UPDATE tasks SET metadata = $2::jsonb WHERE id = $1", [
+      id,
+      '{"legacy":{"id":9007199254740993},"next_step":"before"}',
+    ]);
+    const merged = await update(
+      key,
+      { metadata: { next_step: "after" } },
+      { status: "done", category: "delivery", summary: null },
+    );
+    assert.equal(merged.metadata.next_step, "after");
+    // Read the exact persisted token; the legacy task response uses JS numbers.
+    const {
+      rows: [{ legacyId }],
+    } = await db.query(`SELECT metadata #>> '{legacy,id}' AS "legacyId" FROM tasks WHERE id = $1`, [
+      id,
+    ]);
+    assert.equal(legacyId, "9007199254740993");
   });
 
   test("REST pause/resume saves status and handles defaults, legacy artifacts and wrong states", async () => {
@@ -334,6 +390,54 @@ describe("task scenarios", { skip: process.env.CONTRACT_WRITES !== "1" }, () => 
     });
   });
 
+  for (const [action, flag, status, requiredState, event] of [
+    ["pause", "paused", "pr_open", "active", { status: "paused", summary: "Paused via dashboard" }],
+    ["unpause", "unpaused", "paused", "paused", { status: "in_progress" }],
+    ["unarchive", "unarchived", "archived", "archived", { status: "in_progress" }],
+  ]) {
+    test(`REST ${action} is ambiguous only with two eligible tasks`, async () => {
+      const key = `transition-identity-${action}`;
+      const get = (source_type) => tool("task_get", { external_key: key, source_type }, true);
+      async function seed(source_type) {
+        const task = await add(key, {
+          source_type,
+          status: status === "archived" ? "done" : status,
+        });
+        if (status !== "archived") return task;
+        await rest("DELETE", `${path(key)}?manual=true&source_type=${source_type}`);
+        await events.expect("task_archived", { external_key: key, source_type });
+        return get(source_type);
+      }
+      const jira = await seed("jira");
+      const manual = await seed("manual");
+      const url = `${path(key)}/${action}`;
+      assert.deepEqual(await rest("POST", url, 409), {
+        error: "Ambiguous task key; specify source_type.",
+      });
+      assert.deepEqual(await rest("POST", `${url}?source_type=`, 400), {
+        error: "source_type must not be empty",
+      });
+      assert.deepEqual(await get("jira"), jira);
+      assert.deepEqual(await get("manual"), manual);
+      assert.equal((await transition(key, action, flag, event, undefined, "jira")).id, jira.id);
+      const changedJira = await get("jira");
+      assert.deepEqual(await get("manual"), manual);
+      assert.deepEqual(await rest("POST", `${url}?source_type=jira`, 404), {
+        error: `Task ${key} not found or not ${requiredState}`,
+      });
+      assert.equal((await transition(key, action, flag, event)).id, manual.id);
+      assert.deepEqual(await get("jira"), changedJira);
+      assert.deepEqual(await rest("POST", url, 404), {
+        error: `Task ${key} not found or not ${requiredState}`,
+      });
+      // Leave the fixtures out of subsequent task capacity assertions.
+      for (const source of ["jira", "manual"]) {
+        await rest("DELETE", `${path(key)}?manual=true&source_type=${source}`);
+        await events.expect("task_archived", { external_key: key, source_type: source });
+      }
+    });
+  }
+
   test("REST manual archive scopes identity and unarchive restores status", async () => {
     const key = "archive";
     const staged = await add(key, {
@@ -393,10 +497,19 @@ describe("task scenarios", { skip: process.env.CONTRACT_WRITES !== "1" }, () => 
       "done",
     );
     assert.equal(
-      (await transition(key, "unarchive", "unarchived", { status: "pr_changes" })).status,
+      (
+        await transition(
+          key,
+          "unarchive",
+          "unarchived",
+          { status: "pr_changes" },
+          undefined,
+          "jira",
+        )
+      ).status,
       "pr_changes",
     );
-    assert.deepEqual(await rest("POST", `${path(key)}/unarchive`, 404), {
+    assert.deepEqual(await rest("POST", `${path(key)}/unarchive?source_type=jira`, 404), {
       error: `Task ${key} not found or not archived`,
     });
     assert.deepEqual(await rest("POST", "//unarchive", 400), { error: "missing key" });
@@ -561,9 +674,7 @@ describe("task scenarios", { skip: process.env.CONTRACT_WRITES !== "1" }, () => 
   describe("outcome writes", () => {
     let db;
     before(async () => {
-      assert.ok(process.env.DATABASE_URL, "outcome scenarios need a disposable DATABASE_URL");
-      db = new pg.Client({ connectionString: process.env.DATABASE_URL });
-      await db.connect();
+      db = scenarioDatabase();
       await db.query("SET TIME ZONE 'UTC'");
     });
     after(() => db?.end());

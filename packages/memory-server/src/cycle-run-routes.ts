@@ -1,13 +1,15 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import pg from "pg";
 import { z } from "zod";
-import { isObject, pythonTruthy } from "./artifacts.js";
 import { constraintError, databaseTypes } from "./db.js";
-import type { createEventBus } from "./events.js";
+import type { EventBus } from "./events.js";
 import { createLogger } from "./log.js";
 import { configureRawBodyRoutes, json, queryOf } from "./rest-routes.js";
+import { nullableString as nullableText } from "./schemas.js";
+import { parseDecimalInteger } from "./text.js";
 import { parseTaskTimestamp } from "./time.js";
 import { decompressTranscript } from "./transcript.js";
+import { isObject, pythonTruthy } from "./values.js";
 
 const logger = createLogger("bot_memory_server.api");
 const path = "/api/cycle-runs";
@@ -43,7 +45,6 @@ function cycleRun(row: CycleRunRow) {
   return { ...row, progress: row.progress === null ? {} : JSON.parse(row.progress) };
 }
 
-const nullableText = z.string().nullable().default(null);
 const int32 = z.int32();
 const nullableCounter = int32.nullable().default(null);
 const postInput = z.object({
@@ -60,8 +61,7 @@ const postInput = z.object({
 });
 
 function integer(text: string): bigint {
-  if (!/^[+-]?\d+$/.test(text)) throw new Error("Invalid integer");
-  return BigInt(text);
+  return parseDecimalInteger(text, "Invalid integer");
 }
 
 function parseId(text: string): number {
@@ -291,11 +291,7 @@ async function groupRuns(pool: pg.Pool, request: FastifyRequest) {
   return { items: rows, total: rows.length };
 }
 
-export function mountCycleRunRoutes(
-  app: FastifyInstance,
-  pool: pg.Pool,
-  bus: ReturnType<typeof createEventBus>,
-): void {
+export function mountCycleRunRoutes(app: FastifyInstance, pool: pg.Pool, bus: EventBus): void {
   app.register(async (routes) => {
     configureRawBodyRoutes(routes, (error) => logger.error("Cycle run request failed", error));
     routes.get(path, async (request, reply) => json(reply, await listRuns(pool, request)));

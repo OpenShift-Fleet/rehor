@@ -23,6 +23,10 @@ for (const [name, headers, status] of [
     assert.equal(response.status, status);
     const body = await response.json();
     if (status === 401) assert.deepEqual(body, { error: "unauthorized" });
+    else {
+      assert.equal(body.summary.taskCount, 0);
+      assert.deepEqual(body.repositories, []);
+    }
   });
 }
 

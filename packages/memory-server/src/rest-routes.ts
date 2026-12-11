@@ -1,3 +1,4 @@
+import { unescape as unescapePath } from "node:querystring";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
 export function queryParamsOf(request: FastifyRequest) {
@@ -5,9 +6,17 @@ export function queryParamsOf(request: FastifyRequest) {
   return new URLSearchParams(mark < 0 ? "" : request.url.slice(mark));
 }
 
+export function lastParam(query: URLSearchParams, key: string): string | undefined {
+  return query.getAll(key).at(-1);
+}
+
 export function queryOf(request: FastifyRequest) {
   const query = queryParamsOf(request);
-  return (key: string) => query.getAll(key).at(-1);
+  return (key: string) => lastParam(query, key);
+}
+
+export function decodePath(url: string): string {
+  return unescapePath(url.split("?", 1)[0]);
 }
 
 export function json(reply: FastifyReply, body: unknown) {

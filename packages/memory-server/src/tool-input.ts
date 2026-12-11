@@ -1,8 +1,5 @@
 import type { z } from "zod";
-
-export function isDecimalInteger(value: string): boolean {
-  return /^[+-]?\d+$/.test(value);
-}
+import { isDecimalInteger } from "./text.js";
 
 // Keep the scalar spellings agents use with the Python server.
 export function coerceArgs(input: unknown, schema: z.core.JSONSchema.BaseSchema): unknown {

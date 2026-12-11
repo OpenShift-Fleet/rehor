@@ -2,8 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { after, before, describe, test } from "node:test";
-import pg from "pg";
-import { connect, subscribe } from "./client.mjs";
+import { connect, scenarioDatabase, subscribe } from "./client.mjs";
 
 const notification = "slack_notify";
 const digest = "slack_send_digest";
@@ -42,14 +41,7 @@ describe("integration tools", { skip: process.env.CONTRACT_WRITES !== "1" }, () 
     fixture = `http://127.0.0.1:${webhook.address().port}`;
     client = await connect();
     events = await subscribe((type) => type.startsWith("slack_") || type.startsWith("org_member"));
-    db = new pg.Pool({
-      connectionString: process.env.DATABASE_URL,
-      host: process.env.PGSQL_HOSTNAME,
-      port: Number(process.env.PGSQL_PORT || 5432),
-      user: process.env.PGSQL_USER,
-      password: process.env.PGSQL_PASSWORD,
-      database: process.env.PGSQL_DATABASE,
-    });
+    db = scenarioDatabase();
   });
   after(async () => {
     events?.close();
