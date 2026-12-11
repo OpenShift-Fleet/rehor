@@ -1,8 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
 import type { Pool } from "pg";
 import { z } from "zod";
-import { buildArtifacts } from "./artifacts.js";
+import { buildArtifacts, isObject } from "./artifacts.js";
 import { inTransaction } from "./db.js";
+import { readDocumentJson } from "./document-json.js";
 import type { createEventBus } from "./events.js";
 import { archiveEvidence, archiveRecovery, archiveTask } from "./task-archive.js";
 import {
@@ -99,8 +100,8 @@ async function lockedTaskUpdate(
 ): Promise<TaskRow> {
   const {
     rows: [current],
-  } = await db.query<TaskRow>(
-    "SELECT * FROM tasks WHERE external_key = $1 AND source_type = $2 FOR UPDATE",
+  } = await db.query<TaskRow & { metadata_json: string | null }>(
+    "SELECT *, metadata::text AS metadata_json FROM tasks WHERE external_key = $1 AND source_type = $2 FOR UPDATE",
     [externalKey, sourceType],
   );
   if (!current) throw new Error(`Task ${externalKey} not found`);
@@ -139,11 +140,19 @@ async function lockedTaskUpdate(
       Object.hasOwn(metadata, key) && !isDeepStrictEqual(existing[key], metadata[key]);
     if (Object.keys(metadata).some((key) => !bookkeeping.has(key) && changed(key)))
       reportPointer = "NULL";
-    const merged = { ...existing, ...metadata };
+    // pg's JSONB parser has already rounded numbers on current.metadata. Use it
+    // for legacy comparisons and artifacts only, not for reserializing metadata.
+    const exact =
+      isObject(current.metadata) && current.metadata_json !== null
+        ? (readDocumentJson(current.metadata_json) as Record<string, unknown>)
+        : existing;
+    const merged = { ...exact, ...metadata };
     if (recordBeforePause) merged.status_before_pause = current.status;
     sets.push(`metadata = $${params.push(JSON.stringify(merged))}::jsonb`);
     if (changed("prs") || changed("related_items"))
-      sets.push(`artifacts = $${params.push(JSON.stringify(buildArtifacts(merged)))}`);
+      sets.push(
+        `artifacts = $${params.push(JSON.stringify(buildArtifacts({ ...existing, ...metadata })))}`,
+      );
   } else if (recordBeforePause) {
     // The unqualified status in the expression reads the previous row
     // value, exactly like the dashboard pause endpoint.

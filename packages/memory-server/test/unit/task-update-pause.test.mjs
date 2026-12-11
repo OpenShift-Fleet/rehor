@@ -47,7 +47,10 @@ function makePool(currentRow, updateRow) {
     async query(sql, values) {
       calls.push({ sql, values });
       if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK") return { rows: [] };
-      if (sql.includes("FOR UPDATE")) return { rows: [state.currentRow] };
+      if (sql.includes("FOR UPDATE")) {
+        const row = state.currentRow;
+        return { rows: row ? [{ ...row, metadata_json: JSON.stringify(row.metadata) }] : [] };
+      }
       if (sql.startsWith("UPDATE tasks SET")) return { rows: [state.updateRow] };
       throw new Error(`unexpected query: ${sql}`);
     },

@@ -267,6 +267,31 @@ describe("task scenarios", { skip: process.env.CONTRACT_WRITES !== "1" }, () => 
     );
   });
 
+  test("MCP metadata updates preserve stored integers beyond JS number precision", async (t) => {
+    const key = "precise-task-metadata";
+    const { id } = await add(key, { status: "done" });
+    const db = new pg.Client({ connectionString: process.env.DATABASE_URL });
+    await db.connect();
+    t.after(() => db.end());
+    await db.query("UPDATE tasks SET metadata = $2::jsonb WHERE id = $1", [
+      id,
+      '{"legacy":{"id":9007199254740993},"next_step":"before"}',
+    ]);
+    const merged = await update(
+      key,
+      { metadata: { next_step: "after" } },
+      { status: "done", category: "delivery", summary: null },
+    );
+    assert.equal(merged.metadata.next_step, "after");
+    // Read the exact persisted token; the legacy task response uses JS numbers.
+    const {
+      rows: [{ legacyId }],
+    } = await db.query(`SELECT metadata #>> '{legacy,id}' AS "legacyId" FROM tasks WHERE id = $1`, [
+      id,
+    ]);
+    assert.equal(legacyId, "9007199254740993");
+  });
+
   test("REST pause/resume saves status and handles defaults, legacy artifacts and wrong states", async () => {
     const key = "https://forge.example.test/org/repo/issues/7";
     await add(key, { status: "pr_changes", source_type: "github", summary: "Keep task summary" });
