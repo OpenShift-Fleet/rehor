@@ -863,6 +863,89 @@ test("a matching pending review publication reaches the start hand-off", async (
   assert.deepEqual(olderDraft.writes, []);
 });
 
+test("a publication validation failure waits for a fresh approved re-review or a new revision", async () => {
+  const blocked = {
+    ...tracked,
+    metadata: {
+      ...tracked.metadata,
+      publication_blocker: {
+        reason: "validation",
+        operation: "verify",
+        head_sha: head,
+        base_sha: base,
+        failed_at: rebindAt,
+      },
+    },
+  };
+  const oldRequest = comment(30, "member", "/review-bot re-review", before);
+  const oldApproval = approvalId("rereview:30");
+  const history = [
+    oldRequest,
+    comment(40, bot, requestMarker(oldApproval), oldReplyAt),
+    comment(41, "member", `Review bot: yes ${oldApproval}`, "2026-11-23T09:45:00Z"),
+  ];
+  const baseRun = { task: blocked, labelEvent: false, members: ["member"] };
+  for (const operation of ["verify", "review"]) {
+    const skipped = await run({
+      ...baseRun,
+      task: {
+        ...blocked,
+        metadata: {
+          ...blocked.metadata,
+          publication_blocker: { ...blocked.metadata.publication_blocker, operation },
+        },
+      },
+      issueComments: [...history, comment(50, "outsider", "/review-bot re-review", after)],
+    });
+    assert.equal(skipped.status, "skip");
+    assert.ok(skipped.content.includes(`Review publication blocked on ${repo}#1`));
+    assert.ok(skipped.content.includes("Request a fresh /review-bot re-review"));
+    assert.deepEqual(skipped.writes, []);
+  }
+
+  const next = await run({
+    task: blocked,
+    numbers: [1, 2],
+    labelEvents: { 1: false, 2: true },
+  });
+  assert.equal(next.status, "start");
+  assert.equal(JSON.parse(next.content).work.number, 2);
+
+  const ready = await run({
+    task: {
+      ...blocked,
+      metadata: { ...blocked.metadata, pending_publication: pendingPublication("verify") },
+    },
+    labelEvent: false,
+  });
+  assert.equal(ready.status, "start");
+  assertRestoreReference(JSON.parse(ready.content).work, { reviewId: 42, pending: true });
+
+  const fresh = comment(51, "member", "/review-bot re-review", after);
+  const approval = approvalId("rereview:51");
+  const waiting = await run({ ...baseRun, issueComments: [...history, fresh] });
+  assert.equal(waiting.status, "skip");
+  assert.ok(waiting.writes.some((write) => write.body?.body?.includes(requestMarker(approval))));
+  const approved = await run({
+    ...baseRun,
+    issueComments: [
+      ...history,
+      fresh,
+      comment(52, bot, requestMarker(approval), "2026-11-23T11:15:00Z"),
+      comment(53, "member", `Review bot: yes ${approval}`, "2026-11-23T11:30:00Z"),
+    ],
+  });
+  assert.equal(approved.status, "start");
+  const { work } = JSON.parse(approved.content);
+  assert.equal(work.kind, "review");
+  assert.equal(work.review_authorization, "organization_member_approved");
+  assert.deepEqual(work.rereview_comment_ids, [51]);
+
+  const newRevision = await run({ task: blocked, headSha: "c".repeat(40) });
+  assert.equal(newRevision.status, "start");
+  assert.equal(JSON.parse(newRevision.content).work.kind, "review");
+});
+
 test("stale pending metadata is ignored while restoring the durable task document", async () => {
   const stale = {
     repo,
