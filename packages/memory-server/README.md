@@ -1,7 +1,7 @@
 # Memory server
 
 Build from the repository root with `npm exec -- nx run @rehor/memory-server:build`
-(Node 22+). Set `DATABASE_URL` or the `PGSQL_*` variables and run
+(Node 22.15+). Set `DATABASE_URL` or the `PGSQL_*` variables and run
 `node packages/memory-server/dist/main.js` (HTTP on 8080, metrics on 9091).
 Set `STATIC_DIR` to serve a local dashboard build. Run unit tests with
 `npm exec -- nx run @rehor/memory-server:test`.
@@ -71,7 +71,7 @@ reported without blocking, as in Python CI; scanner execution errors still
 fail the job.
 
 Start PostgreSQL with pgvector, export `DATABASE_URL` and `READONLY_API_KEY`,
-and start the TypeScript server as above. From the repository root (Node 22+):
+and start the TypeScript server as above. From the repository root (Node 22.15+):
 
 ```sh
 npm install
