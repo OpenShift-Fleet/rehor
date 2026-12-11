@@ -25,6 +25,7 @@ async function run({
   memoryStatus = 200,
 } = {}) {
   const searches = [];
+  const globalTaskOffsets = [];
   const ctx = createPreflightRunContext({
     instanceId: "bot-1",
     repos,
@@ -34,8 +35,19 @@ async function run({
         const query = new URL(url).searchParams;
         const offset = Number(query.get("offset") ?? 0);
         const limit = Number(query.get("limit") ?? 50);
+        const instanceId = query.get("instance_id");
+        const exclude = query.get("exclude_status");
+        const status = query.get("status");
+        if (instanceId === null) globalTaskOffsets.push(offset);
+        const matching = tasks
+          .map((task) => ({ instance_id: "bot-1", ...task }))
+          .filter(
+            (task) =>
+              (instanceId === null || task.instance_id === instanceId) &&
+              (status !== null ? task.status === status : task.status !== exclude),
+          );
         return Response.json(
-          { items: tasks.slice(offset, offset + limit), total: tasks.length },
+          { items: matching.slice(offset, offset + limit), total: matching.length },
           { status: memoryStatus },
         );
       },
@@ -54,7 +66,7 @@ async function run({
     },
   });
   const result = await fabricPrLabel.run(ctx, fabricPrLabel.input.parse(params));
-  return { ...result, searches, candidateCount: ctx.state.get("labeled_prs") };
+  return { ...result, searches, globalTaskOffsets, candidateCount: ctx.state.get("labeled_prs") };
 }
 
 const payloadOf = (result) => JSON.parse(result.content.split("\n\n")[0]);
@@ -130,12 +142,12 @@ test("excludes tracked PRs by legacy external key, not by repo alone", async () 
   assert.equal(candidates[0].can_push, true);
 });
 
-test("does not offer a paused or older GitHub task missing from the initial listing", async () => {
+test("tracks paused, older, terminal, and cross-instance PR tasks", async () => {
   const result = await run({
     tasks: [
       {
         external_key: "pr-label:org/demo#7",
-        source_type: "github",
+        source_type: "jira",
         status: "in_progress",
         paused_reason: "Waiting for semaphore permissions",
       },
@@ -144,23 +156,30 @@ test("does not offer a paused or older GitHub task missing from the initial list
         status: "done",
       })),
       { external_key: "pr-label:org/demo#8", source_type: "github", status: "pr_open" },
+      { external_key: "pr-label:org/demo#9", source_type: "github", status: "done" },
+      { external_key: "pr-label:org/demo#10", source_type: "github", status: "archived" },
+      {
+        external_key: "pr-label:org/demo#11",
+        source_type: "github",
+        status: "pr_open",
+        instance_id: "bot-2",
+      },
     ],
-    listings: { "org/demo": [pr(7), pr(8)] },
+    listings: { "org/demo": [pr(7), pr(8), pr(9), pr(10), pr(11)] },
   });
   assert.equal(result.status, "skip");
-  assert.match(result.content, /2 already tracked/);
+  assert.match(result.content, /5 already tracked/);
+  assert.deepEqual(result.globalTaskOffsets, [0, 50]);
 });
 
-test("offers a labeled PR when only a different source has its key", async () => {
+test("tracks a PR on the fast path when the task defaulted to Jira source", async () => {
   const result = await run({
-    tasks: [{ external_key: "pr-label:org/demo#7", source_type: "manual", status: "done" }],
+    tasks: [{ external_key: "pr-label:org/demo#7", source_type: "jira", status: "pr_open" }],
     listings: { "org/demo": [pr(7)] },
   });
-  assert.equal(result.status, "start");
-  assert.deepEqual(
-    payloadOf(result).prs.map(({ number }) => number),
-    [7],
-  );
+  assert.equal(result.status, "skip");
+  assert.match(result.content, /1 already tracked/);
+  assert.deepEqual(result.globalTaskOffsets, []);
 });
 
 test("the configured label alone selects PRs regardless of branch or author", async () => {
