@@ -6,6 +6,7 @@ import type { EventBus } from "./events.js";
 import {
   deleteMemory,
   listMemories,
+  memoryColumns,
   memoryFields,
   queryMemoryRows,
   searchMemories,
@@ -62,7 +63,7 @@ Tags: free-form labels like bug-fix, cve, css, patternfly, dependency-upgrade, c
       } = await queryMemoryRows(
         pool,
         `INSERT INTO memories (category, repo, external_key, source_type, title, content, tags, embedding, metadata)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING ${memoryColumns}`,
         [
           category,
           repo,
