@@ -5,7 +5,6 @@ import { inTransaction } from "./db.js";
 import type { createEventBus } from "./events.js";
 import { classifyTaskOutcome } from "./outcome-classifier.js";
 import { outcomeArtifact, outcomeEvidence } from "./outcome-models.js";
-import { canonicalRepositories } from "./outcome-repositories.js";
 import { mcpTask, type TaskRow, taskCall } from "./task-rows.js";
 import { strip } from "./text.js";
 import { parseTaskTimestamp } from "./time.js";
@@ -118,17 +117,17 @@ async function recordTaskOutcome(pool: Pool, args: z.output<typeof input>) {
       evidence,
       external_key,
     );
-    // The shared BEFORE INSERT trigger also includes persisted artifacts and metadata.prs.
+    // The shared BEFORE INSERT trigger computes canonical_repositories.
     const {
       rows: [report],
     } = await db.query<OutcomeReportRow>(
       `INSERT INTO task_outcome_reports (
             task_id, decision, confidence, reason, reported_by, verified_at,
-            artifacts, evidence, canonical_repositories, notes, run_id,
+            artifacts, evidence, notes, run_id,
             reporting_cycle_id, attempt, workflow, instance_id
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9::jsonb,
-                $10, $11, $12, $13, $14, $15)
+        VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb,
+                $9, $10, $11, $12, $13, $14)
         RETURNING *`,
       [
         task.id,
@@ -139,7 +138,6 @@ async function recordTaskOutcome(pool: Pool, args: z.output<typeof input>) {
         verifiedAt,
         JSON.stringify(artifacts),
         JSON.stringify(evidence),
-        JSON.stringify(canonicalRepositories(task.repo, artifacts)),
         args.notes,
         args.run_id,
         args.reporting_cycle_id,
