@@ -13,7 +13,8 @@ const text = z.string().nullable();
 const identity = z.object({ title: text, category: text, repo: text.default(null) });
 const fields = z.object({
   content: text,
-  tags: z.array(text),
+  tags: z.array(z.string()),
+  metadata: z.unknown().refine(isObject).nullable().default(null),
   external_key: text.default(null),
   source_type: text.default(null),
 });
@@ -52,7 +53,7 @@ export async function uploadMemories(
         errors.push({ index, title, reason: "duplicate" });
         continue;
       }
-      const { content, tags, external_key, source_type } = uploadArgs(fields, {
+      const { content, tags, metadata, external_key, source_type } = uploadArgs(fields, {
         ...memory,
         tags: pythonTruthy(memory.tags) ? memory.tags : [],
         source_type: pythonTruthy(memory.source_type) ? memory.source_type : null,
@@ -70,7 +71,7 @@ export async function uploadMemories(
           content,
           tags,
           toSql(vector),
-          JSON.stringify(pythonTruthy(memory.metadata) ? memory.metadata : {}),
+          JSON.stringify(metadata ?? {}),
           external_key,
           source_type || (external_key ? "jira" : null),
         ],
