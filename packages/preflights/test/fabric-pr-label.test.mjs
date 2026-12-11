@@ -157,7 +157,10 @@ test("offers a labeled PR when only a different source has its key", async () =>
     listings: { "org/demo": [pr(7)] },
   });
   assert.equal(result.status, "start");
-  assert.deepEqual(payloadOf(result).prs.map(({ number }) => number), [7]);
+  assert.deepEqual(
+    payloadOf(result).prs.map(({ number }) => number),
+    [7],
+  );
 });
 
 test("the configured label alone selects PRs regardless of branch or author", async () => {
