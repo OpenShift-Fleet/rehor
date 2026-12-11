@@ -89,6 +89,8 @@ jobs:
       - name: Run all write scenarios
         if: ${{ !cancelled() }}
         run: |
+          # The search upgrade and query-plan scenarios also import the server modules locally.
+          npm exec -- nx run @rehor/memory-server:build --output-style=static
           psql -v ON_ERROR_STOP=1 "$DATABASE_URL" -f packages/memory-server/test/scenario/fixtures.sql
           CONTRACT_WRITES=1 node --test --test-concurrency=1 --test-timeout=15000 packages/memory-server/test/scenario/*.test.mjs
 

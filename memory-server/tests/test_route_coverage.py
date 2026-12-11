@@ -49,7 +49,9 @@ def _extract_openapi_routes(skip_health: bool = False) -> set[tuple[str, str]]:
 
 SERVER_ROUTES = _extract_server_routes()
 OPENAPI_ROUTES = _extract_openapi_routes()
-OPENAPI_ROUTES_NO_HEALTH = _extract_openapi_routes(skip_health=True)
+# Trusted PR/MR snapshot ingestion only ships on the TypeScript server.
+TYPESCRIPT_ONLY_ROUTES = {("/api/internal/pull-requests", "POST")}
+PYTHON_OPENAPI_ROUTES = _extract_openapi_routes(skip_health=True) - TYPESCRIPT_ONLY_ROUTES
 
 
 @pytest.mark.parametrize(
@@ -63,8 +65,8 @@ def test_every_registered_route_has_openapi_entry(path, method):
 
 @pytest.mark.parametrize(
     ("path", "method"),
-    sorted(OPENAPI_ROUTES_NO_HEALTH),
-    ids=[f"{method} {path}" for path, method in sorted(OPENAPI_ROUTES_NO_HEALTH)],
+    sorted(PYTHON_OPENAPI_ROUTES),
+    ids=[f"{method} {path}" for path, method in sorted(PYTHON_OPENAPI_ROUTES)],
 )
 def test_every_openapi_path_has_registered_route(path, method):
     assert (path, method) in SERVER_ROUTES
