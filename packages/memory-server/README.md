@@ -46,8 +46,9 @@ WASM or CUDA/TensorRT providers). Build natively for Linux `amd64` or `arm64`.
 Run `npm exec -- nx run @rehor/memory-server:fetch-model` before unit tests to
 exercise Python parity. The fetch script verifies the pinned model files in
 `packages/memory-server/model`. Set `MODEL_DIR` to an absolute path to override
-that directory for both the fetch and the offline runtime. Parity skips locally
-if the directory is absent; CI requires it.
+that directory for both the fetch and the offline runtime. Transformers.js is
+configured to load only local model files; no offline environment flag is
+needed. Parity skips locally if the directory is absent; CI requires it.
 
 The embedding map uses a small, dependency-free PCA approximation; coordinates may differ from NumPy, and rank-deficient axes stay zero instead of amplifying noise.
 
@@ -110,11 +111,12 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f memory-server/bot_memory_server/schem
 Start one server and run the read-only contracts, then load the remaining
 fixtures (staged reports and notifications the scenarios cannot create through
 the ported APIs, and a test-only lock race trigger). Run scenario files serially
-so their `/ws` events don't interleave:
+so their `/ws` events don't interleave. The first scenario validates populated
+REST responses against OpenAPI and reports known schema mismatches:
 
 ```sh
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f packages/memory-server/test/scenario/fixtures.sql
-CONTRACT_WRITES=1 node --test --test-concurrency=1 --test-timeout=15000 packages/memory-server/test/scenario/*.test.mjs
+CONTRACT_WRITES=1 npm exec -- nx run @rehor/memory-server:scenario
 ```
 
 Slack scenarios supply a `webhook_url` served by an in-process loopback HTTP
