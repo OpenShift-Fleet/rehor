@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { test } from "node:test";
 import { createEventBus } from "../../dist/events.js";
 import { registerTaskTools } from "../../dist/task-tools.js";
@@ -42,7 +43,7 @@ function taskRow(overrides = {}) {
 function makePool(currentRow, updateRow) {
   const calls = [];
   const state = { currentRow, updateRow: updateRow ?? currentRow };
-  const client = {
+  const client = Object.assign(new EventEmitter(), {
     async query(sql, values) {
       calls.push({ sql, values });
       if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK") return { rows: [] };
@@ -51,7 +52,7 @@ function makePool(currentRow, updateRow) {
       throw new Error(`unexpected query: ${sql}`);
     },
     release() {},
-  };
+  });
   return {
     calls,
     state,

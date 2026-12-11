@@ -62,16 +62,33 @@ export async function inTransaction<T>(
   work: (client: pg.PoolClient) => Promise<T>,
 ): Promise<T> {
   const client = await pool.connect();
+  let releaseError: Error | undefined;
+  // pg-pool only handles error events while the client is idle in the pool.
+  const onError = (error: Error) => {
+    releaseError ??= error;
+  };
+  client.on("error", onError);
   try {
     await client.query("BEGIN");
     const value = await work(client);
+    if (releaseError) throw releaseError;
     await client.query("COMMIT");
     return value;
   } catch (error) {
-    await client.query("ROLLBACK");
+    if (!releaseError) {
+      try {
+        await client.query("ROLLBACK");
+      } catch (rollbackError) {
+        releaseError ??=
+          rollbackError instanceof Error
+            ? rollbackError
+            : new Error("Rollback failed", { cause: rollbackError });
+      }
+    }
     throw error;
   } finally {
-    client.release();
+    client.removeListener("error", onError);
+    client.release(releaseError);
   }
 }
 
