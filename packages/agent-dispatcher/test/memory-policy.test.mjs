@@ -248,11 +248,7 @@ test("opted-in Lightwell routes bind package-manager requests to the provider", 
   assert.equal(route({ lightwellGatewayEnabled: true }), undefined);
 
   const rule = route({ serviceGatewayUrl: serviceGatewayUrl(), lightwellGatewayEnabled: true });
-  assert.deepEqual(rule.binaries, [
-    { path: "/usr/local/bin/uv" },
-    { path: "/usr/bin/python3.12" },
-    { path: "/usr/local/pyenv/versions/*/bin/python" },
-  ]);
+  assert.deepEqual(rule.binaries, [{ path: "/usr/local/bin/uv" }]);
   assert.deepEqual(rule.endpoints.map(({ path, rules, credentialBinding }) => ({
     path, rules: rules.map(({ allow }) => allow), credentialBinding,
   })), [

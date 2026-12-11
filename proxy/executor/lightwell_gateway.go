@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -57,6 +58,9 @@ func newLightwellGateway(next http.Handler, creds lightwellCredentials, transpor
 					h.Del(k)
 				}
 			}
+			// Let Go's Transport negotiate and decode compression. If an upstream
+			// still returns an encoded index body, ModifyResponse fails closed.
+			h.Del("Accept-Encoding")
 			h.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(creds.username+":"+creds.token)))
 		},
 		Transport: transport,
@@ -70,6 +74,7 @@ func newLightwellGateway(next http.Handler, creds lightwellCredentials, transpor
 			return rewriteLightwellIndexBody(resp)
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			log.Printf("lightwell-gateway: method=%s upstream_error class=%s", r.Method, lightwellErrorClass(err))
 			http.Error(w, "lightwell upstream request failed", http.StatusBadGateway)
 		},
 	}
@@ -112,6 +117,12 @@ func rewriteLightwellIndexBody(resp *http.Response) error {
 	if !strings.Contains(ct, "html") && !strings.Contains(ct, "json") {
 		return nil
 	}
+	encoding := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Encoding")))
+	if encoding != "" && encoding != "identity" {
+		resp.Body.Close()
+		return errLightwellEncodedIndex
+	}
+	resp.Header.Del("Content-Encoding")
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxLightwellIndexBytes+1))
 	resp.Body.Close()
 	if err != nil || len(body) > maxLightwellIndexBytes {
@@ -125,13 +136,28 @@ func rewriteLightwellIndexBody(resp *http.Response) error {
 }
 
 var (
-	errLightwellIndexTooLarge      = &lightwellRewriteError{}
+	errLightwellIndexTooLarge      = &lightwellRewriteError{class: "index_too_large", message: "lightwell index response too large"}
+	errLightwellEncodedIndex       = &lightwellRewriteError{class: "encoded_index", message: "lightwell index response is encoded"}
 	errLightwellPartialCredentials = errors.New("lightwell credentials require both username and token")
 )
 
-type lightwellRewriteError struct{}
+type lightwellRewriteError struct {
+	class   string
+	message string
+}
 
-func (*lightwellRewriteError) Error() string { return "lightwell index response too large" }
+func (e *lightwellRewriteError) Error() string { return e.message }
+
+func lightwellErrorClass(err error) string {
+	if errors.Is(err, errUnapprovedOrigin) {
+		return "unapproved_origin"
+	}
+	var rewriteErr *lightwellRewriteError
+	if errors.As(err, &rewriteErr) {
+		return rewriteErr.class
+	}
+	return gatewayErrorClass(err)
+}
 
 func rewriteLightwellURLs(body []byte) []byte {
 	repl := []struct{ old, new []byte }{

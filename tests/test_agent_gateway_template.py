@@ -265,7 +265,8 @@ def test_proxy_gateway_env_contract():
 
 def test_lightwell_credentials_are_proxy_only():
     spec = proxy_deployment(render_objects(LIGHTWELL_SECRET_NAME="custom-lightwell"))
-    env = {e["name"]: e for e in container(spec, "proxy")["env"]}
+    proxy = container(spec, "proxy")
+    env = {e["name"]: e for e in proxy["env"]}
     assert env["LIGHTWELL_USERNAME"]["valueFrom"]["secretKeyRef"] == {
         "name": "custom-lightwell",
         "key": "lightwell-username",
@@ -276,6 +277,15 @@ def test_lightwell_credentials_are_proxy_only():
         "key": "lightwell-token",
         "optional": True,
     }
+    for c in spec["containers"]:
+        if c["name"] == "proxy":
+            continue
+        assert "LIGHTWELL" not in yaml.safe_dump(c)
+        assert "custom-lightwell" not in yaml.safe_dump(c)
+    dispatcher = DISPATCHER_TEMPLATE.read_text()
+    assert "LIGHTWELL_SECRET_NAME" not in dispatcher
+    assert "lightwell-username" not in dispatcher
+    assert "lightwell-token" not in dispatcher
 
 
 def test_no_gateway_certificate_volume_dependency():
