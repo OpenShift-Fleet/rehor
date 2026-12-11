@@ -30,3 +30,16 @@ export function issueDelegation(issue: RecordData, teamFieldId: string, repos: P
   const route = delegatedImplementation(repos, repository);
   return route?.team_id === teamId(issue, teamFieldId) ? route : undefined;
 }
+
+export type IssueDelegations = ReadonlyMap<string, ReturnType<typeof issueDelegation>>;
+
+export function implementationReleased(
+  issueLabels: readonly string[],
+  implementationLabel: string,
+  delegatedLabel?: string,
+): boolean {
+  return (
+    issueLabels.includes(implementationLabel) ||
+    (delegatedLabel !== undefined && issueLabels.includes(delegatedLabel))
+  );
+}

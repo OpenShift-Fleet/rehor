@@ -66,6 +66,7 @@ export function currentPlannerPlan(
   teamFieldId: string,
   repos: ProjectReposMap,
   controlTeamId = "",
+  placementEnabled = false,
 ): PlannerPlan {
   const expected = new Set(children.map((issue) => issueKey(issue)));
   let currentHash = planDigest(plannerTicketSnapshot(children, teamFieldId));
@@ -93,7 +94,8 @@ export function currentPlannerPlan(
     typeof state.input_snapshot_hash !== "string"
   )
     return empty();
-  const placementRequired = record(state.validation_manifest)?.placement_required === true;
+  const validationManifest = record(state.validation_manifest);
+  const placementRequired = placementEnabled && validationManifest?.placement_required === true;
   const plan = record(state.plan);
   const sourceSnapshot = ticketSnapshot(state.ticket_snapshot);
   if (
@@ -158,7 +160,10 @@ export function currentPlannerPlan(
   const generated = new Map<string, string>();
   for (const child of children) {
     for (const label of labels(child)) {
-      if (label.startsWith(PLAN_TICKET_LABEL) && !Object.hasOwn(sourceSnapshot, issueKey(child)))
+      if (
+        label.startsWith(PLAN_TICKET_LABEL) &&
+        (!placementRequired || !Object.hasOwn(sourceSnapshot, issueKey(child)))
+      )
         generated.set(label.slice(PLAN_TICKET_LABEL.length), issueKey(child));
     }
   }
@@ -251,8 +256,8 @@ export function currentPlannerPlan(
     }
     const source = record(sourceSnapshot[ticketId]);
     const delegation = delegatedImplementation(repos, item.repository);
-    if (item.lane === "agent" && (delegation || item.agent !== undefined)) {
-      const savedRoutes = record(record(state.validation_manifest)?.delegated_implementations);
+    if (item.lane === "agent" && (delegation || (placementRequired && item.agent !== undefined))) {
+      const savedRoutes = record(validationManifest?.delegated_implementations);
       const saved =
         savedRoutes && Object.hasOwn(savedRoutes, item.repository)
           ? record(savedRoutes[item.repository])

@@ -4,10 +4,19 @@ import { thrownMessage } from "../../core/results.js";
 import { createBlockedRetry } from "../../shared/blocked-retry.js";
 import type { PreflightRunContext } from "../../shared/run-context.js";
 import { pyTruthy } from "../jira-common/shapes.js";
-import { issueDelegation } from "./delegated-implementation.js";
+import {
+  type IssueDelegations,
+  implementationReleased,
+  issueDelegation,
+} from "./delegated-implementation.js";
 import { mcpDescription, mcpSummaryText } from "./mcp.js";
 import { descriptionText, linkedIssues, planChanges, planDigest, planSnapshot } from "./plan.js";
-import { currentPlannerPlan, type PlannerPlan, pendingPlannerRequest } from "./planner.js";
+import {
+  currentPlannerPlan,
+  type PlannerPlan,
+  type PlannerRequest,
+  pendingPlannerRequest,
+} from "./planner.js";
 import { createProjectReads, issueKey, readError } from "./reads.js";
 import {
   assertSnapshotField,
@@ -17,11 +26,13 @@ import {
   fingerprint,
   isAssigned,
   isCoordinationFeedback,
+  isPlacementCommand,
   isPlanRepoLabel,
   issueComments,
   keyOf,
   labels,
   parentKey,
+  placementMarker,
   plannerReceipt,
   type RecordData,
   record,
@@ -69,35 +80,38 @@ function newCoordinationComments(
     .map(({ id, body, created }) => ({ id, body, created }));
 }
 
+type PlanRoute =
+  | { planner: PlannerRequest }
+  | { placement: { control_key: string; plan_comment_id: string; request_comment_id?: string } };
+
+/** Undefined means placement is waiting and normal project assessment can proceed. */
 function planRoute(
-  planner: NonNullable<ReturnType<typeof pendingPlannerRequest>>,
+  planner: PlannerRequest,
   comments: readonly CommentRecord[],
   placementRequired: boolean,
-) {
+): PlanRoute | undefined {
   if (!placementRequired) return { planner };
   const requestId = planner.comment_id;
   const placement = { control_key: planner.control_key, plan_comment_id: requestId };
-  const hasMarker = (comment: CommentRecord, marker: string) =>
-    comment.botAuthor === true &&
-    comment.body.split(/\r?\n/).some((line) => line.trim() === `Coordinator action: ${marker}`);
-  const proposal = comments.findIndex((item) => hasMarker(item, `placement-proposal-${requestId}`));
+  const proposal = comments.findIndex(
+    (item) => placementMarker(item) === `placement-proposal-${requestId}`,
+  );
   if (proposal === -1) return { placement };
   const command = comments
     .slice(proposal + 1)
     .reverse()
-    .find(
-      (item) =>
-        isCoordinationFeedback(item) &&
-        /^[1-9][0-9]*$/.test(item.id) &&
-        /^(?:coordinator:[ \t]*)?\/coord[ \t]+placement[ \t]+(?:approve|check)$/i.test(
-          item.body.trim(),
-        ),
-    );
+    .find(isPlacementCommand);
   if (!command) return undefined;
   const operationId = `${requestId}-${command.id}`;
-  const results = comments.slice(comments.indexOf(command) + 1);
-  if (results.some((item) => hasMarker(item, `placement-ready-${operationId}`))) return { planner };
-  if (results.some((item) => hasMarker(item, `placement-result-${operationId}`))) return undefined;
+  const ready = `placement-ready-${operationId}`;
+  const rejected = `placement-result-${operationId}`;
+  const result = comments
+    .slice(comments.indexOf(command) + 1)
+    .reverse()
+    .map(placementMarker)
+    .find((marker) => marker === ready || marker === rejected);
+  if (result === ready) return { planner };
+  if (result === rejected) return undefined;
   return { placement: { ...placement, request_comment_id: command.id } };
 }
 
@@ -163,9 +177,7 @@ function summarizeChild(
     status,
     phase_labels: sorted(items.filter((label) => PHASE.test(label))),
     repo_labels: sorted(repoLabels(items)),
-    implementation_labeled:
-      items.includes(implementationLabel) ||
-      (delegatedLabel !== undefined && items.includes(delegatedLabel)),
+    implementation_labeled: implementationReleased(items, implementationLabel, delegatedLabel),
     team_id: teamId(issue, teamFieldId),
     suggested_team_id: teamId(issue, teamFieldId) ? "" : controlTeamId,
     blockers: linkedIssues(issue).blockers,
@@ -211,6 +223,7 @@ function assess(
   team: string,
   teamFieldId: string,
   plannerPlan: PlannerPlan,
+  delegated: IssueDelegations,
 ) {
   const controlLabels = labels(control);
   const state = controlLabels.filter((label) => COORD_STATES.has(label));
@@ -226,11 +239,13 @@ function assess(
   if (!params.placement_required && !allowed.size)
     gaps.push("Control ticket needs one or more allowed repo: labels");
   const unknown = sorted([...allowed].filter((name) => !Object.hasOwn(repoMap, name)));
-  if (unknown.length) gaps.push(`Unknown project repositories: ${unknown.join(", ")}`);
+  if (unknown.length) {
+    const reason = params.placement_required
+      ? "Unknown project repositories"
+      : "Control ticket has unknown repos";
+    gaps.push(`${reason}: ${unknown.join(", ")}`);
+  }
 
-  const delegated = new Map(
-    children.map((issue) => [issueKey(issue), issueDelegation(issue, teamFieldId, repoMap)]),
-  );
   const tickets = children.map((issue) =>
     summarizeChild(
       issue,
@@ -263,7 +278,7 @@ function assess(
   const waiting: string[] = [];
   const blocked_tickets: { key: string; reasons: string[] }[] = [];
   const ready: { key: string; repo_candidates: string[] }[] = [];
-  if (current && !gaps.length) {
+  if (current && !gaps.length && (team || !params.placement_required)) {
     for (const ticket of phases.get(current) ?? []) {
       if (complete(ticket) || ticket.implementation_labeled) continue;
       if (
@@ -286,7 +301,7 @@ function assess(
       const route = delegated.get(ticket.key);
       const assignment = record(plannerPlan.assignments[ticket.key]);
       const plannedDelegation = route && plannerPlan.current && assignment?.agent === route.agent;
-      if ((team || !params.placement_required) && ticket.team_id !== team && !plannedDelegation) {
+      if (ticket.team_id !== team && !plannedDelegation) {
         reasons.push(
           ticket.team_id
             ? "ticket belongs to another Jira Team and must stay human-routed"
@@ -299,7 +314,13 @@ function assess(
       }
     }
   }
-  if (!params.placement_required && !team) gaps.push("Control ticket has no Jira Team ID");
+  if (!team) {
+    gaps.push(
+      params.placement_required
+        ? "Project has no Coordinator Jira Team ID"
+        : "Control ticket has no Jira Team ID",
+    );
+  }
   return {
     state: state.length === 1 ? state[0] : null,
     allowed_repos: sorted(allowed),
@@ -372,9 +393,8 @@ export const fabricProjectState = definePreflight({
         if (commentPlanActivity) continue;
         operation = `route planner request for ${issueKey(control)}`;
         const planner = pendingPlannerRequest(control, comments, controlLabel);
-        if (planner) {
-          const route = planRoute(planner, comments, params.placement_required);
-          if (!route) continue;
+        const route = planner && planRoute(planner, comments, params.placement_required);
+        if (planner && route) {
           // Deliberate divergence from the legacy Python project_coordinator,
           // which routes a planner request before any memory read: when the
           // planner build fails while Jira writes are broken, nothing can
@@ -495,15 +515,21 @@ export const fabricProjectState = definePreflight({
               content: JSON.stringify(route),
               ...(botId ? { runnerContext: { verifiedJiraAccountId: botId } } : {}),
             };
-          continue;
         }
+        const coordinationComments = params.placement_required
+          ? comments.filter((comment) => !isPlacementCommand(comment))
+          : comments;
         if (
+          !planner &&
           blockedRequestCommentId &&
-          newCoordinationComments(controlKey, comments, taskMetadata?.processed_comment_ids)
-            .length === 0
+          newCoordinationComments(
+            controlKey,
+            coordinationComments,
+            taskMetadata?.processed_comment_ids,
+          ).length === 0
         )
           continue;
-        controls.push({ control, comments, task, plannerDocument });
+        controls.push({ control, comments: coordinationComments, task, plannerDocument });
       }
       const projects: RecordData[] = [];
       for (const { control, comments, task, plannerDocument } of controls) {
@@ -515,7 +541,7 @@ export const fabricProjectState = definePreflight({
           record(plannerDocument?.data)?.validation_manifest,
         )?.control_team_id;
         const team =
-          params.placement_required && typeof planTeam === "string"
+          params.placement_required && typeof planTeam === "string" && planTeam.trim()
             ? planTeam
             : teamId(control, teamFieldId);
         const parent = parentKey(control);
@@ -599,6 +625,13 @@ export const fabricProjectState = definePreflight({
           teamFieldId,
           ctx.repos,
           team,
+          params.placement_required,
+        );
+        const delegated = new Map(
+          children.map((issue) => [
+            issueKey(issue),
+            issueDelegation(issue, teamFieldId, ctx.repos),
+          ]),
         );
         const assessment = assess(
           control,
@@ -608,6 +641,7 @@ export const fabricProjectState = definePreflight({
           team,
           teamFieldId,
           planner_plan,
+          delegated,
         );
         if (
           siblings.some(
@@ -628,7 +662,7 @@ export const fabricProjectState = definePreflight({
           children,
           implementationLabel,
           ctx.repos,
-          teamFieldId,
+          delegated,
         );
         const snapshot_hash = fingerprint(
           parentIssue,
@@ -638,7 +672,7 @@ export const fabricProjectState = definePreflight({
           comments,
           pullRequests,
         );
-        const plan_snapshot = planSnapshot(children, teamFieldId, implementationLabel, ctx.repos);
+        const plan_snapshot = planSnapshot(children, teamFieldId, implementationLabel, delegated);
         const plan_snapshot_hash = planDigest(plan_snapshot);
         const previousPlanSnapshot = record(metadata?.plan_snapshot);
         const planner_state_missing = plannerDocument === undefined;
