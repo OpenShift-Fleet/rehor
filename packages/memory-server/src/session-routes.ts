@@ -14,7 +14,7 @@ export function mountSessionRoutes(
   bus: ReturnType<typeof createEventBus>,
 ): void {
   app.register(async (routes) => {
-    configureRawBodyRoutes(routes, () => logger.error("Session request failed"));
+    configureRawBodyRoutes(routes, (error) => logger.error("Session request failed", error));
     mountSessionLocks(routes, pool, bus);
     mountSessionRegistry(routes, pool, bus);
   });

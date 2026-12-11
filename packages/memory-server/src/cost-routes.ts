@@ -69,7 +69,9 @@ export function mountCostRoutes(
   bus: ReturnType<typeof createEventBus>,
 ): void {
   app.register(async (routes) => {
-    configureRawBodyRoutes(routes, () => logger.error("Cost or analytics request failed"));
+    configureRawBodyRoutes(routes, (error) =>
+      logger.error("Cost or analytics request failed", error),
+    );
     routes.get(costsPath, async (request, reply) => {
       const limit = queryInteger(queryOf(request)("limit") ?? "200");
       const { where, params } = costFilter(request);
