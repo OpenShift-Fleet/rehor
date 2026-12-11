@@ -11,7 +11,7 @@
     "@fastify/websocket": "11.3.8",
     "@huggingface/transformers": "4.3.2",
     "@modelcontextprotocol/node": "2.1.2",
-    "@modelcontextprotocol/server": "2.4.0",
+    "@modelcontextprotocol/server": "2.5.0",
     "fastify": "5.12.8",
     "pg": "8.23.1",
     "pgvector": "0.3.1",
