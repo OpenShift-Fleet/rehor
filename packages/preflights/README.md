@@ -73,7 +73,7 @@ The registered ids — one registration line each in `createPopulatedRegistry` (
 | ------------ | -------------------------------------------------- | --------------------- | ------------------------------------------------------------------------------- |
 | fabric-konflux-bot-prs | Konflux bot PR consolidation candidates per repo | —           | `bot_author` (`"red-hat-konflux[bot]"`)                                          |
 | fabric-pr-label | labeled GitHub PRs awaiting the Jira claim step | —                  | `pr_label` (`"dev-bot"`), `gh_user_name` (`""`)                                  |
-| fabric-project-state | coordinator project snapshot (Jira scope + PR-only changes + planner routing) | `controlLabel`, `implementationLabel`, `teamFieldId` | `project` (`"RHCLOUD"`), `includeBacklog` (`false`)              |
+| fabric-project-state | coordinator project snapshot (Jira scope + PR-only changes + planner routing) | `controlLabel`, `implementationLabel`, `teamFieldId` | `project` (`"RHCLOUD"`), `includeBacklog` (`false`), `placement_required` (`false`) |
 | fabric-review-queue | one labeled PR needing review, resume, approval, or a feedback check | `review_label`, `bot_login` | —                                                              |
 | gh-pr-status | GitHub PR status of the active tasks               | —                     | `suppress_terminal_if_addressed` (`false`), `task_key_prefix` (—), `review_bot_author` + `review_bot_markers` (pair, —) |
 | gl-mr-status | GitLab MR status of the active tasks               | —                     | `suppress_terminal_if_addressed` (`false`)                                       |
@@ -106,8 +106,10 @@ revision, and update count live in that validated document; PR comments carry
 human-readable summaries only. It never restores state from an old comment
 payload or a legacy local file.
 
-- A genuinely new PR/task with no review history or task document starts with
-  `update_count: 0` and an empty ledger.
+- The first authorized review of a PR with no prior review activity or task
+  document starts with `update_count: 0` and an empty ledger. An interrupted
+  first review can resume at the same revision if its task was claimed before
+  any ledger or publication was saved.
 - An existing task with a saved document is sent to the runner to validate and
   restore that state before review, verification, or feedback work.
 - If an existing task has prior review activity but the document is missing,
@@ -118,6 +120,10 @@ payload or a legacy local file.
   reuse the old review ID or import old comment data.
 - A document that exists but fails schema or semantic validation blocks the
   cycle. The runner must not silently replace it with an empty ledger.
+- If the runner records a publication validation blocker before saving a
+  publication, preflight skips automatic work for that exact head and base.
+  A new `/review-bot re-review` from an organization member can request the
+  usual approval. A different revision is evaluated normally.
 
 Approvals for revision changes and explicit re-reviews remain bound to the PR,
 head/base SHAs, and request. Paused and archived tasks stay skipped. The
@@ -149,6 +155,13 @@ for a fresh `PLANNER: /coord plan` request. It does not rebuild a plan from
 historical comment payloads. The update uses a stable action ID so repeated
 scans do not post duplicate requests. A new task with no prior planner activity
 uses the normal initial planning path.
+
+With `placement_required: true`, the preflight routes new plan requests to the
+Coordinator for child ticket placement. A first-line `/coord placement approve`
+or `/coord placement check` after the proposal runs placement verification. The
+latest verified Coordinator receipt for that command determines whether to resume
+the original Planner request. Status and other project assessment continue while
+placement waits.
 
 ### `gh-pr-status`
 

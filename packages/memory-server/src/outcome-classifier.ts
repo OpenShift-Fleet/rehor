@@ -1,6 +1,6 @@
-import { pythonTruthy } from "./artifacts.js";
 import type { OutcomeEvidence } from "./outcome-models.js";
 import { strip } from "./text.js";
+import { pythonTruthy } from "./values.js";
 
 type Artifact = Record<string, unknown>;
 

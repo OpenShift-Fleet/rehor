@@ -1,14 +1,14 @@
 import type { Pool } from "pg";
 import { z } from "zod";
-import { isObject } from "./artifacts.js";
 import { constraintError } from "./db.js";
-import type { createEventBus } from "./events.js";
-import { parseTaskTimestamp } from "./time.js";
-import { type createToolRegistry, toolResult } from "./tools.js";
+import type { EventBus } from "./events.js";
+import { nullableString } from "./schemas.js";
+import { mcpTimestamp, parseTaskTimestamp } from "./time.js";
+import { type ToolRegistry, toolResult } from "./tools.js";
+import { isObject } from "./values.js";
 
 const columns =
   "id, task_id, cycle_type, instance_id, started_at, finished_at, tool_calls, tokens_used, progress, created_at";
-const nullableString = z.string().nullable().default(null);
 const nullableInteger = z.int32().nullable().default(null);
 const nullableTimestamp = nullableString.transform((value, ctx) => {
   if (!value) return null;
@@ -43,10 +43,10 @@ type CycleRunRow = {
 function cycleRun(row: CycleRunRow) {
   return {
     ...row,
-    started_at: row.started_at.replace(/\+00:00$/, "Z"),
-    finished_at: row.finished_at?.replace(/\+00:00$/, "Z") ?? null,
+    started_at: mcpTimestamp(row.started_at),
+    finished_at: row.finished_at == null ? null : mcpTimestamp(row.finished_at),
     progress: row.progress ?? {},
-    created_at: row.created_at.replace(/\+00:00$/, "Z"),
+    created_at: mcpTimestamp(row.created_at),
   };
 }
 
@@ -58,11 +58,7 @@ async function writeRun(pool: Pool, sql: string, params: (string | number | null
   }
 }
 
-export function registerProgressTools(
-  tools: ReturnType<typeof createToolRegistry>,
-  pool: Pool,
-  bus: ReturnType<typeof createEventBus>,
-): void {
+export function registerProgressTools(tools: ToolRegistry, pool: Pool, bus: EventBus): void {
   tools.register({
     name: "progress_load",
     description: `Load recent progress entries for a task across cycles.

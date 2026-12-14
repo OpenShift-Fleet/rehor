@@ -54,7 +54,6 @@ COPY --from=builder --chown=1001:0 /app/packages/memory-server/model/ ./packages
 COPY --chown=1001:0 memory-server/bot_memory_server/schema.sql ./memory-server/bot_memory_server/schema.sql
 COPY --from=dashboard --chown=1001:0 /app/memory-server/bot_memory_server/static/ ./memory-server/bot_memory_server/static/
 ENV NODE_ENV=production \
-    HF_HUB_OFFLINE=1 \
     XDG_CACHE_HOME=/tmp
 USER 1001:0
 EXPOSE 8080 8081 9091

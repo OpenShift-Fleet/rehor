@@ -2,11 +2,11 @@ import type { FastifyInstance, HTTPMethods } from "fastify";
 import type { Pool } from "pg";
 import { z } from "zod";
 import { analytics, stats } from "./analytics.js";
-import { isObject, pythonTruthy } from "./artifacts.js";
-import { costFilter, costNumber, queryInteger } from "./cost-query.js";
-import type { createEventBus } from "./events.js";
+import { costFilter, finiteNumber, queryInteger } from "./cost-query.js";
+import type { EventBus } from "./events.js";
 import { createLogger } from "./log.js";
 import { configureRawBodyRoutes, json, queryOf } from "./rest-routes.js";
+import { isObject, pythonTruthy } from "./values.js";
 
 const logger = createLogger("bot_memory_server.api");
 const costsPath = "/api/costs";
@@ -46,7 +46,7 @@ type CycleRow = z.output<typeof cycleBody> & {
 type DailyRow = {
   day: string;
   cycles: number;
-  total_cost: number;
+  total_cost: string;
   input_tokens: number;
   output_tokens: number;
   cache_read: number;
@@ -60,16 +60,14 @@ type DailyRow = {
 };
 
 function cycleFields(row: CycleRow) {
-  return { ...row, cost_usd: costNumber(row.cost_usd) };
+  return { ...row, cost_usd: finiteNumber(row.cost_usd) };
 }
 
-export function mountCostRoutes(
-  app: FastifyInstance,
-  pool: Pool,
-  bus: ReturnType<typeof createEventBus>,
-): void {
+export function mountCostRoutes(app: FastifyInstance, pool: Pool, bus: EventBus): void {
   app.register(async (routes) => {
-    configureRawBodyRoutes(routes, () => logger.error("Cost or analytics request failed"));
+    configureRawBodyRoutes(routes, (error) =>
+      logger.error("Cost or analytics request failed", error),
+    );
     routes.get(costsPath, async (request, reply) => {
       const limit = queryInteger(queryOf(request)("limit") ?? "200");
       const { where, params } = costFilter(request);
@@ -81,7 +79,7 @@ export function mountCostRoutes(
         `
         SELECT DATE(timestamp) AS day,
                COUNT(*) AS cycles,
-               SUM(cost_usd) AS total_cost,
+               SUM(cost_usd::numeric) AS total_cost,
                SUM(input_tokens) AS input_tokens,
                SUM(output_tokens) AS output_tokens,
                SUM(cache_read_tokens) AS cache_read,
@@ -101,7 +99,7 @@ export function mountCostRoutes(
       );
       return json(reply, {
         items: items.map(cycleFields),
-        daily: daily.map((row) => ({ ...row, total_cost: costNumber(row.total_cost) })),
+        daily: daily.map((row) => ({ ...row, total_cost: finiteNumber(row.total_cost) })),
       });
     });
     routes.post(costsPath, async (request, reply) => {
@@ -146,7 +144,7 @@ export function mountCostRoutes(
           cycle.session_id,
           cycle.num_turns,
           cycle.duration_ms,
-          costNumber(Math.fround(cycle.cost_usd)),
+          finiteNumber(Math.fround(cycle.cost_usd)),
           cycle.input_tokens,
           cycle.output_tokens,
           cycle.cache_read_tokens,
@@ -169,7 +167,7 @@ export function mountCostRoutes(
       return json(reply.code(201), result);
     });
     routes.get(analyticsPath, async (request, reply) =>
-      json(reply, await analytics(pool, costFilter(request))),
+      json(reply, await analytics(pool, costFilter(request, "c"))),
     );
     routes.get(statsPath, async (_request, reply) => json(reply, await stats(pool)));
 

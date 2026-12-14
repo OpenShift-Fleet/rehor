@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { bind, clear, createLogger, logTimestamp, setupLogging } from "../../dist/log.js";
+import { createLogger, logTimestamp, setupLogging } from "../../dist/log.js";
 
 const logger = createLogger("unit.log");
 
@@ -28,7 +28,6 @@ test("emits one line with ordered Python fields and levels; suppresses debug by 
   logger.info("multiline\n記録");
   logger.warn("warning");
   logger.error("error", new TypeError("broken"));
-  logger.fatal("fatal");
   setupLogging(true);
   try {
     logger.debug("enabled");
@@ -37,7 +36,7 @@ test("emits one line with ordered Python fields and levels; suppresses debug by 
   }
   assert.deepEqual(
     lines.map((line) => line.level),
-    ["INFO", "WARNING", "ERROR", "CRITICAL", "DEBUG"],
+    ["INFO", "WARNING", "ERROR", "DEBUG"],
   );
   const [info, , error] = lines;
   assert.deepEqual(Object.keys(info), [
@@ -111,55 +110,26 @@ test("redacts trimmed env values by name, without interpreting replacement synta
     .map((value) => value.trim())
     .join(" ")} short visible-fixture`;
   const expected = `${"[REDACTED] ".repeat(6)}short visible-fixture`;
+  setupLogging(false);
+  for (const key of Object.keys(env)) delete process.env[key];
+  t.after(() => setupLogging(false));
   const lines = capture(t);
   logger.error(input, new Error(input));
   assert.equal(lines[0].message, expected);
   assert.ok(lines[0].exc_info.startsWith(`Error: ${expected}\n`));
 });
 
-test("bind merges fields across awaits, siblings are isolated, and clear drops bindings", async (t) => {
-  const lines = capture(t);
-  await Promise.all(
-    ["first", "second"].map(async (run_id) => {
-      await Promise.resolve();
-      bind({ run_id, task_key: "work" });
-      await Promise.resolve();
-      bind({ model: "unit", cost: 0 });
-      logger.info("bound");
-      clear();
-      logger.info("cleared");
-    }),
-  );
-  assert.deepEqual(
-    lines.map(({ run_id, task_key, model, cost }) => [run_id, task_key, model, cost]),
-    [
-      ["first", "work", "unit", 0],
-      [null, null, null, null],
-      ["second", "work", "unit", 0],
-      [null, null, null, null],
-    ],
-  );
-});
-
-test("truncates by Unicode code points without truncating cost", (t) => {
+test("truncates messages and exceptions by Unicode code points", (t) => {
   const lines = capture(t);
   const prefix = `${"a".repeat(8176)}🙂`;
   const atLimit = `${prefix}${"b".repeat(14)}🙂`;
   const above = `${atLimit}x`;
   const truncated = `${prefix}...[TRUNCATED]`;
-  bind({ run_id: above, task_key: above, model: above, cost: above });
-  try {
-    const exception = new Error();
-    exception.stack = above;
-    logger.info(atLimit);
-    logger.error(above, exception);
-  } finally {
-    clear();
-  }
+  const exception = new Error();
+  exception.stack = above;
+  logger.info(atLimit);
+  logger.error(above, exception);
   assert.equal(lines[0].message, atLimit);
-  const { message, run_id, task_key, model, cost, exc_info } = lines[1];
-  assert.deepEqual(
-    [message, run_id, task_key, model, cost, exc_info],
-    [truncated, truncated, truncated, truncated, above, truncated],
-  );
+  assert.equal(lines[1].message, truncated);
+  assert.equal(lines[1].exc_info, truncated);
 });

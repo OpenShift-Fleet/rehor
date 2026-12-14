@@ -52,8 +52,7 @@ export async function updateStatus(
     WHERE id = 1 RETURNING *`,
     [state, message, external_key, source_type, repo, instance_id],
   );
-  // The REST singleton write commits even when the instance write fails.
-  if (mode === "rest" || instance_id) {
+  if (instance_id || (mode === "rest" && instance_id !== null)) {
     await pool.query(
       `INSERT INTO bot_instances (instance_id, state, message, external_key, source_type, repo,
                                  cycle_start, updated_at)

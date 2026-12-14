@@ -39,6 +39,11 @@ export const labels = (issue: RecordData): string[] => {
   return value;
 };
 
+export const COMPLETE = new Set(["done", "closed", "resolved", "release pending"]);
+export const HUMAN_ONLY = "dev-bot-human-only";
+export const requiresPlacement = (issue: RecordData): boolean =>
+  !COMPLETE.has(statusName(issue).toLowerCase()) && !labels(issue).includes(HUMAN_ONLY);
+
 export const COORD_STATES = new Set(
   ["needs-plan", "active", "blocked", "complete"].map((state) => `dev-bot-coordinator:${state}`),
 );
@@ -351,6 +356,25 @@ export function isCoordinationFeedback(comment: CommentRecord): boolean {
     plannerFocus(comment) === null &&
     plannerReceipt(comment) === null
   );
+}
+
+/** Match Fabric's request_comment and coordinator_request_line for placement. */
+export function isPlacementCommand(comment: CommentRecord): boolean {
+  if (!/^[1-9][0-9]*$/.test(comment.id) || !isCoordinationFeedback(comment)) return false;
+  const [first] = pySplitlines(comment.body.trim());
+  const command = first
+    .trim()
+    .replace(/^coordinator:/i, "")
+    .trim();
+  return /^\/coord[ \t]+placement[ \t]+(?:approve|check)$/i.test(command);
+}
+
+/** Placement receipts are the last line of a verified Coordinator comment. */
+export function placementMarker(comment: CommentRecord): string | undefined {
+  if (comment.botAuthor !== true) return undefined;
+  return /^Coordinator action: (placement-(?:proposal|ready|result)-[1-9][0-9]*(?:-[1-9][0-9]*)?)$/.exec(
+    pySplitlines(comment.body.trim()).at(-1)?.trim() ?? "",
+  )?.[1];
 }
 
 /** The newest planner receipt marker id on the control ticket, for wake detection. */

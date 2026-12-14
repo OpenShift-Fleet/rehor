@@ -1,26 +1,23 @@
 import type { Pool } from "pg";
 import { toSql } from "pgvector/pg";
 import { z } from "zod";
-import { isObject } from "./artifacts.js";
 import { embed } from "./embeddings.js";
-import type { createEventBus } from "./events.js";
+import type { EventBus } from "./events.js";
 import {
   deleteMemory,
   listMemories,
+  memoryColumns,
   memoryFields,
   queryMemoryRows,
   searchMemories,
 } from "./memories.js";
-import { type createToolRegistry, toolResult } from "./tools.js";
+import { nullableString } from "./schemas.js";
+import { type ToolRegistry, toolResult } from "./tools.js";
+import { isObject } from "./values.js";
 
-const nullableString = z.string().nullable().default(null);
 const filters = { category: nullableString, repo: nullableString, tag: nullableString };
 
-export function registerMemoryTools(
-  tools: ReturnType<typeof createToolRegistry>,
-  pool: Pool,
-  bus: ReturnType<typeof createEventBus>,
-): void {
+export function registerMemoryTools(tools: ToolRegistry, pool: Pool, bus: EventBus): void {
   tools.register({
     name: "memory_search",
     description:
@@ -66,7 +63,7 @@ Tags: free-form labels like bug-fix, cve, css, patternfly, dependency-upgrade, c
       } = await queryMemoryRows(
         pool,
         `INSERT INTO memories (category, repo, external_key, source_type, title, content, tags, embedding, metadata)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING ${memoryColumns}`,
         [
           category,
           repo,

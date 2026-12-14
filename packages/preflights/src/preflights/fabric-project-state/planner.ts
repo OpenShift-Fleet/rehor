@@ -3,10 +3,14 @@
 // planner-plan-v1 Bot Memory task document; old YAML/JSON comment payloads
 // are ignored.
 
+import type { ProjectReposMap } from "../../shared/repos.js";
+import { delegatedImplementation } from "./delegated-implementation.js";
 import { planDigest, plannerTicketSnapshot } from "./plan.js";
 import { issueKey } from "./reads.js";
 import {
   type CommentRecord,
+  HUMAN_ONLY,
+  isPlanRepoLabel,
   keyOf,
   labels,
   parentKey,
@@ -14,6 +18,7 @@ import {
   plannerReceipt,
   type RecordData,
   record,
+  requiresPlacement,
 } from "./snapshot.js";
 
 const PHASE = /^phase:\d{2}$/;
@@ -61,8 +66,9 @@ export function currentPlannerPlan(
   controlKey: string,
   children: readonly RecordData[],
   teamFieldId: string,
-  repositoryNames: ReadonlySet<string>,
+  repos: ProjectReposMap,
   controlTeamId = "",
+  placementEnabled = false,
 ): PlannerPlan {
   const expected = new Set(children.map((issue) => issueKey(issue)));
   let currentHash = planDigest(plannerTicketSnapshot(children, teamFieldId));
@@ -75,8 +81,7 @@ export function currentPlannerPlan(
   });
   const state = record(document);
   if (
-    !state ||
-    state.schema_version !== 1 ||
+    state?.schema_version !== 1 ||
     state.status !== "published" ||
     state.task_key !== controlKey ||
     state.control_key !== controlKey ||
@@ -90,6 +95,8 @@ export function currentPlannerPlan(
     typeof state.input_snapshot_hash !== "string"
   )
     return empty();
+  const validationManifest = record(state.validation_manifest);
+  const placementRequired = placementEnabled && validationManifest?.placement_required === true;
   const plan = record(state.plan);
   const sourceSnapshot = ticketSnapshot(state.ticket_snapshot);
   if (
@@ -133,8 +140,9 @@ export function currentPlannerPlan(
     if (!id || !routing) continue;
     assignments[id] = {
       phase: `phase:${String(phaseOf(id)).padStart(2, "0")}`,
-      repository: routing.repository,
+      repository: placementRequired ? (routing.repository ?? "") : routing.repository,
       lane: routing.lane,
+      ...(routing.lane === "agent" && routing.agent ? { agent: routing.agent } : {}),
       dependencies: Array.isArray(ticket.dependencies) ? ticket.dependencies.map(String) : [],
       criterion_ids: Array.isArray(ticket.criterion_ids) ? ticket.criterion_ids : [],
       definition_of_done: Array.isArray(ticket.definition_of_done) ? ticket.definition_of_done : [],
@@ -153,13 +161,17 @@ export function currentPlannerPlan(
   const generated = new Map<string, string>();
   for (const child of children) {
     for (const label of labels(child)) {
-      if (label.startsWith(PLAN_TICKET_LABEL))
+      if (
+        label.startsWith(PLAN_TICKET_LABEL) &&
+        (!placementRequired || !Object.hasOwn(sourceSnapshot, issueKey(child)))
+      )
         generated.set(label.slice(PLAN_TICKET_LABEL.length), issueKey(child));
     }
   }
   const generatedKeys = new Set(generated.values());
   const originalChildren = children.filter((child) => !generatedKeys.has(issueKey(child)));
-  const originalKeys = new Set(originalChildren.map((issue) => issueKey(issue)));
+  const originalByKey = new Map(originalChildren.map((issue) => [issueKey(issue), issue]));
+  const originalKeys = new Set(originalByKey.keys());
   const liveSnapshot = plannerTicketSnapshot(originalChildren, teamFieldId);
   currentHash = planDigest(liveSnapshot);
   const expectedPlanIds = new Set([...originalKeys, ...proposals, ...removed]);
@@ -212,6 +224,16 @@ export function currentPlannerPlan(
       )
     )
       valid = false;
+    if (placementRequired) {
+      const issue = originalByKey.get(key);
+      const assignment = record(assignments[key]);
+      if (issue && requiresPlacement(issue)) {
+        const repos = labels(issue).filter(isPlanRepoLabel);
+        if (repos.length !== 1 || repos[0] !== `repo:${assignment?.repository}`) valid = false;
+      } else if (issue && labels(issue).includes(HUMAN_ONLY) && assignment?.lane !== "human") {
+        valid = false;
+      }
+    }
     const setEqual = (a: Set<string>, b: Set<string>) =>
       a.size === b.size && [...a].every((item) => b.has(item));
     const sourceBlockers = new Set(
@@ -228,17 +250,43 @@ export function currentPlannerPlan(
     if (!originalKeys.has(key) && !Object.hasOwn(sourceSnapshot, key)) valid = false;
   for (const [ticketId, assignment] of Object.entries(assignments)) {
     const item = record(assignment);
+    const original = originalByKey.get(ticketId);
+    const noRepository =
+      placementRequired &&
+      original &&
+      !requiresPlacement(original) &&
+      item?.lane === "human" &&
+      item.repository === "";
     if (
       !item ||
       !PHASE.test(String(item.phase ?? "")) ||
       typeof item.repository !== "string" ||
-      !repositoryNames.has(item.repository) ||
+      (!Object.hasOwn(repos, item.repository) && !noRepository) ||
       !["agent", "human"].includes(String(item.lane ?? ""))
     ) {
       valid = false;
       break;
     }
     const source = record(sourceSnapshot[ticketId]);
+    const delegation = delegatedImplementation(repos, item.repository);
+    if (item.lane === "agent" && (delegation || (placementRequired && item.agent !== undefined))) {
+      const savedRoutes = record(validationManifest?.delegated_implementations);
+      const saved =
+        savedRoutes && Object.hasOwn(savedRoutes, item.repository)
+          ? record(savedRoutes[item.repository])
+          : undefined;
+      if (
+        !delegation ||
+        source?.team_id !== delegation.team_id ||
+        source.assignee ||
+        item.agent !== delegation.agent ||
+        saved?.agent !== delegation.agent ||
+        saved.team_id !== delegation.team_id ||
+        saved.label !== delegation.label
+      )
+        valid = false;
+      continue;
+    }
     if (
       source &&
       item.lane === "agent" &&

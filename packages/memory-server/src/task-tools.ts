@@ -2,11 +2,15 @@ import { isDeepStrictEqual } from "node:util";
 import type { Pool } from "pg";
 import { z } from "zod";
 import { buildArtifacts } from "./artifacts.js";
+import { jiraBrowseUrl } from "./config.js";
 import { inTransaction } from "./db.js";
-import type { createEventBus } from "./events.js";
+import { readDocumentJson } from "./document-json.js";
+import type { EventBus } from "./events.js";
+import { taskIdentityFields as identity, nullableString } from "./schemas.js";
 import { archiveEvidence, archiveRecovery, archiveTask } from "./task-archive.js";
 import {
   activeStatuses,
+  maxActive,
   mcpTask,
   type TaskRow,
   taskCall,
@@ -14,12 +18,10 @@ import {
   taskMetadata,
 } from "./task-rows.js";
 import { parseTaskTimestamp } from "./time.js";
-import { type createToolRegistry, toolResult as result } from "./tools.js";
+import { toolResult as result, type ToolRegistry } from "./tools.js";
+import { isObject } from "./values.js";
 
-const maxActive = 10;
-const nullableString = z.string().nullable().default(null);
 const metadataInput = z.record(z.string(), z.unknown()).nullable().default(null);
-const identity = { external_key: z.string(), source_type: z.string().default("jira") };
 const bookkeeping = new Set(["last_step", "next_step", "status_before_pause"]);
 
 /**
@@ -99,8 +101,8 @@ async function lockedTaskUpdate(
 ): Promise<TaskRow> {
   const {
     rows: [current],
-  } = await db.query<TaskRow>(
-    "SELECT * FROM tasks WHERE external_key = $1 AND source_type = $2 FOR UPDATE",
+  } = await db.query<TaskRow & { metadata_json: string | null }>(
+    "SELECT *, metadata::text AS metadata_json FROM tasks WHERE external_key = $1 AND source_type = $2 FOR UPDATE",
     [externalKey, sourceType],
   );
   if (!current) throw new Error(`Task ${externalKey} not found`);
@@ -132,18 +134,25 @@ async function lockedTaskUpdate(
   for (const [key, value] of Object.entries(fields)) {
     if (value !== null) sets.push(`${key} = $${params.push(value)}`);
   }
-  if (!sets.length && metadata === null) throw new Error("No fields to update");
   if (metadata !== null) {
     const existing = taskMetadata(current);
     const changed = (key: string) =>
       Object.hasOwn(metadata, key) && !isDeepStrictEqual(existing[key], metadata[key]);
     if (Object.keys(metadata).some((key) => !bookkeeping.has(key) && changed(key)))
       reportPointer = "NULL";
-    const merged = { ...existing, ...metadata };
+    // pg's JSONB parser has already rounded numbers on current.metadata. Use it
+    // for legacy comparisons and artifacts only, not for reserializing metadata.
+    const exact =
+      isObject(current.metadata) && current.metadata_json !== null
+        ? (readDocumentJson(current.metadata_json) as Record<string, unknown>)
+        : existing;
+    const merged = { ...exact, ...metadata };
     if (recordBeforePause) merged.status_before_pause = current.status;
     sets.push(`metadata = $${params.push(JSON.stringify(merged))}::jsonb`);
     if (changed("prs") || changed("related_items"))
-      sets.push(`artifacts = $${params.push(JSON.stringify(buildArtifacts(merged)))}`);
+      sets.push(
+        `artifacts = $${params.push(JSON.stringify(buildArtifacts({ ...existing, ...metadata })))}`,
+      );
   } else if (recordBeforePause) {
     // The unqualified status in the expression reads the previous row
     // value, exactly like the dashboard pause endpoint.
@@ -174,11 +183,11 @@ async function activeCount(pool: Pool, instanceId: string | null): Promise<numbe
 }
 
 export function registerTaskTools(
-  tools: ReturnType<typeof createToolRegistry>,
+  tools: ToolRegistry,
   pool: Pool,
-  bus: ReturnType<typeof createEventBus>,
+  bus: EventBus,
+  jiraBrowse = jiraBrowseUrl(),
 ): void {
-  const jiraBrowse = `${(process.env.JIRA_URL ?? "").replace(/\/+$/, "")}/browse`;
   tools.register({
     name: "task_list",
     description: `List tasks, optionally filtered by status and instance_id. Archived tasks are excluded by default.

@@ -28,7 +28,7 @@ import {
  * `review-ledger-v1` Bot Memory task document. This preflight reads comments
  * only for commands, approval replies, and idempotency markers; it never
  * restores findings or risk data from a status-review body. A missing task
- * document requires a fresh, member-approved re-review.
+ * document after prior review activity requires a member-approved re-review.
  */
 
 const ID = "fabric-review-queue";
@@ -133,7 +133,7 @@ interface Candidate {
   meta: RecordData;
   pull: Pull;
   work: Work;
-  prior_bot_status_review?: boolean;
+  prior_bot_review_activity?: boolean;
 }
 
 function metadata(task?: MemoryTask): RecordData {
@@ -383,6 +383,7 @@ async function scanFeedback(
   labelAdded: boolean,
 ): Promise<boolean> {
   const { work, meta, status } = candidate;
+  const blockedAt = publicationBlockedAt(candidate);
   const since = timestamp(meta.last_seen_updated_at || meta.last_reviewed_at || EPOCH);
   const through = timestamp(work.updated_at);
   if (!Number.isFinite(since) || since > through) throw new Error("Invalid review task watermark");
@@ -414,7 +415,11 @@ async function scanFeedback(
   }
   if (contextOnly) return false;
 
-  const exact = async (command: string, seenValue: unknown): Promise<number[]> => {
+  const exact = async (
+    command: string,
+    seenValue: unknown,
+    strictlyAfter?: number,
+  ): Promise<number[]> => {
     const processed = seen(seenValue, id);
     const ids: number[] = [];
     for (const c of [...humans].sort(chronological)) {
@@ -422,6 +427,7 @@ async function scanFeedback(
         c.source === "issue" &&
         c.original &&
         within(c.created, since, through) &&
+        (strictlyAfter === undefined || c.created > strictlyAfter) &&
         !processed.has(c.id) &&
         c.body.trim().toLowerCase() === `/review-bot ${command}` &&
         (await member(work.repo, c.login))
@@ -431,6 +437,7 @@ async function scanFeedback(
     return ids;
   };
   if (
+    blockedAt === undefined &&
     !labelAdded &&
     work.kind !== "resume" &&
     status === "pr_open" &&
@@ -448,7 +455,7 @@ async function scanFeedback(
       return true;
     }
   }
-  const rereviewIds = await exact("re-review", meta.seen_rereview_comment_ids);
+  const rereviewIds = await exact("re-review", meta.seen_rereview_comment_ids, blockedAt);
   if (rereviewIds.length) {
     work.rereview_comment_ids = rereviewIds;
     work.kind = "review";
@@ -482,6 +489,26 @@ function decisionId(candidate: Candidate): string {
     .update(parts.map((part) => part || "").join("|"))
     .digest("hex")
     .slice(0, 12)}`;
+}
+
+/** A runner-recorded validation failure parks the current revision before dispatch. */
+function publicationBlockedAt({ work, meta }: Candidate): number | undefined {
+  const blocker = meta.publication_blocker;
+  if (
+    !object(blocker) ||
+    blocker.reason !== "validation" ||
+    (blocker.operation !== "review" && blocker.operation !== "verify") ||
+    blocker.head_sha !== work.head_sha ||
+    blocker.base_sha !== work.base_sha
+  )
+    return undefined;
+
+  const pending = meta.pending_publication;
+  if (object(pending) && pending.head_sha === work.head_sha && pending.base_sha === work.base_sha)
+    return undefined;
+
+  const failedAt = timestamp(blocker.failed_at);
+  return Number.isFinite(failedAt) ? failedAt : undefined;
 }
 
 /** Python `_status_review_url`: the footer link only when metadata confirms it. */
@@ -632,17 +659,24 @@ async function restoration(
         sourceType: "github",
       })
     : undefined;
+  // The runner claims an in-progress task before the first publication
+  // creates its ledger. The claim itself does not establish review history.
   const historical = Boolean(
-    work.task_exists ||
-      candidate.prior_bot_status_review ||
-      meta.review_id ||
+    candidate.prior_bot_review_activity ||
+      (meta.review_id !== undefined && meta.review_id !== null) ||
       meta.last_reviewed_sha ||
+      meta.last_reviewed_base_sha ||
+      meta.last_reviewed_at ||
+      meta.last_verified_sha ||
+      meta.last_verified_base_sha ||
       meta.update_count ||
+      meta.pending_publication ||
+      meta.pending_verification ||
       status === "pr_open" ||
       status === "pr_changes" ||
-      document,
+      status === "done",
   );
-  if (work.kind === "review" && !historical && !document) {
+  if ((work.kind === "review" || work.kind === "resume") && !historical && !document) {
     work.update_count = 0;
     return true;
   }
@@ -934,6 +968,7 @@ async function select(
   const boundary: Candidate[] = [];
   const approvalWaits: string[] = [];
   const reinitializationWaits: string[] = [];
+  const publicationWaits: string[] = [];
   const issueCache = new Map<string, Promise<Comment[]>>();
   const issue = (work: Work) => {
     const pending =
@@ -970,7 +1005,7 @@ async function select(
       // feedback_check with nothing to check.
       if (work.kind !== "feedback_check") work.feedback_comment_ids = [];
       if (work.kind === "review")
-        candidate.prior_bot_status_review = hasBotStatusReview(
+        candidate.prior_bot_review_activity = hasBotStatusReview(
           await github.reviews(work.repo, work.number),
           bot,
         );
@@ -987,10 +1022,17 @@ async function select(
       github.inlineComments(work.repo, work.number),
       github.reviews(work.repo, work.number),
     ]);
-    candidate.prior_bot_status_review = hasBotStatusReview(reviews, bot);
+    const inlineComments = comments(inline, "review-comment");
+    candidate.prior_bot_review_activity =
+      hasBotStatusReview(reviews, bot) ||
+      inlineComments.some(
+        (comment) =>
+          comment.login === bot &&
+          /<!-- (?:dev-review-bot:)?fabric-access-finding:F[1-9][0-9]* -->/.test(comment.body),
+      );
     return await scanFeedback(
       candidate,
-      [...top, ...comments(inline, "review-comment"), ...comments(reviews, "review")],
+      [...top, ...inlineComments, ...comments(reviews, "review")],
       bot,
       member,
       !candidate.listed,
@@ -1096,6 +1138,14 @@ async function select(
   async function choose(items: Candidate[]): Promise<PreflightExecutionResult | undefined> {
     for (const candidate of items.sort(order)) {
       const { work } = candidate;
+      if (
+        (work.kind === "review" || work.kind === "resume" || work.kind === "verify") &&
+        publicationBlockedAt(candidate) !== undefined &&
+        !work.rereview_comment_ids?.length
+      ) {
+        publicationWaits.push(`${work.repo}#${work.number}`);
+        continue;
+      }
       if (work.kind === "review" && !work.task_active && activeCount >= CAPACITY_MAX) {
         return {
           status: "skip",
@@ -1166,6 +1216,9 @@ async function select(
   }
   if (reinitializationWaits.length) {
     detail = `Asked for a fresh /review-bot re-review before restoring missing task state on ${reinitializationWaits.join(", ")}; ${detail}`;
+  }
+  if (publicationWaits.length) {
+    detail = `Review publication blocked on ${publicationWaits.join(", ")}. Request a fresh /review-bot re-review; ${detail}`;
   }
   return attachDiagnostics({ status: errors.length ? "error" : "skip", content: detail });
 }

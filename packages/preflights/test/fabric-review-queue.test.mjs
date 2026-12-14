@@ -68,6 +68,8 @@ function run({
   memberStatuses = [],
   reviewBody = (number) => ledgerBody({ pr: number }),
   review = null,
+  reviews = [],
+  inlineComments = [],
   headSha = head,
   numbers = [1],
   labelEvents = {},
@@ -227,7 +229,10 @@ function run({
             issueReads++ > 0 ? (refreshedComments ?? issueComments) : issueComments,
           );
         }
-        if (path.endsWith("/comments") || path.endsWith("/reviews")) return Response.json([]);
+        if (path.endsWith("/reviews")) return Response.json(reviews);
+        if (/^\/repos\/org\/repo\/pulls\/\d+\/comments$/.test(path))
+          return Response.json(inlineComments);
+        if (path.endsWith("/comments")) return Response.json([]);
         throw new Error(`unexpected request: ${path}`);
       },
     },
@@ -627,6 +632,90 @@ test("only a fresh label event dispatches a new review without approval", async 
   assert.equal((await run({ labelEvent: false })).status, "skip");
 });
 
+const firstReviewClaim = {
+  ...tracked,
+  metadata: {
+    active_head_sha: head,
+    active_base_sha: base,
+    review_authorization: "label_added",
+    review_label_event_id: 2,
+    update_count: 0,
+  },
+};
+
+test("a claimed first review resumes with an empty ledger after interruption", async () => {
+  const result = await run({ task: firstReviewClaim, taskDocuments: {} });
+  assert.equal(result.status, "start", result.content);
+  const { work } = JSON.parse(result.content);
+  assert.equal(work.kind, "resume");
+  assert.equal(work.task_exists, true);
+  assert.equal(work.update_count, 0);
+  assert.equal(work.ledger_restore, undefined);
+  assert.equal(work.ledger_reinitialize, undefined);
+  assert.deepEqual(result.writes, []);
+});
+
+test("a first review on a new revision still requires authorization", async () => {
+  const task = {
+    ...firstReviewClaim,
+    metadata: { ...firstReviewClaim.metadata, active_head_sha: "c".repeat(40) },
+  };
+  const request = await run({ task, taskDocuments: {}, labelEvent: false });
+  assert.equal(request.status, "skip");
+  assert.match(request.content, /Waiting for organization-member review approvals/);
+  assert.ok(request.writes.some(({ body }) => body?.body?.includes(requestMarker(key))));
+
+  const result = await run({
+    task,
+    taskDocuments: {},
+    labelEvent: false,
+    issueComments: [
+      comment(10, bot, requestMarker(key), before),
+      comment(11, "member", `Review bot: yes ${key}`, after),
+    ],
+    members: ["member"],
+  });
+  assert.equal(result.status, "start", result.content);
+  const { work } = JSON.parse(result.content);
+  assert.equal(work.kind, "review");
+  assert.equal(work.review_authorization, "organization_member_approved");
+  assert.equal(work.update_count, 0);
+  assert.equal(work.ledger_restore, undefined);
+  assert.equal(work.ledger_reinitialize, undefined);
+  assert.ok(result.writes.every(({ path }) => !path.endsWith("/comments")));
+});
+
+test("published review activity or a prepared publication still requires missing-ledger recovery", async (t) => {
+  const cases = {
+    "status review": {
+      reviews: [{ state: "COMMENTED", ...comment(42, bot, ledgerBody(), before) }],
+    },
+    "inline finding": {
+      inlineComments: [
+        comment(42, bot, "<!-- dev-review-bot:fabric-access-finding:F1 -->", before),
+      ],
+    },
+    "prepared publication": {
+      task: {
+        ...firstReviewClaim,
+        metadata: {
+          ...firstReviewClaim.metadata,
+          pending_publication: pendingPublication("review"),
+        },
+      },
+    },
+  };
+  for (const [name, options] of Object.entries(cases)) {
+    await t.test(name, async () => {
+      const result = await run({ task: firstReviewClaim, taskDocuments: {}, ...options });
+      assert.equal(result.status, "skip", result.content);
+      assert.ok(
+        result.writes.some(({ body }) => body?.body?.includes("dev-review-bot:task-state-reinit")),
+      );
+    });
+  }
+});
+
 test("paused or archived work is not restarted and incomplete memory reads fail closed", async () => {
   for (const status of ["paused", "archived"]) {
     assert.equal((await run({ task: { ...tracked, status } })).status, "skip");
@@ -861,6 +950,89 @@ test("a matching pending review publication reaches the start hand-off", async (
   assert.equal(olderDraft.status, "skip");
   assert.match(olderDraft.content, /Asked for a fresh \/review-bot re-review/);
   assert.deepEqual(olderDraft.writes, []);
+});
+
+test("a publication validation failure waits for a fresh approved re-review or a new revision", async () => {
+  const blocked = {
+    ...tracked,
+    metadata: {
+      ...tracked.metadata,
+      publication_blocker: {
+        reason: "validation",
+        operation: "verify",
+        head_sha: head,
+        base_sha: base,
+        failed_at: rebindAt,
+      },
+    },
+  };
+  const oldRequest = comment(30, "member", "/review-bot re-review", before);
+  const oldApproval = approvalId("rereview:30");
+  const history = [
+    oldRequest,
+    comment(40, bot, requestMarker(oldApproval), oldReplyAt),
+    comment(41, "member", `Review bot: yes ${oldApproval}`, "2026-11-23T09:45:00Z"),
+  ];
+  const baseRun = { task: blocked, labelEvent: false, members: ["member"] };
+  for (const operation of ["verify", "review"]) {
+    const skipped = await run({
+      ...baseRun,
+      task: {
+        ...blocked,
+        metadata: {
+          ...blocked.metadata,
+          publication_blocker: { ...blocked.metadata.publication_blocker, operation },
+        },
+      },
+      issueComments: [...history, comment(50, "outsider", "/review-bot re-review", after)],
+    });
+    assert.equal(skipped.status, "skip");
+    assert.ok(skipped.content.includes(`Review publication blocked on ${repo}#1`));
+    assert.ok(skipped.content.includes("Request a fresh /review-bot re-review"));
+    assert.deepEqual(skipped.writes, []);
+  }
+
+  const next = await run({
+    task: blocked,
+    numbers: [1, 2],
+    labelEvents: { 1: false, 2: true },
+  });
+  assert.equal(next.status, "start");
+  assert.equal(JSON.parse(next.content).work.number, 2);
+
+  const ready = await run({
+    task: {
+      ...blocked,
+      metadata: { ...blocked.metadata, pending_publication: pendingPublication("verify") },
+    },
+    labelEvent: false,
+  });
+  assert.equal(ready.status, "start");
+  assertRestoreReference(JSON.parse(ready.content).work, { reviewId: 42, pending: true });
+
+  const fresh = comment(51, "member", "/review-bot re-review", after);
+  const approval = approvalId("rereview:51");
+  const waiting = await run({ ...baseRun, issueComments: [...history, fresh] });
+  assert.equal(waiting.status, "skip");
+  assert.ok(waiting.writes.some((write) => write.body?.body?.includes(requestMarker(approval))));
+  const approved = await run({
+    ...baseRun,
+    issueComments: [
+      ...history,
+      fresh,
+      comment(52, bot, requestMarker(approval), "2026-11-23T11:15:00Z"),
+      comment(53, "member", `Review bot: yes ${approval}`, "2026-11-23T11:30:00Z"),
+    ],
+  });
+  assert.equal(approved.status, "start");
+  const { work } = JSON.parse(approved.content);
+  assert.equal(work.kind, "review");
+  assert.equal(work.review_authorization, "organization_member_approved");
+  assert.deepEqual(work.rereview_comment_ids, [51]);
+
+  const newRevision = await run({ task: blocked, headSha: "c".repeat(40) });
+  assert.equal(newRevision.status, "start");
+  assert.equal(JSON.parse(newRevision.content).work.kind, "review");
 });
 
 test("stale pending metadata is ignored while restoring the durable task document", async () => {

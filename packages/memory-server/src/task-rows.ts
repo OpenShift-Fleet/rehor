@@ -1,7 +1,9 @@
 import { z } from "zod";
-import { pythonTruthy } from "./artifacts.js";
 import { constraintError } from "./db.js";
+import { mcpTimestamp } from "./time.js";
+import { pythonTruthy } from "./values.js";
 
+export const maxActive = 10;
 export const activeStatuses = ["in_progress", "pr_open", "pr_changes"];
 export const taskCategory = z.enum(["delivery", "monitoring", "grooming"]);
 const object = z.record(z.string(), z.unknown());
@@ -82,10 +84,6 @@ export function taskFields(row: TaskRow) {
     instance_id,
     metadata: pythonTruthy(metadata) ? metadata : {},
   };
-}
-
-export function mcpTimestamp(timestamp: string): string {
-  return timestamp.replace(/\+00:00$/, "Z");
 }
 
 export function mcpTask(row: TaskRow) {
