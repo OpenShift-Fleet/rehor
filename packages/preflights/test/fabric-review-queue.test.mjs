@@ -68,6 +68,8 @@ function run({
   memberStatuses = [],
   reviewBody = (number) => ledgerBody({ pr: number }),
   review = null,
+  reviews = [],
+  inlineComments = [],
   headSha = head,
   numbers = [1],
   labelEvents = {},
@@ -227,7 +229,10 @@ function run({
             issueReads++ > 0 ? (refreshedComments ?? issueComments) : issueComments,
           );
         }
-        if (path.endsWith("/comments") || path.endsWith("/reviews")) return Response.json([]);
+        if (path.endsWith("/reviews")) return Response.json(reviews);
+        if (/^\/repos\/org\/repo\/pulls\/\d+\/comments$/.test(path))
+          return Response.json(inlineComments);
+        if (path.endsWith("/comments")) return Response.json([]);
         throw new Error(`unexpected request: ${path}`);
       },
     },
@@ -625,6 +630,90 @@ test("only a fresh label event dispatches a new review without approval", async 
   assert.equal(work.review_authorization, "label_added");
   assert.equal(work.ledger_restore, undefined);
   assert.equal((await run({ labelEvent: false })).status, "skip");
+});
+
+const firstReviewClaim = {
+  ...tracked,
+  metadata: {
+    active_head_sha: head,
+    active_base_sha: base,
+    review_authorization: "label_added",
+    review_label_event_id: 2,
+    update_count: 0,
+  },
+};
+
+test("a claimed first review resumes with an empty ledger after interruption", async () => {
+  const result = await run({ task: firstReviewClaim, taskDocuments: {} });
+  assert.equal(result.status, "start", result.content);
+  const { work } = JSON.parse(result.content);
+  assert.equal(work.kind, "resume");
+  assert.equal(work.task_exists, true);
+  assert.equal(work.update_count, 0);
+  assert.equal(work.ledger_restore, undefined);
+  assert.equal(work.ledger_reinitialize, undefined);
+  assert.deepEqual(result.writes, []);
+});
+
+test("a first review on a new revision still requires authorization", async () => {
+  const task = {
+    ...firstReviewClaim,
+    metadata: { ...firstReviewClaim.metadata, active_head_sha: "c".repeat(40) },
+  };
+  const request = await run({ task, taskDocuments: {}, labelEvent: false });
+  assert.equal(request.status, "skip");
+  assert.match(request.content, /Waiting for organization-member review approvals/);
+  assert.ok(request.writes.some(({ body }) => body?.body?.includes(requestMarker(key))));
+
+  const result = await run({
+    task,
+    taskDocuments: {},
+    labelEvent: false,
+    issueComments: [
+      comment(10, bot, requestMarker(key), before),
+      comment(11, "member", `Review bot: yes ${key}`, after),
+    ],
+    members: ["member"],
+  });
+  assert.equal(result.status, "start", result.content);
+  const { work } = JSON.parse(result.content);
+  assert.equal(work.kind, "review");
+  assert.equal(work.review_authorization, "organization_member_approved");
+  assert.equal(work.update_count, 0);
+  assert.equal(work.ledger_restore, undefined);
+  assert.equal(work.ledger_reinitialize, undefined);
+  assert.ok(result.writes.every(({ path }) => !path.endsWith("/comments")));
+});
+
+test("published review activity or a prepared publication still requires missing-ledger recovery", async (t) => {
+  const cases = {
+    "status review": {
+      reviews: [{ state: "COMMENTED", ...comment(42, bot, ledgerBody(), before) }],
+    },
+    "inline finding": {
+      inlineComments: [
+        comment(42, bot, "<!-- dev-review-bot:fabric-access-finding:F1 -->", before),
+      ],
+    },
+    "prepared publication": {
+      task: {
+        ...firstReviewClaim,
+        metadata: {
+          ...firstReviewClaim.metadata,
+          pending_publication: pendingPublication("review"),
+        },
+      },
+    },
+  };
+  for (const [name, options] of Object.entries(cases)) {
+    await t.test(name, async () => {
+      const result = await run({ task: firstReviewClaim, taskDocuments: {}, ...options });
+      assert.equal(result.status, "skip", result.content);
+      assert.ok(
+        result.writes.some(({ body }) => body?.body?.includes("dev-review-bot:task-state-reinit")),
+      );
+    });
+  }
 });
 
 test("paused or archived work is not restarted and incomplete memory reads fail closed", async () => {
