@@ -10,7 +10,7 @@ BASE_CONFIG = {
     "repos": [{"name": "my-app", "url": "https://github.com/Org/my-app"}],
     "tech_stacks": {"my-app": {"stack": ["react", "typescript"]}},
     "envs_and_personas": "node | frontend",
-    "dedicated_proxy": False,
+    "dedicated_route": False,
 }
 
 
@@ -29,16 +29,16 @@ class TestBuildComment:
         assert "dedicated" not in comment.split("Infrastructure")[1].split("\n")[0]
 
     def test_dedicated_infra_label(self):
-        cfg = {**BASE_CONFIG, "dedicated_proxy": True}
+        cfg = {**BASE_CONFIG, "dedicated_route": True}
         comment = _build_comment(cfg)
         assert "dedicated" in comment
 
     def test_dedicated_shows_extra_requirements(self):
-        cfg = {**BASE_CONFIG, "dedicated_proxy": True}
+        cfg = {**BASE_CONFIG, "dedicated_route": True}
         comment = _build_comment(cfg)
-        assert "GCP project" in comment
+        assert "Dedicated model/service route" in comment
         assert "Bot accounts" in comment
-        assert "App-interface service tree" in comment
+        assert "App-interface service tree" not in comment
 
     def test_shared_no_extra_requirements(self):
         comment = _build_comment(BASE_CONFIG)
@@ -84,10 +84,10 @@ class TestBuildComment:
         assert "## [Phase 1/3]" in comment
 
     def test_missing_workflow_fields_warning(self):
-        cfg = {**BASE_CONFIG, "requirements": {}}
+        cfg = {**BASE_CONFIG, "workflow": "jira-kanban", "requirements": {}}
         comment = _build_comment(cfg)
         assert "Action needed" in comment
-        assert "`board_name`" in comment
+        assert "`jira_project`" in comment
 
     def test_newlines_stripped_from_instance_name(self):
         cfg = {**BASE_CONFIG, "instance_name": "test\ninjected"}
@@ -110,6 +110,11 @@ class TestBuildComment:
         assert "\ninjected" not in comment
 
     def test_no_warning_when_fields_present(self):
-        cfg = {**BASE_CONFIG, "requirements": {"board_name": "My Board"}}
+        cfg = {**BASE_CONFIG, "workflow": "jira-kanban", "requirements": {"jira_project": "CCXDEV"}}
         comment = _build_comment(cfg)
         assert "Action needed" not in comment
+
+    def test_plan_uses_dispatcher_profile_and_secret_guidance(self):
+        comment = _build_comment(BASE_CONFIG)
+        assert "dispatcher-managed OpenCode" in comment
+        assert "Never paste a secret value" in comment

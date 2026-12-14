@@ -18,44 +18,35 @@ LABEL = "onboarding:manual-steps"
 
 def _build_comment(config):
     bot_label = config.get("bot_label", "<bot_label>")
-    bot_name = config.get("bot_name", "<bot_name>")
     workflow = config.get("workflow", "jira-sprint")
-    dedicated_proxy = config.get("dedicated_proxy", False)
-
-    credentials_step = (
-        "\n- [ ] **Credentials** — your team is using a dedicated proxy. "
-        "Coordinate with the Rehor team to configure your proxy deployment "
-        "with the correct Jira/GitHub/GitLab credentials."
-        if dedicated_proxy
-        else ""
-    )
+    config_name = config.get("config_name", "<config_name>")
 
     if workflow == "jira-sprint":
         test_step = (
-            f"- [ ] **Test the bot** — pick a Jira ticket in an **active sprint** "
-            f"(not a future one) and:\n"
+            "- [ ] **Test the bot** — pick an unassigned Jira ticket and:\n"
             f"  - Add the label `{bot_label}`\n"
             f"  - Add a label `repo:<repo_name>` matching an entry in your `project-repos.json`\n"
-            f"  - Make sure **no one is assigned** to the ticket — the bot skips assigned tickets"
+            f"  - Make sure **no one is assigned** to the ticket"
         )
     else:
         test_step = (
             f"- [ ] **Test the bot** — pick a Jira ticket and:\n"
             f"  - Add the label `{bot_label}`\n"
             f"  - Add a label `repo:<repo_name>` matching an entry in your `project-repos.json`\n"
-            f"  - Make sure **no one is assigned** to the ticket — the bot skips assigned tickets"
+            f"  - Make sure **no one is assigned** to the ticket"
         )
 
     return f"""\
-## [Phase 3/3] Deployment — Final Steps
+## [Phase 3/3] Dispatcher Setup — Final Steps
 
-The deployment MR is merged. Almost there! A few manual steps remain:
+The profile is ready for dispatcher-managed OpenCode execution. Please confirm:
 
-- [ ] **Verify deployment** — confirm the `{bot_name}` deployment shows up on the target cluster in the namespace\
-{credentials_step}
+- [ ] **Profile path** — dispatcher registration uses `instance/{config_name}` and the profile's exact runner image repository/tag
+- [ ] **Dispatcher run** — confirm profile discovery, registered preflight validation, one dispatched cycle, and sandbox cleanup
+- [ ] **Tier-2 secrets** — if profile references exist, confirm ESO sync and authorization without sharing or printing secret values
 {test_step}
 
-Reply here once verified and I'll close out the epic. Welcome to Rehor!
+Reply here once verified and I'll close out the epic. Never paste credentials or webhook URLs into Jira.
 
 ### What's next?
 - **Docs** — check out the [Rehor docs](https://github.com/OpenShift-Fleet/rehor/tree/master/docs) \

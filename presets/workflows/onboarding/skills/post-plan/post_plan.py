@@ -19,12 +19,12 @@ LABEL = "onboarding:plan-posted"
 def _build_comment(config):
     instance_name = sanitize_for_markdown(config.get("instance_name", "?"))
     config_name = sanitize_for_markdown(config.get("config_name", "?"))
-    bot_name = sanitize_for_markdown(config.get("bot_name", "?"))
     bot_label = sanitize_for_markdown(config.get("bot_label", "?"))
+    instance_id = sanitize_for_markdown(config.get("instance_id", config_name))
     workflow = config.get("workflow", "jira-sprint")
     repos = config.get("repos", [])
     envs_and_personas = config.get("envs_and_personas", "auto-detected")
-    dedicated_proxy = config.get("dedicated_proxy", False)
+    dedicated_route = config.get("dedicated_route", config.get("dedicated_proxy", False))
 
     tech_stacks = config.get("tech_stacks", [])
     stack_lines = []
@@ -76,39 +76,42 @@ Based on our conversation, here's the plan:
 ### Instance Configuration
 - **Instance name**: {instance_name}
 - **Config name**: {config_name}
-- **Bot name**: {bot_name}
+- **Bot identity**: {instance_id}
 - **Bot label**: {bot_label}
 - **Workflow**: {workflow}
+- **Runtime**: dispatcher-managed OpenCode (`runtime: opencode`)
+- **Profile**: `instance/{config_name}/agent/instance.yaml`
 - **Target repos**:
 {repo_list}
 - **Detected stacks**:
 {stacks_str}
 - **Suggested presets**: {envs_and_personas}
 - **Infrastructure**: {
-        "dedicated — own proxy, memory server, and bot accounts"
-        if dedicated_proxy
-        else "shared — uses shared proxy, memory server, and bot accounts"
+        "dedicated — provider/service-gateway route and identity coordinated with Rehor"
+        if dedicated_route
+        else "shared — uses the shared dispatcher, model/service routes, memory server, and bot accounts"
     }
 {unsupported_warning}
 ### What I'll automate
-- Phase 1: Generate scaffolding files, open PR on your instance repo
+- Phase 1: Generate dispatcher-managed profile and scaffolding, open PR on your instance repo
 - Phase 2: Open Konflux MR for CI/CD registration
-- Phase 3: Open app-interface MR for deployment
+- Phase 3: finalize the profile image, coordinate dispatcher enrollment, and verify a dispatched run
+
+### Credentials and secrets
+Workload credentials are Tier-2 references rendered by the dispatcher from provisioned Kubernetes Secrets. Never paste a secret value, webhook URL, or Vault path into Jira. If your instance needs a credential, we will coordinate private provisioning and record only the provisioned Secret name/key in profile configuration.
 
 ### What you'll need to do
 - Phase 1: Create the GitHub repo, grant bot access, merge scaffolding PR
-- Phase 2: Merge Konflux MR, generate Tekton pipelines from UI, verify Quay image
-- Phase 3: Merge app-interface MR, verify deployment
+- Phase 2: Merge Konflux MR, generate Tekton pipelines from UI, verify runner image in Quay, merge profile image update
+- Phase 3: complete dispatcher enrollment and confirm Tier-2 Secret sync if requested, then verify the dispatcher smoke
 {
         '''
 ### Dedicated infrastructure — additional requirements
-- **GCP project** — you'll need your own GCP project with Vertex AI API enabled (for billing separation)
-- **Dedicated proxy** — create a ticket in the **REHOR** Jira project so the Rehor team can collaborate on setup
+- **Dedicated model/service route** — coordinate the approved provider and services-gateway setup with the Rehor team
 - **Bot accounts** — your team must provide GitHub/GitLab bot accounts (shared defaults will not be used)
 - **Memory server** — stays shared by default (no action needed unless your agent handles sensitive data)
-- **App-interface service tree** — work with app-sre to set up your service tree before Phase 3
 '''
-        if dedicated_proxy
+        if dedicated_route
         else ""
     }{missing_warning}\
 **Does this look good?** Reply "approved" or let me know what to change.
