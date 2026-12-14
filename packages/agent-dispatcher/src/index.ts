@@ -11,6 +11,7 @@ import {
   readProfileGatewayEnabled,
   readPublicEgressEnabled,
   readRegistryGatewayEnabled,
+  readLightwellGatewayEnabled,
   readSandboxRetentionMs,
   readSessionLockTtlMs,
   readServiceGatewayUrl,
@@ -117,6 +118,7 @@ async function start(): Promise<void> {
   let publicEgress = false;
   let profileGatewayEnabled = false;
   let registryGatewayEnabled = false;
+  let lightwellGatewayEnabled = false;
   let sandboxRetentionMs = 0;
   let sessionLockTtlMs = 0;
   let preflightStateDir: string | undefined;
@@ -133,6 +135,7 @@ async function start(): Promise<void> {
     publicEgress = readPublicEgressEnabled(process.env);
     profileGatewayEnabled = readProfileGatewayEnabled(process.env);
     registryGatewayEnabled = readRegistryGatewayEnabled(process.env);
+    lightwellGatewayEnabled = readLightwellGatewayEnabled(process.env);
     sandboxRetentionMs = readSandboxRetentionMs(process.env);
     sessionLockTtlMs = readSessionLockTtlMs(process.env);
     preflightStateDir = readPreflightStateDir(process.env);
@@ -201,6 +204,7 @@ async function start(): Promise<void> {
         ...(publicEgress ? { publicEgress } : {}),
         ...(profileGatewayEnabled ? { profileGatewayEnabled } : {}),
         ...(registryGatewayEnabled ? { registryGatewayEnabled } : {}),
+        ...(lightwellGatewayEnabled ? { lightwellGatewayEnabled } : {}),
         sandboxRetentionMs,
         onRetention: (info) => logger.log("sandbox.retention", "success", {
           retentionMs: info.retentionMs, workspaceName: info.workspaceName, sandboxName: info.sandboxName,

@@ -62,8 +62,9 @@ const (
 	httpGatewayAddr = "127.0.0.1:8454"
 
 	// Enable flag (deployment contract), default false.
-	httpEnableEnv         = "AGENT_HTTP_GATEWAY_ENABLED"
-	httpRegistryEnableEnv = "AGENT_HTTP_REGISTRY_GATEWAY_ENABLED"
+	httpEnableEnv          = "AGENT_HTTP_GATEWAY_ENABLED"
+	httpRegistryEnableEnv  = "AGENT_HTTP_REGISTRY_GATEWAY_ENABLED"
+	httpLightwellEnableEnv = "AGENT_HTTP_LIGHTWELL_GATEWAY_ENABLED"
 
 	// Bounded shutdown grace for the HTTP gateway, applied even if clients
 	// stay connected.
@@ -219,8 +220,15 @@ func httpGatewayHandler(avail backendAvailability, executorUpstream string) (htt
 	if err != nil {
 		return nil, err
 	}
+	lightwellGateway, err := readGatewayEnabled(httpLightwellEnableEnv)
+	if err != nil {
+		return nil, err
+	}
 	cfg := httpGatewayConfig(avail, executorUpstream)
 	cfg.RegistryMirror = registryMirror
+	cfg.LightwellGateway = lightwellGateway
+	cfg.LightwellUsername = os.Getenv("LIGHTWELL_USERNAME")
+	cfg.LightwellToken = os.Getenv("LIGHTWELL_TOKEN")
 	applyPathnameDestinations(&cfg)
 	return executor.NewHTTPGateway(cfg)
 }
