@@ -58,6 +58,8 @@ export interface PreflightStartResult extends PreflightResultMetadata {
   readonly content: string;
   /** Trusted, read-only values for runner helpers; never included in prompt text. */
   readonly runnerContext?: CoordinatorRunnerContext;
+  /** Dispatcher-local notification after the sandbox is created and verified. */
+  readonly onSandboxProvisioned?: () => void;
 }
 
 /** The preflight found no work; `content` is the reason, never prompt material. */

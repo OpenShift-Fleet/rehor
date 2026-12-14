@@ -120,22 +120,23 @@ function planRoute(
 // Placement offers can fail before either Jira or Bot Memory records the outcome.
 const placementOffers = new Map<string, number>();
 
-function placementRetryWaiting(
+function placementRetry(
   instanceId: string,
   route: PlanRoute,
   minutes: number | undefined,
-): boolean {
-  if (!("placement" in route) || minutes === undefined) return false;
+): { waiting: boolean; onSandboxProvisioned?: () => void } {
+  if (!("placement" in route) || minutes === undefined) return { waiting: false };
   const { control_key, plan_comment_id, request_comment_id } = route.placement;
   const key = JSON.stringify([instanceId, control_key, plan_comment_id, request_comment_id]);
   const now = Date.now();
-  const expires = placementOffers.get(key);
-  if (expires !== undefined && expires > now) return true;
   for (const [offer, expiry] of placementOffers) {
     if (expiry <= now) placementOffers.delete(offer);
   }
-  placementOffers.set(key, now + minutes * 60_000);
-  return false;
+  if (placementOffers.has(key)) return { waiting: true };
+  return {
+    waiting: false,
+    onSandboxProvisioned: () => placementOffers.set(key, Date.now() + minutes * 60_000),
+  };
 }
 
 function isPlannerActivity(comment: CommentRecord): boolean {
@@ -440,7 +441,12 @@ export const fabricProjectState = definePreflight({
           // comment, same recorded task blockers) for the configured window,
           // while a new human comment or changed blockers still wakes
           // immediately through a different fingerprint.
-          let paced = placementRetryWaiting(ctx.instanceId, route, params.blocked_retry_minutes);
+          const { waiting, onSandboxProvisioned } = placementRetry(
+            ctx.instanceId,
+            route,
+            params.blocked_retry_minutes,
+          );
+          let paced = waiting;
           if ("planner" in route && blockedRetry) {
             operation = `read coordinator task for ${issueKey(control)}`;
             const task = await ctx.memory.getTaskByKey(issueKey(control), {
@@ -468,6 +474,7 @@ export const fabricProjectState = definePreflight({
               status: "start",
               content: JSON.stringify(route),
               ...(botId ? { runnerContext: { verifiedJiraAccountId: botId } } : {}),
+              ...(onSandboxProvisioned ? { onSandboxProvisioned } : {}),
             };
           // Paced: fall through to the normal scan below so a changed project
           // snapshot or new coordination feedback on this control still
@@ -545,12 +552,20 @@ export const fabricProjectState = definePreflight({
             );
         if (planner) {
           const route = planRoute(planner, comments, params.placement_required);
-          if (route && !placementRetryWaiting(ctx.instanceId, route, params.blocked_retry_minutes))
-            return {
-              status: "start",
-              content: JSON.stringify(route),
-              ...(botId ? { runnerContext: { verifiedJiraAccountId: botId } } : {}),
-            };
+          if (route) {
+            const { waiting, onSandboxProvisioned } = placementRetry(
+              ctx.instanceId,
+              route,
+              params.blocked_retry_minutes,
+            );
+            if (!waiting)
+              return {
+                status: "start",
+                content: JSON.stringify(route),
+                ...(botId ? { runnerContext: { verifiedJiraAccountId: botId } } : {}),
+                ...(onSandboxProvisioned ? { onSandboxProvisioned } : {}),
+              };
+          }
         }
         const coordinationComments = params.placement_required
           ? comments.filter((comment) => !isPlacementCommand(comment))

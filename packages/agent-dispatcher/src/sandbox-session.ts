@@ -286,7 +286,18 @@ export class SandboxSession {
       return record;
     }
     if (signal?.aborted) { record.errorCode = "cancelled"; return record; }
-    return this.execute(record, image, built.serialized, environment, signal, options);
+    const notify = decision.onSandboxProvisioned;
+    const runOptions = notify ? {
+      ...options,
+      onProvisioned: async (info: SandboxProvisionedInfo) => {
+        try {
+          notify();
+        } finally {
+          await options?.onProvisioned?.(info);
+        }
+      },
+    } : options;
+    return this.execute(record, image, built.serialized, environment, signal, runOptions);
   }
 
   private async execute(

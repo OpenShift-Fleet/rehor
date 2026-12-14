@@ -146,6 +146,28 @@ test("start results carry one dispatcher-verified account ID into runner context
   assert.equal(result.prompt, "coordinator start");
 });
 
+test("start aggregation carries the provisioning callback outside the prompt and script results", async () => {
+  let provisioned = false;
+  const { registry } = fakeRegistry({
+    "fabric-project-state": {
+      status: "start",
+      content: "placement start",
+      onSandboxProvisioned: () => { provisioned = true; },
+    },
+  });
+  const result = await runTsPreflight({
+    profile: profile({ preflights: ["fabric-project-state"] }),
+    wiring: wiring(),
+    registry,
+  });
+  assert.equal(result.action, "start");
+  assert.equal(result.prompt, "placement start");
+  assert.deepEqual(result.scripts, [{ name: "fabric-project-state", status: "start", content: "placement start" }]);
+  assert.equal(provisioned, false);
+  result.onSandboxProvisioned();
+  assert.equal(provisioned, true);
+});
+
 test("runner context from a non-coordinator preflight fails closed", async () => {
   const { registry } = fakeRegistry({
     other: { status: "start", content: "other", runnerContext: { verifiedJiraAccountId: "jira-account-1" } },
