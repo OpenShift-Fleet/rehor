@@ -73,6 +73,9 @@ parameters:
 - name: AGENT_DISPATCHER_REGISTRY_GATEWAY_ENABLED
   description: Opt-in for read-only Skopeo access through the selected services gateway.
   value: "false"
+- name: AGENT_DISPATCHER_LIGHTWELL_GATEWAY_ENABLED
+  description: Opt-in for proxy-only Lightwell Python package access through the selected services gateway.
+  value: "false"
 - name: AGENT_DISPATCHER_SANDBOX_RETENTION
   description: >
     Debug aid (REHOR-245): whole seconds to keep a finished session's
@@ -213,6 +216,8 @@ objects:
             value: ${AGENT_DISPATCHER_PROFILE_GATEWAY_ENABLED}
           - name: AGENT_DISPATCHER_REGISTRY_GATEWAY_ENABLED
             value: ${AGENT_DISPATCHER_REGISTRY_GATEWAY_ENABLED}
+          - name: AGENT_DISPATCHER_LIGHTWELL_GATEWAY_ENABLED
+            value: ${AGENT_DISPATCHER_LIGHTWELL_GATEWAY_ENABLED}
           # Debug retention (REHOR-245); default "0" keeps immediate cleanup.
           - name: AGENT_DISPATCHER_SANDBOX_RETENTION
             value: ${AGENT_DISPATCHER_SANDBOX_RETENTION}
