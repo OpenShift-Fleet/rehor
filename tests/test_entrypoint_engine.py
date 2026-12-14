@@ -1,6 +1,7 @@
 """Exercise engine selection without starting an agent or running preflights."""
 
 import json
+import shutil
 import socket
 import subprocess
 from pathlib import Path
@@ -8,6 +9,7 @@ from pathlib import Path
 import pytest
 
 ENTRYPOINT = Path(__file__).resolve().parents[1] / "entrypoint.sh"
+EXTRACT_ENVS = Path(__file__).resolve().parents[1] / "presets" / "extract-envs.sh"
 
 
 @pytest.mark.parametrize("engine", [None, "", "python", "unsupported"])
@@ -199,3 +201,50 @@ def test_sandbox_validates_signing_setup_without_exporting_key_ids(tmp_path, fai
         assert result.returncode == 0, result.stderr
         assert (tmp_path / "node-log").read_text().splitlines() == ["unset", "unset"]
     assert not (tmp_path / "gpg-log").exists()
+
+
+def test_preset_entrypoints_run_only_for_generated_profile_envs(tmp_path, legacy_runner):
+    """Generated instance.yaml uses yaml.safe_dump (column-zero list items);
+    entrypoint must run entrypoints for exactly the listed envs, not all."""
+    script, env = legacy_runner
+    presets = tmp_path / "presets"
+    presets.mkdir()
+    shutil.copy2(EXTRACT_ENVS, presets / "extract-envs.sh")
+    for env_name in ("node", "slack", "browser"):
+        entry_dir = presets / "envs" / env_name / "entrypoint.d"
+        entry_dir.mkdir(parents=True)
+        stub = entry_dir / "10-run.sh"
+        stub.write_text(f'#!/bin/bash\nprintf "%s\\n" "{env_name}" >> "$ENTRYPOINT_LOG"\n')
+        stub.chmod(0o755)
+    agent = tmp_path / "instance" / "demo-config" / "agent"
+    agent.mkdir(parents=True)
+    (agent / "instance.yaml").write_text(
+        "workflow: jira-sprint\n"
+        "runtime: opencode\n"
+        "envs:\n"
+        "- node\n"
+        "- slack\n"
+        "env:\n"
+        "  BOT_INSTANCE_ID: demo\n"
+    )
+    env["ENTRYPOINT_LOG"] = str(tmp_path / "entrypoint-log")
+    result = run_legacy(script, env, tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert "FAKE_UV:run dev-bot --label test" in result.stdout
+    assert sorted((tmp_path / "entrypoint-log").read_text().split()) == ["node", "slack"]
+
+
+def test_malformed_profile_envs_fail_entrypoint_visibly(tmp_path, legacy_runner):
+    """Malformed envs content must abort the container start loudly
+    instead of guessing (or running every preset entrypoint)."""
+    script, env = legacy_runner
+    presets = tmp_path / "presets"
+    presets.mkdir()
+    shutil.copy2(EXTRACT_ENVS, presets / "extract-envs.sh")
+    agent = tmp_path / "instance" / "demo-config" / "agent"
+    agent.mkdir(parents=True)
+    (agent / "instance.yaml").write_text("workflow: jira-sprint\nenvs: node\n")
+    result = run_legacy(script, env, tmp_path)
+    assert result.returncode != 0
+    assert "FATAL: cannot parse envs" in result.stderr
+    assert "FAKE_UV" not in result.stdout
