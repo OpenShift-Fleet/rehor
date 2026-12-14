@@ -2238,3 +2238,56 @@ test("placement assesses child repositories and the saved Team without control l
   );
   assert.equal(fallback.team_id, "team-1");
 });
+
+test("placement retries an unreceipted operation after the window and offers a new command immediately", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 0 });
+  const request = placementUser("810", "/coord plan");
+  const options = { params: { placement_required: true, blocked_retry_minutes: 2 } };
+  const offered = async (comments) => {
+    const result = await runPlacement(comments, options);
+    return result.status === "start" ? JSON.parse(result.content).placement : undefined;
+  };
+
+  assert.equal((await offered([request])).plan_comment_id, "810");
+  assert.equal(await offered([request]), undefined);
+  t.mock.timers.tick(120_000);
+  assert.equal((await offered([request])).plan_comment_id, "810");
+
+  const proposal = placementReceipt("811", "placement-proposal-810");
+  const check = placementUser("812", "/coord placement check");
+  const comments = [request, proposal, check];
+  assert.equal((await offered(comments)).request_comment_id, "812");
+  assert.equal(await offered(comments), undefined);
+  assert.equal((await offered([...comments, { ...check, id: "813" }])).request_comment_id, "813");
+});
+
+test("confirmed placement keeps completed and human-only children in a runnable plan", async () => {
+  const completed = ticket(3, { status: { name: "Closed" }, labels: [], [teamFieldId]: null });
+  const manual = ticket(4, { labels: ["phase:02", "dev-bot-human-only"], [teamFieldId]: null });
+  const primary = ticket(5, { labels: ["phase:02", "repo:demo"] });
+  const children = [completed, manual, primary];
+  const document = plannerTaskDocument(children);
+  document.data.validation_manifest = { placement_required: true, control_team_id: "team-1" };
+  document.data.plan.tickets[0].routing = { lane: "human" };
+  document.data.plan.tickets[1].routing = { lane: "human", repository: null };
+  document.data.plan.tickets[1].dependencies = [completed.key];
+  document.data.plan.tickets[2].routing = { lane: "agent", repository: "demo" };
+  document.data.plan.tickets[2].dependencies = [completed.key];
+  const options = {
+    children,
+    taskDocuments: { [control.key]: document },
+    tasks: [task("previous-snapshot")],
+  };
+  const result = project(await runPlacement([], options));
+  assert.equal(result.planner_plan.current, true);
+  assert.deepEqual(result.gaps, []);
+  assert.deepEqual(result.ready, [{ key: primary.key, repo_candidates: ["demo"] }]);
+  assert.deepEqual(
+    result.tickets.map(({ key }) => key),
+    children.map(({ key }) => key),
+  );
+
+  manual.fields.labels.pop();
+  const stale = project(await runPlacement([], options));
+  assert.equal(stale.planner_plan.current, false);
+});
