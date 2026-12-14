@@ -30,9 +30,7 @@ DEFAULT_SCHEDULE_TRIGGER = {
 }
 IMAGE_TAG_PATTERN = r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$"
 IMAGE_COMPONENT_PATTERN = re.compile(r"^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*$")
-SECRET_REFERENCE_PATTERN = re.compile(
-    r"""\$\{\{\s*secret\(\s*(['"])([^'"]+)\1\s*,\s*(['"])([^'"]+)\3\s*\)\s*\}\}"""
-)
+SECRET_REFERENCE_PATTERN = re.compile(r"""\$\{\{\s*secret\(\s*(['"])([^'"]+)\1\s*,\s*(['"])([^'"]+)\3\s*\)\s*\}\}""")
 CREDENTIAL_NAME_PATTERN = re.compile(r"TOKEN|SECRET|PASSWORD|CREDENTIAL|API_KEY|WEBHOOK", re.IGNORECASE)
 SECRET_NAME_PATTERN = re.compile(
     r"^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?))*$"
@@ -273,10 +271,7 @@ def _build_preflights(req, bot_label):
             }
         )
 
-    seen = {
-        item if isinstance(item, str) else item["id"]
-        for item in preflights
-    }
+    seen = {item if isinstance(item, str) else item["id"] for item in preflights}
     for item in req.get("preflights", []):
         preflight_id = item if isinstance(item, str) else item["id"]
         if preflight_id not in seen:
@@ -373,7 +368,9 @@ def validate_output(output_dir):
                 if not (agent_dir / f).exists():
                     errors.append(f"Missing: instance/{config_dir.name}/agent/{f}")
             if (agent_dir / "CLAUDE.md").exists():
-                errors.append(f"Legacy CLAUDE.md is not part of native OpenCode scaffolding: instance/{config_dir.name}/agent")
+                errors.append(
+                    f"Legacy CLAUDE.md is not part of native OpenCode scaffolding: instance/{config_dir.name}/agent"
+                )
             profile_file = agent_dir / "instance.yaml"
             if profile_file.exists():
                 try:
@@ -560,7 +557,11 @@ def main():
     if stdin_mode:
         expected_args = 0 if validate_only else 1
         if len(args) != expected_args:
-            usage = "generate_instance.py --stdin --validate-only" if validate_only else "generate_instance.py --stdin <output_dir>"
+            usage = (
+                "generate_instance.py --stdin --validate-only"
+                if validate_only
+                else "generate_instance.py --stdin <output_dir>"
+            )
             print(f"Usage: {usage} <<'JSON'", file=sys.stderr)
             sys.exit(1)
         raw_requirements = sys.stdin.read()
