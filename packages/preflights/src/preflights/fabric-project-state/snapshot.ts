@@ -39,6 +39,11 @@ export const labels = (issue: RecordData): string[] => {
   return value;
 };
 
+export const COMPLETE = new Set(["done", "closed", "resolved", "release pending"]);
+export const HUMAN_ONLY = "dev-bot-human-only";
+export const requiresPlacement = (issue: RecordData): boolean =>
+  !COMPLETE.has(statusName(issue).toLowerCase()) && !labels(issue).includes(HUMAN_ONLY);
+
 export const COORD_STATES = new Set(
   ["needs-plan", "active", "blocked", "complete"].map((state) => `dev-bot-coordinator:${state}`),
 );
