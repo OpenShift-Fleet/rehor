@@ -143,6 +143,13 @@ export function readRegistryGatewayEnabled(env: NodeJS.ProcessEnv): boolean {
   throw new Error('AGENT_DISPATCHER_REGISTRY_GATEWAY_ENABLED, when set, must be exactly "true" or "false"');
 }
 
+export function readLightwellGatewayEnabled(env: NodeJS.ProcessEnv): boolean {
+  const value = env.AGENT_DISPATCHER_LIGHTWELL_GATEWAY_ENABLED;
+  if (value === undefined || value === "false") return false;
+  if (value === "true") return true;
+  throw new Error('AGENT_DISPATCHER_LIGHTWELL_GATEWAY_ENABLED, when set, must be exactly "true" or "false"');
+}
+
 const sessionLockTtlVariable = "AGENT_DISPATCHER_SESSION_LOCK_TTL_MS";
 
 // Cluster-wide per-agent session mutex (REHOR-218): whole milliseconds for
