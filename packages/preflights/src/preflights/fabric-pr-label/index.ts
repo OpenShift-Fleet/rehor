@@ -35,6 +35,8 @@ import { upstreamRepo } from "../../shared/repos.js";
  *   appends them to the result content so the cycle report shows why a PR
  *   was not a candidate, and adds the `task_add` claim instruction (the
  *   workflow's own convention) after the JSON payload.
+ * - A candidate absent from the instance's active-work listing is checked
+ *   against the global task history before it can be offered.
  */
 
 /** Task key prefix — this workflow's tasks, never the Jira/Konflux ones. */
@@ -169,7 +171,12 @@ export async function runFabricPrLabel(
         continue;
       }
       const key = prLabelTaskKey(upstreamPath, pr.number);
-      if (ownTasks.some((task) => task.external_key === key)) {
+      // The pr-label prefix also covers older claims stored with the default
+      // Jira source. Paused, done, and archived rows still reserve the PR.
+      if (
+        ownTasks.some((task) => task.external_key === key) ||
+        (await deps.memory.getTaskByKey(key))
+      ) {
         tracked += 1;
         continue;
       }

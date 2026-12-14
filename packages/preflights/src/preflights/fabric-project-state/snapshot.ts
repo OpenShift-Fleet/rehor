@@ -353,6 +353,25 @@ export function isCoordinationFeedback(comment: CommentRecord): boolean {
   );
 }
 
+/** Match Fabric's request_comment and coordinator_request_line for placement. */
+export function isPlacementCommand(comment: CommentRecord): boolean {
+  if (!/^[1-9][0-9]*$/.test(comment.id) || !isCoordinationFeedback(comment)) return false;
+  const [first] = pySplitlines(comment.body.trim());
+  const command = first
+    .trim()
+    .replace(/^coordinator:/i, "")
+    .trim();
+  return /^\/coord[ \t]+placement[ \t]+(?:approve|check)$/i.test(command);
+}
+
+/** Placement receipts are the last line of a verified Coordinator comment. */
+export function placementMarker(comment: CommentRecord): string | undefined {
+  if (comment.botAuthor !== true) return undefined;
+  return /^Coordinator action: (placement-(?:proposal|ready|result)-[1-9][0-9]*(?:-[1-9][0-9]*)?)$/.exec(
+    pySplitlines(comment.body.trim()).at(-1)?.trim() ?? "",
+  )?.[1];
+}
+
 /** The newest planner receipt marker id on the control ticket, for wake detection. */
 export function latestPlannerReceipt(comments: readonly CommentRecord[]): string | null {
   for (const comment of [...comments].reverse()) {

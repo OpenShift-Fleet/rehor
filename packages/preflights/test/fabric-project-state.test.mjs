@@ -303,6 +303,106 @@ function plannerTaskDocument(children, { snapshotChildren = children } = {}) {
   };
 }
 
+test("preflight tracks a Framework-owned Chrome ticket through its approved delegation", async (t) => {
+  const delegation = { agent: "framework-config", team_id: "framework-team", label: "hcc-ai-bot" };
+  const chrome = ticket(3, {
+    [teamFieldId]: { id: delegation.team_id },
+    labels: ["phase:01", "repo:insights-chrome", "dev-bot-agent-ready"],
+  });
+  const delegatedControl = structuredClone(control);
+  delegatedControl.fields.labels.push("repo:insights-chrome");
+  const document = plannerTaskDocument([chrome]);
+  const delegatedRepos = {
+    ...repos,
+    "insights-chrome": { upstream: repos.demo.upstream, delegated_implementation: delegation },
+  };
+  document.data.validation_manifest = {
+    delegated_implementations: { "insights-chrome": delegation },
+  };
+  const routing = { lane: "agent", repository: "insights-chrome", agent: delegation.agent };
+  document.data.plan.tickets[0].routing = routing;
+  const options = {
+    control: delegatedControl,
+    children: [chrome],
+    repos: delegatedRepos,
+    tasks: [task("previous-snapshot")],
+    taskDocuments: { [control.key]: document },
+  };
+  const ready = project(await run(options));
+  assert.equal(ready.planner_plan.current, true);
+  assert.deepEqual(ready.ready, [{ key: chrome.key, repo_candidates: ["insights-chrome"] }]);
+  assert.equal(ready.planner_plan.assignments[chrome.key].agent, delegation.agent);
+
+  chrome.fields.labels.push(delegation.label);
+  const released = project(await run(options));
+  assert.equal(released.tickets[0].implementation_labeled, true);
+  assert.equal(released.plan_snapshot_hash, ready.plan_snapshot_hash);
+  assert.equal(released.open_pull_requests[chrome.key][0].number, 7);
+  assert.deepEqual(released.ready, []);
+
+  chrome.fields.labels.pop();
+  document.data.plan.tickets[0].routing = { ...routing, agent: "rbac-config" };
+  const invalid = project(await run(options));
+  assert.equal(invalid.planner_plan.current, false);
+  assert.deepEqual(invalid.ready, []);
+
+  for (const [reason, issue, savedRoutes] of [
+    ["missing saved delegation", chrome, {}],
+    ["changed saved label", chrome, { "insights-chrome": { ...delegation, label: "stale-label" } }],
+    [
+      "different source Team",
+      { ...chrome, fields: { ...chrome.fields, [teamFieldId]: { id: "other-team" } } },
+      { "insights-chrome": delegation },
+    ],
+    [
+      "assigned source ticket",
+      { ...chrome, fields: { ...chrome.fields, assignee: { accountId: "assigned-human" } } },
+      { "insights-chrome": delegation },
+    ],
+  ]) {
+    await t.test(reason, async () => {
+      const candidate = plannerTaskDocument([issue]);
+      candidate.data.plan.tickets[0].routing = routing;
+      candidate.data.validation_manifest = { delegated_implementations: savedRoutes };
+      const result = project(
+        await run({
+          ...options,
+          children: [issue],
+          taskDocuments: { [control.key]: candidate },
+        }),
+      );
+      assert.equal(result.planner_plan.current, false);
+    });
+  }
+
+  document.data.plan.tickets[0].routing = routing;
+  const edited = { ...chrome, fields: { ...chrome.fields, summary: "Changed after planning" } };
+  const stale = project(await run({ ...options, children: [edited] }));
+  assert.equal(stale.planner_plan.current, false);
+  assert.deepEqual(stale.ready, []);
+});
+
+test("legacy profiles keep the control allowlist and accept agent metadata on an ordinary route", async () => {
+  const child = ticket(3, { labels: ["phase:01", "repo:demo"] });
+  const document = plannerTaskDocument([child]);
+  document.data.plan.tickets[0].routing = { lane: "agent", repository: "demo", agent: "local" };
+  const result = project(
+    await run({
+      children: [child],
+      tasks: [task("previous-snapshot")],
+      taskDocuments: { [control.key]: document },
+    }),
+  );
+  assert.equal(result.planner_plan.current, true);
+  const unknown = project(
+    await run({
+      control: { ...control, fields: { ...control.fields, labels: [controlLabel, "repo:other"] } },
+      children: [child],
+    }),
+  );
+  assert.ok(unknown.gaps.includes("Control ticket has unknown repos: other"));
+});
+
 function blockedPlannerTaskDocument(requestCommentId) {
   return {
     id: 1,
@@ -1978,4 +2078,163 @@ test("ambiguous Python numeric and object representations fail closed", async ()
     (await run({ children: [rawDescription], lexemes: { FLOAT_LEXEME: "1e0" } })).content,
     /Unsupported Jira number representation in snapshot/,
   );
+});
+
+const placementUser = (id, text) => ({ id, body: adf("paragraph", text), author: approval.author });
+const placementReceipt = (id, marker) => ({
+  id,
+  body: {
+    type: "doc",
+    version: 1,
+    content: [
+      ...adf("heading", "COORDINATOR: Coordinator update - Ticket placement #1").content,
+      ...adf("paragraph", "Verify the child tickets before planning.").content,
+      ...adf("paragraph", "If the table is right, post /coord placement approve.").content,
+      ...adf("paragraph", `Coordinator action: ${marker}`).content,
+    ],
+  },
+  author: ownComment.author,
+});
+const placementControl = ticket(2, {
+  labels: [controlLabel, `${controlLabel}:active`],
+  [teamFieldId]: null,
+});
+const runPlacement = (comments, options = {}) =>
+  run({ params: { placement_required: true }, control: placementControl, comments, ...options });
+
+test("placement gates the planner and uses the latest verified receipt for the latest command", async () => {
+  const request = placementUser("100", "/coord plan Focus on rollout");
+  const proposal = placementReceipt("101", "placement-proposal-100");
+  const approve = placementUser("102", "/coord placement approve");
+  const rejected = placementReceipt("103", "placement-result-100-102");
+  const check = placementUser("104", "Coordinator: /coord placement check\nThanks.");
+  const ready = placementReceipt("105", "placement-ready-100-104");
+  const stale = placementReceipt("106", "placement-result-100-104");
+  const plan = { control_key: control.key, plan_comment_id: "100" };
+  assert.deepEqual(JSON.parse((await runPlacement([request])).content), { placement: plan });
+  assert.deepEqual(JSON.parse((await runPlacement([request, proposal, approve])).content), {
+    placement: { ...plan, request_comment_id: "102" },
+  });
+  project(await runPlacement([request, proposal, approve, rejected]));
+  assert.deepEqual(
+    JSON.parse((await runPlacement([request, proposal, approve, rejected, check])).content),
+    {
+      placement: { ...plan, request_comment_id: "104" },
+    },
+  );
+  assert.deepEqual(
+    JSON.parse(
+      (
+        await runPlacement([
+          request,
+          proposal,
+          approve,
+          rejected,
+          check,
+          { ...ready, author: approval.author },
+        ])
+      ).content,
+    ),
+    { placement: { ...plan, request_comment_id: "104" } },
+  );
+  assert.deepEqual(
+    JSON.parse((await runPlacement([request, proposal, approve, rejected, check, ready])).content),
+    {
+      planner: { control_key: control.key, comment_id: "100", parent_key: parentKey },
+    },
+  );
+  project(await runPlacement([request, proposal, approve, rejected, check, ready, stale]));
+  const newCheck = placementUser("107", "/coord placement check");
+  assert.deepEqual(
+    JSON.parse(
+      (await runPlacement([request, proposal, approve, rejected, check, ready, stale, newCheck]))
+        .content,
+    ),
+    { placement: { ...plan, request_comment_id: "107" } },
+  );
+});
+
+test("placement ignores commands before the proposal, bot commands, and trailing words", async () => {
+  const request = placementUser("100", "/coord plan");
+  const early = placementUser("101", "/coord placement check");
+  const proposal = placementReceipt("102", "placement-proposal-100");
+  const bot = { ...placementUser("103", "/coord placement approve"), author: ownComment.author };
+  const invalid = placementUser("104", "/coord placement approve please");
+  project(await runPlacement([request, early, proposal, bot, invalid]));
+});
+
+test("waiting placement still assesses status and skips an unchanged control", async () => {
+  const request = placementUser("100", "/coord plan");
+  const proposal = placementReceipt("101", "placement-proposal-100");
+  const history = [request, proposal];
+  const waiting = project(await runPlacement(history));
+  assert.match(waiting.gaps.join("\n"), /no Coordinator Jira Team ID/);
+  assert.deepEqual(waiting.ready, []);
+  assert.deepEqual(waiting.new_comments, []);
+  const options = { tasks: [task(waiting.snapshot_hash)] };
+  assert.equal((await runPlacement(history, options)).status, "skip");
+  const status = placementUser("102", "/coord status");
+  const updated = project(await runPlacement([...history, status], options));
+  assert.deepEqual(
+    updated.new_comments.map(({ id }) => id),
+    ["102"],
+  );
+});
+
+test("placement assesses child repositories and the saved Team without control labels", async () => {
+  const primary = ticket(3, { labels: ["phase:01", "repo:demo", "plan-ticket:P-1"] });
+  const external = ticket(4, {
+    [teamFieldId]: { id: "other-team" },
+    labels: ["phase:01", "repo:secondary"],
+  });
+  const options = {
+    children: [primary, external],
+    repos: { ...repos, secondary: { upstream: repos.demo.upstream } },
+    tasks: [task("previous-snapshot")],
+  };
+  const document = plannerTaskDocument(options.children);
+  document.data.validation_manifest = { placement_required: true, control_team_id: "team-1" };
+  document.data.plan.tickets[1].routing.repository = "secondary";
+  options.taskDocuments = { [control.key]: document };
+  const result = project(await runPlacement([], options));
+  assert.deepEqual(result.allowed_repos, ["demo", "secondary"]);
+  assert.deepEqual(result.gaps, []);
+  assert.equal(result.team_id, "team-1");
+  assert.equal(result.planner_plan_current, true);
+  assert.deepEqual(result.ready, [{ key: primary.key, repo_candidates: ["demo"] }]);
+  assert.match(result.blocked_tickets[0].reasons.join("\n"), /another Jira Team/);
+
+  const sibling = ticket(5, { labels: [controlLabel], [teamFieldId]: { id: "other-team" } });
+  const duplicate = project(
+    await runPlacement([], { ...options, children: [...options.children, sibling] }),
+  );
+  assert.match(duplicate.gaps.join("\n"), /multiple same-Team control tickets/);
+  assert.deepEqual(duplicate.ready, []);
+  assert.equal(
+    duplicate.tickets.some(({ key }) => key === sibling.key),
+    false,
+  );
+
+  for (const labels of [
+    ["phase:01", "repo:secondary"],
+    ["phase:01", "repo:demo", "repo:secondary"],
+  ]) {
+    const relabeled = { ...primary, fields: { ...primary.fields, labels } };
+    const changed = project(
+      await runPlacement([], { ...options, children: [relabeled, external] }),
+    );
+    assert.equal(changed.planner_plan_current, false);
+  }
+
+  document.data.validation_manifest.control_team_id = "";
+  const fallback = project(
+    await runPlacement([], {
+      ...options,
+      control: ticket(2, {
+        labels: [controlLabel],
+        [teamFieldId]: { id: "team-1" },
+      }),
+    }),
+  );
+  assert.equal(fallback.team_id, "team-1");
 });
