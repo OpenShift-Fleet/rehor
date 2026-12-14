@@ -776,6 +776,25 @@ test("onProvisioned reports generated names right after sandbox creation, before
   assert.equal(callsSoFar.includes("execSandbox"), false, "reported before any exec");
 });
 
+test("preflight provisioning callback runs only after verified sandbox creation", async () => {
+  const f = fixture();
+  const callsAtProvisioning = [];
+  const preflight = {
+    ...decision,
+    onSandboxProvisioned: () => callsAtProvisioning.push(f.calls.map(({ name }) => name)),
+  };
+
+  const cancelled = await f.session.run(image, preflight, {}, AbortSignal.abort());
+  assert.equal(cancelled.completion, "not-created");
+  assert.deepEqual(callsAtProvisioning, []);
+
+  const run = await f.session.run(image, preflight, {});
+  assert.equal(run.outcome, "passed");
+  assert.equal(callsAtProvisioning.length, 1);
+  assert.ok(callsAtProvisioning[0].includes("createSandbox"));
+  assert.ok(!callsAtProvisioning[0].includes("execSandbox"));
+});
+
 test("an external run ID is honored for names and labels", async () => {
   const f = fixture();
   const runId = randomUUID();

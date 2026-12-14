@@ -2257,19 +2257,26 @@ test("placement retries an unreceipted operation after the window and offers a n
   t.mock.timers.enable({ apis: ["Date"], now: 0 });
   const request = placementUser("810", "/coord plan");
   const options = { params: { placement_required: true, blocked_retry_minutes: 2 } };
-  const offered = async (comments) => {
+  const offered = async (comments, provisioned = true) => {
     const result = await runPlacement(comments, options);
-    return result.status === "start" ? JSON.parse(result.content).placement : undefined;
+    if (result.status !== "start") return undefined;
+    const { placement } = JSON.parse(result.content);
+    if (provisioned && placement) result.onSandboxProvisioned();
+    return placement;
   };
 
+  assert.equal((await offered([request], false)).plan_comment_id, "810");
+  t.mock.timers.tick(60_000);
   assert.equal((await offered([request])).plan_comment_id, "810");
+  t.mock.timers.tick(60_000);
   assert.equal(await offered([request]), undefined);
-  t.mock.timers.tick(120_000);
+  t.mock.timers.tick(60_000);
   assert.equal((await offered([request])).plan_comment_id, "810");
 
   const proposal = placementReceipt("811", "placement-proposal-810");
   const check = placementUser("812", "/coord placement check");
   const comments = [request, proposal, check];
+  assert.equal((await offered(comments, false)).request_comment_id, "812");
   assert.equal((await offered(comments)).request_comment_id, "812");
   assert.equal(await offered(comments), undefined);
   assert.equal((await offered([...comments, { ...check, id: "813" }])).request_comment_id, "813");

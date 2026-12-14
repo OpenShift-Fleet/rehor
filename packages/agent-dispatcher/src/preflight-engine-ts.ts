@@ -51,7 +51,7 @@ export type WorkPreflightScriptResult = {
 
 export type WorkPreflightResult =
   | { action: "no-scripts"; scripts: [] }
-  | { action: "start"; prompt: string; scripts: WorkPreflightScriptResult[]; runnerContext?: CoordinatorRunnerContext }
+  | { action: "start"; prompt: string; scripts: WorkPreflightScriptResult[]; runnerContext?: CoordinatorRunnerContext; onSandboxProvisioned?: () => void }
   | { action: "skip" | "error"; transcript: string; scripts: WorkPreflightScriptResult[]; reason?: "configuration" | "execution"; diagnostics?: PreflightDiagnostic[]; errorDetails?: readonly string[] };
 
 /**
@@ -283,6 +283,7 @@ export async function runTsPreflight(options: TsPreflightOptions): Promise<WorkP
 
   const results: WorkPreflightScriptResult[] = [];
   const runnerContexts: CoordinatorRunnerContext[] = [];
+  const provisionCallbacks: (() => void)[] = [];
   for (const [index, entry] of validation.entries.entries()) {
     if (options.signal?.aborted) break;
     const preflight = registry.get(entry.id);
@@ -345,6 +346,8 @@ export async function runTsPreflight(options: TsPreflightOptions): Promise<WorkP
         : thrownMessage(error), logDiagnostic: diagnostic as PreflightLogDiagnostic,
         ...(error instanceof FetchFailureError ? { errorDetails: error.errorDetails } : error instanceof PreflightDeadlineError ? { errorDetails: [thrownMessage(error)] } : {}) };
     }
+    if (outcome.status === "start" && outcome.onSandboxProvisioned)
+      provisionCallbacks.push(outcome.onSandboxProvisioned);
     const candidateLogDiagnostic = outcome.logDiagnostic;
     const logDiagnostic = typeof candidateLogDiagnostic === "string" && isPreflightLogDiagnostic(candidateLogDiagnostic) ? candidateLogDiagnostic
       : normalizeExecutionDiagnostic(candidateLogDiagnostic)
@@ -398,7 +401,13 @@ export async function runTsPreflight(options: TsPreflightOptions): Promise<WorkP
     if (accountIds.size > 1)
       return failure("Conflicting dispatcher-verified Jira account IDs", "execution", results);
     const runnerContext = runnerContexts[0];
-    return { action: "start", prompt, scripts: results, ...(runnerContext ? { runnerContext } : {}) };
+    return {
+      action: "start", prompt, scripts: results,
+      ...(runnerContext ? { runnerContext } : {}),
+      ...(provisionCallbacks.length ? { onSandboxProvisioned: () => {
+        for (const callback of provisionCallbacks) callback();
+      } } : {}),
+    };
   }
   const summary = results
     .filter((result) => result.status === "error")
