@@ -2154,6 +2154,20 @@ test("placement gates the planner and uses the latest verified receipt for the l
   );
 });
 
+test("placement ignores a ready receipt marker before the final line", async () => {
+  const request = placementUser("100", "/coord plan");
+  const proposal = placementReceipt("101", "placement-proposal-100");
+  const approve = placementUser("102", "/coord placement approve");
+  const ready = placementReceipt("103", "placement-ready-100-102");
+  ready.body.content.push(...adf("paragraph", "Placement verification notes.").content);
+
+  const result = await runPlacement([request, proposal, approve, ready]);
+  assert.equal(result.status, "start", result.content);
+  assert.deepEqual(JSON.parse(result.content), {
+    placement: { control_key: control.key, plan_comment_id: "100", request_comment_id: "102" },
+  });
+});
+
 test("placement ignores commands before the proposal, bot commands, and trailing words", async () => {
   const request = placementUser("100", "/coord plan");
   const early = placementUser("101", "/coord placement check");
