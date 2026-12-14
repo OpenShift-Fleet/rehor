@@ -219,13 +219,7 @@ def test_preset_entrypoints_run_only_for_generated_profile_envs(tmp_path, legacy
     agent = tmp_path / "instance" / "demo-config" / "agent"
     agent.mkdir(parents=True)
     (agent / "instance.yaml").write_text(
-        "workflow: jira-sprint\n"
-        "runtime: opencode\n"
-        "envs:\n"
-        "- node\n"
-        "- slack\n"
-        "env:\n"
-        "  BOT_INSTANCE_ID: demo\n"
+        "workflow: jira-sprint\nruntime: opencode\nenvs:\n- node\n- slack\nenv:\n  BOT_INSTANCE_ID: demo\n"
     )
     env["ENTRYPOINT_LOG"] = str(tmp_path / "entrypoint-log")
     result = run_legacy(script, env, tmp_path)
