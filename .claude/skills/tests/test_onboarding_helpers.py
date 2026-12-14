@@ -13,33 +13,29 @@ from onboarding_helpers import (
 
 
 class TestGetMissingWorkflowFields:
-    def test_sprint_missing_board_name(self):
+    def test_sprint_has_no_required_project_board_input(self):
         missing = get_missing_workflow_fields("jira-sprint", {})
-        assert "board_name" in missing
-
-    def test_sprint_has_board_name(self):
-        missing = get_missing_workflow_fields("jira-sprint", {"board_name": "My Board"})
         assert missing == []
 
-    def test_kanban_missing_board_name(self):
-        missing = get_missing_workflow_fields("jira-kanban", {})
-        assert "board_name" in missing
+    def test_sprint_optional_backlog_flag_not_required(self):
+        missing = get_missing_workflow_fields("jira-sprint", {"include_backlog": True})
+        assert missing == []
 
-    def test_kanban_has_board_name(self):
-        missing = get_missing_workflow_fields("jira-kanban", {"board_name": "123"})
+    def test_kanban_requires_jira_project(self):
+        missing = get_missing_workflow_fields("jira-kanban", {})
+        assert "jira_project" in missing
+
+    def test_kanban_has_jira_project(self):
+        missing = get_missing_workflow_fields("jira-kanban", {"jira_project": "CCXDEV"})
         assert missing == []
 
     def test_unknown_workflow_no_requirements(self):
         missing = get_missing_workflow_fields("onboarding", {})
         assert missing == []
 
-    def test_sprint_optional_not_required(self):
-        missing = get_missing_workflow_fields("jira-sprint", {"board_name": "X"})
-        assert "sprint_prefix" not in missing
-
-    def test_both_workflows_require_board_name(self):
-        for wf in WORKFLOW_REQUIRED_FIELDS:
-            assert "board_name" in WORKFLOW_REQUIRED_FIELDS[wf]["required"]
+    def test_only_kanban_requires_project(self):
+        assert WORKFLOW_REQUIRED_FIELDS["jira-sprint"]["required"] == []
+        assert WORKFLOW_REQUIRED_FIELDS["jira-kanban"]["required"] == ["jira_project"]
 
 
 class TestApplyLabelPreservesBlocked:

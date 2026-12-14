@@ -9,11 +9,11 @@ BLOCKED_LABEL = "onboarding:blocked"
 
 WORKFLOW_REQUIRED_FIELDS = {
     "jira-sprint": {
-        "required": ["board_name"],
-        "optional": ["sprint_prefix"],
+        "required": [],
+        "optional": ["include_backlog"],
     },
     "jira-kanban": {
-        "required": ["board_name"],
+        "required": ["jira_project"],
         "optional": [],
     },
 }

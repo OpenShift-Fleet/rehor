@@ -1,11 +1,9 @@
-# << instance_name >> — Additional Instructions
-<% if repos %>
+# << instance_name >> — Instance Instructions
 
-## Target Repos
+## Target Repositories
 <% for r in repos %>
 - **<< r.name >>**: `<< r.url >>`
 <% endfor %>
-<% endif %>
 <% if tech_stacks %>
 
 ## Detected Tech Stacks
@@ -16,5 +14,4 @@
 
 ## Team Conventions
 
-<!-- Fill in team-specific conventions after scaffolding -->
-<!-- Examples: version managers, test commands, PR review norms -->
+<!-- Add team-specific conventions after scaffolding. -->

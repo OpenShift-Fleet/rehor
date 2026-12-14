@@ -1,18 +1,18 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "generate-instance requirements",
+  "title": "Dispatcher-managed instance requirements",
   "type": "object",
   "required": ["instance_name"],
   "properties": {
     "instance_name": {
       "type": "string",
       "pattern": "^[a-z0-9][a-z0-9-]*$",
-      "description": "Name of the bot instance repo (e.g. my-team-agent-dev)"
+      "description": "Runner repository and image name"
     },
     "config_name": {
       "type": "string",
       "pattern": "^[a-z0-9][a-z0-9-]*$",
-      "description": "Name of the config directory under instance/"
+      "description": "Profile directory under instance/"
     },
     "team_name": {
       "type": "string",
@@ -23,25 +23,29 @@
       "enum": ["jira-sprint", "jira-kanban", "onboarding"],
       "default": "jira-sprint"
     },
-    "source": {
-      "type": "string",
-      "enum": ["jira"],
-      "default": "jira"
-    },
     "envs": {
       "type": "array",
       "items": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
-      "description": "List of env presets to install (e.g. node, go, browser, slack)"
+      "description": "Installed runner capability presets; [] disables optional presets"
     },
-    "bot_name": {
+    "instance_id": {
       "type": "string",
-      "pattern": "^[a-z0-9][a-z0-9-]*$",
-      "description": "Deployment name (defaults to devbot-<config_name>)"
+      "minLength": 1,
+      "description": "Stable, unique BOT_INSTANCE_ID; defaults to config_name"
     },
     "bot_label": {
       "type": "string",
-      "pattern": "^[a-z0-9][a-z0-9:_-]*$",
-      "description": "Jira label the bot filters on (defaults to rehor-ai-<config_name>)"
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9:_-]*$",
+      "description": "Jira label used by the workflow preflight"
+    },
+    "jira_project": {
+      "type": "string",
+      "pattern": "^[A-Z][A-Z0-9_]*$",
+      "description": "Required project key for jira-kanban"
+    },
+    "include_backlog": {
+      "type": "boolean",
+      "default": false
     },
     "repos": {
       "type": "array",
@@ -51,13 +55,11 @@
         "properties": {
           "name": {
             "type": "string",
-            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]*$",
-            "description": "Short name used as key in project-repos.json"
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]*$"
           },
           "url": {
             "type": "string",
-            "pattern": "^https?://",
-            "description": "Upstream repo URL (HTTPS)"
+            "pattern": "^https?://"
           },
           "host": {
             "type": "string",
@@ -66,59 +68,121 @@
           },
           "fork_account": {
             "type": "string",
-            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]*$",
-            "description": "Fork owner (defaults to platex-rehor-bot / platform-experience-services-bot)"
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]*$"
           },
           "fork_name": {
             "type": "string",
-            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]*$",
-            "description": "Custom fork repo name if different from upstream"
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]*$"
           },
           "readonly": {
             "type": "boolean",
-            "default": false,
-            "description": "If true, no fork is created — repo is read-only"
+            "default": false
           }
         },
         "additionalProperties": false
       }
     },
-    "resources": {
+    "image_repository": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9.-]*(?::[0-9]+)?(/[a-z0-9][a-z0-9._-]*)+$",
+      "description": "Published runner image repository; defaults to a Phase 2 placeholder"
+    },
+    "image_tag": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$",
+      "description": "Published runner image tag; defaults to pending-konflux-build until Phase 2"
+    },
+    "provider": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*$",
+      "description": "Configured model provider; defaults to rehor-openai"
+    },
+    "model": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional model supported by the selected provider and deployment"
+    },
+    "sandbox_env": {
       "type": "object",
+      "patternProperties": {
+        "^[A-Z][A-Z0-9_]*$": { "type": "string" }
+      },
+      "additionalProperties": false,
+      "description": "Literal values or dispatcher-rendered Tier-2 references; never secret values"
+    },
+    "preflights": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
+          {
+            "type": "object",
+            "required": ["id"],
+            "properties": {
+              "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
+              "with": {
+                "type": "object",
+                "patternProperties": {
+                  "^[A-Za-z_][A-Za-z0-9_]*$": {
+                    "oneOf": [
+                      { "type": ["string", "number", "boolean"] },
+                      {
+                        "type": "array",
+                        "items": { "type": ["string", "number", "boolean"] }
+                      }
+                    ]
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
+          }
+        ]
+      },
+      "description": "Additional registered checks; workflow-required checks are generated automatically"
+    },
+    "schedule": {
+      "type": ["object", "null"],
+      "required": ["triggers"],
       "properties": {
-        "cpu_request": { "type": "string", "pattern": "^[0-9]+(m|Mi|Gi|Ki)?$" },
-        "cpu_limit": { "type": "string", "pattern": "^[0-9]+(m|Mi|Gi|Ki)?$" },
-        "memory_request": { "type": "string", "pattern": "^[0-9]+(m|Mi|Gi|Ki)?$" },
-        "memory_limit": { "type": "string", "pattern": "^[0-9]+(m|Mi|Gi|Ki)?$" },
-        "ephemeral_request": { "type": "string", "pattern": "^[0-9]+(m|Mi|Gi|Ki)?$" },
-        "ephemeral_limit": { "type": "string", "pattern": "^[0-9]+(m|Mi|Gi|Ki)?$" }
+        "triggers": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["timezone", "start", "end"],
+            "properties": {
+              "timezone": { "type": "string", "minLength": 1 },
+              "start": { "type": "string", "pattern": "^[0-9*,/ -]+$" },
+              "end": { "type": "string", "pattern": "^[0-9*,/ -]+$" }
+            },
+            "additionalProperties": false
+          }
+        }
       },
       "additionalProperties": false
     },
     "keda_schedule": {
       "type": "object",
+      "required": ["timezone", "start", "end"],
       "properties": {
-        "timezone": { "type": "string", "pattern": "^[A-Za-z_/]+$" },
+        "timezone": { "type": "string", "minLength": 1 },
         "start": { "type": "string", "pattern": "^[0-9*,/ -]+$" },
         "end": { "type": "string", "pattern": "^[0-9*,/ -]+$" }
       },
-      "required": ["timezone", "start", "end"],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "description": "Deprecated input alias; rendered as profile.schedule.triggers"
     },
     "repo_url": {
       "type": "string",
       "pattern": "^https?://",
-      "description": "Instance repo URL (e.g. https://github.com/MyOrg/my-agent-dev)"
+      "description": "Instance repo URL for fork-manifest generation"
     },
     "github_org": {
       "type": "string",
       "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]*$",
-      "description": "GitHub org (used to construct repo_url if repo_url not provided)"
-    },
-    "claude_md_strategy": {
-      "type": "string",
-      "enum": ["append", "replace", "ignore"],
-      "default": "append"
+      "description": "GitHub org used to construct repo_url if absent"
     },
     "tech_stacks": {
       "type": "array",
@@ -134,7 +198,8 @@
             "type": "array",
             "items": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" }
           }
-        }
+        },
+        "additionalProperties": false
       }
     },
     "target_branch": {
@@ -143,5 +208,14 @@
       "default": "main"
     }
   },
+  "allOf": [
+    {
+      "if": {
+        "required": ["workflow"],
+        "properties": { "workflow": { "const": "jira-kanban" } }
+      },
+      "then": { "required": ["jira_project"] }
+    }
+  ],
   "additionalProperties": false
 }
