@@ -1,3 +1,5 @@
+import { isObject } from "./values.js";
+
 // Node 22 exposes these JSON APIs even though our TS lib target is ES2022.
 const json = JSON as unknown as {
   parse(
@@ -36,10 +38,6 @@ function pythonFloat(value: number): string {
   const magnitude = Math.abs(value);
   if (magnitude >= 1e16 || (magnitude > 0 && magnitude < 1e-4)) return value.toExponential();
   return Number.isInteger(value) ? `${value}.0` : String(value);
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 export function parseMcpJson(text: string) {

@@ -1,9 +1,10 @@
-import type { CallToolResult } from "@modelcontextprotocol/server";
 import pg, { type Pool, type PoolClient, type QueryResultRow } from "pg";
 import { z } from "zod";
 import { databaseTypes, inTransaction } from "./db.js";
 import { readDocumentJson } from "./document-json.js";
-import type { createToolRegistry } from "./tools.js";
+import { taskIdentityFields as identity } from "./schemas.js";
+import { strip } from "./text.js";
+import { toolResult as result, type ToolRegistry } from "./tools.js";
 
 const columns = "id, name, data, revision, created_at, updated_at";
 const metaColumns = "id, name, revision, created_at, updated_at";
@@ -18,7 +19,6 @@ const documentTypes: pg.CustomTypesConfig = {
   },
 };
 
-const identity = { external_key: z.string(), source_type: z.string().default("jira") };
 const named = { ...identity, name: z.string() };
 // MCP already supplies decoded JSON. Don't rebuild arbitrary objects or strip their keys.
 const data = z
@@ -27,9 +27,6 @@ const data = z
   .meta({
     type: ["array", "boolean", "integer", "number", "object", "string", "null"],
   });
-const strip = (value: string) =>
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: Python strip treats these separators as whitespace.
-  value.replace(/^[\p{White_Space}\x1c-\x1f]+|[\p{White_Space}\x1c-\x1f]+$/gu, "");
 const expected = z
   .union([z.number().refine(Number.isInteger), z.string().regex(/^[+-]?\d+$/), z.null()])
   .prefault(null)
@@ -43,16 +40,6 @@ const sourceTypeHelp =
 const generationHelp = `expected_revision guards the data version; expected_id guards the record generation —
 delete + recreate of the same name starts a new record (new id, revision restarts at 1),
 which expected_revision alone cannot detect but expected_id rejects atomically.`;
-
-function result(value: object, wrap = false): CallToolResult {
-  return {
-    isError: false,
-    content:
-      Array.isArray(value) && !value.length ? [] : [{ type: "text", text: JSON.stringify(value) }],
-    structuredContent: wrap ? { result: value } : value,
-    ...(wrap && { _meta: { fastmcp: { wrap_result: true } } }),
-  };
-}
 
 function validateName(name: string): string {
   name = strip(name);
@@ -200,10 +187,7 @@ async function mutateDocument<T>(
   );
 }
 
-export function registerTaskDocumentTools(
-  tools: ReturnType<typeof createToolRegistry>,
-  pool: Pool,
-): void {
+export function registerTaskDocumentTools(tools: ToolRegistry, pool: Pool): void {
   tools.register({
     name: "task_document_create",
     description: `Store a durable JSON document on a task. Persists through archival; never auto-expired.

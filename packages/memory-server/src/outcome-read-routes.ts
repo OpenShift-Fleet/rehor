@@ -1,6 +1,5 @@
 import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
-import { pythonTruthy } from "./artifacts.js";
 import { createLogger } from "./log.js";
 import {
   filteredOutcomes,
@@ -13,8 +12,8 @@ import { summarizeOutcomes, trendOutcomes } from "./outcome-rollups.js";
 import { internalServerError, json, queryParamsOf } from "./rest-routes.js";
 import { type OutcomeReportRow, outcomeFromRow } from "./task-outcomes.js";
 import type { TaskRow } from "./task-rows.js";
-import { strip } from "./text.js";
-import { isDecimalInteger } from "./tool-input.js";
+import { isDecimalInteger, strip } from "./text.js";
+import { pythonTruthy } from "./values.js";
 
 const logger = createLogger("bot_memory_server.api");
 const path = "/api/task-outcomes";

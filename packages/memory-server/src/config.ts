@@ -36,11 +36,22 @@ function databaseUrl(env: NodeJS.ProcessEnv): string {
   return postgresUrl.parse(`${base}?sslmode=${encodeURIComponent(sslmode)}${compat}`);
 }
 
+export function jiraBrowseUrl(env: NodeJS.ProcessEnv = process.env): string {
+  return `${(env.JIRA_URL ?? "").replace(/\/+$/, "")}/browse`;
+}
+
+export function resolveModelDir(env: NodeJS.ProcessEnv = process.env): string {
+  return resolve(env.MODEL_DIR ?? fileURLToPath(new URL("../model", import.meta.url)));
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
   return {
     databaseUrl: databaseUrl(env),
     debug: env.DEBUG === "true",
     staticDir: env.STATIC_DIR === undefined ? defaultStaticDir : resolve(env.STATIC_DIR),
+    readonlyKey: env.READONLY_API_KEY,
+    instanceNavigation: env.INSTANCE_NAVIGATION ?? "",
+    jiraBrowse: jiraBrowseUrl(env),
     uploadMemoryPassword: env.UPLOAD_MEMORY_PASSWORD,
     slackWebhookUrl: env.SLACK_WEBHOOK_URL,
     kubearchiveToken: env.KUBEARCHIVE_TOKEN,

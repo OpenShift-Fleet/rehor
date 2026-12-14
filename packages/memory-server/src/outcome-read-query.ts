@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { strip } from "./text.js";
-import { isDecimalInteger } from "./tool-input.js";
+import { lastParam } from "./rest-routes.js";
+import { isDecimalInteger, strip } from "./text.js";
 
 export const taskOutcomesCte = `
 WITH task_outcomes AS (
@@ -62,7 +62,7 @@ WITH task_outcomes AS (
 export class OutcomeQueryError extends Error {}
 
 function dateParam(query: URLSearchParams, key: "from" | "to") {
-  const value = query.getAll(key).at(-1);
+  const value = lastParam(query, key);
   if (value === undefined) return null;
   if (value.startsWith("0000") || !z.iso.date().safeParse(value).success)
     throw new OutcomeQueryError(`${key} must use YYYY-MM-DD format`);
@@ -104,7 +104,7 @@ const enumFilters = [
 export function filteredOutcomes(query: URLSearchParams, dates?: { from: string; to: string }) {
   const params: (string | string[])[] = [];
   const conditions: string[] = [];
-  const last = (key: string) => query.getAll(key).at(-1);
+  const last = (key: string) => lastParam(query, key);
   const repos = query.getAll("repo");
   if (repos.length) conditions.push(`canonical_repositories ?| $${params.push(repos)}::text[]`);
   for (const [key, column, allowed, message] of enumFilters) {
@@ -154,8 +154,8 @@ export function monthKeys(from: string, to: string) {
 }
 
 export function pagination(query: URLSearchParams) {
-  const rawLimit = strip(query.getAll("limit").at(-1) ?? "50");
-  const rawOffset = strip(query.getAll("offset").at(-1) ?? "0");
+  const rawLimit = strip(lastParam(query, "limit") ?? "50");
+  const rawOffset = strip(lastParam(query, "offset") ?? "0");
   if (!isDecimalInteger(rawLimit) || !isDecimalInteger(rawOffset))
     throw new OutcomeQueryError("limit and offset must be integers");
   const limit = Number(rawLimit);
