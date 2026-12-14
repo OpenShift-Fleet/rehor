@@ -1,13 +1,13 @@
 import type { Pool } from "pg";
 import { z } from "zod";
-import type { createEventBus } from "./events.js";
+import type { EventBus } from "./events.js";
 import { createLogger } from "./log.js";
+import { nullableString as nullableText } from "./schemas.js";
 import { type DigestTask, formatDigest } from "./slack-digest.js";
-import { type createToolRegistry, toolResult } from "./tools.js";
+import { type ToolRegistry, toolResult } from "./tools.js";
 
 const logger = createLogger("bot_memory_server.tools.slack");
 const cooldown = 48 * 60 * 60 * 1000;
-const nullableText = z.string().nullable().default(null);
 const missingWebhook = "SLACK_WEBHOOK_URL not configured";
 const insertNotification = `INSERT INTO slack_notifications (external_key, source_type, event_type, message)
                              VALUES ($1, $2, $3, $4)`;
@@ -31,9 +31,9 @@ async function postWebhook(url: string, payload: { text: string } | { msg: strin
 }
 
 export function registerSlackTools(
-  tools: ReturnType<typeof createToolRegistry>,
+  tools: ToolRegistry,
   pool: Pool,
-  bus: ReturnType<typeof createEventBus>,
+  bus: EventBus,
   configuredWebhook?: string,
 ): void {
   tools.register({

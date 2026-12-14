@@ -1,7 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { unescape as decodePath } from "node:querystring";
 import fastify from "fastify";
-import { json } from "./rest-routes.js";
+import { decodePath, json } from "./rest-routes.js";
 
 function digest(key: string): Buffer {
   return createHash("sha256").update(key).digest();
@@ -11,7 +10,7 @@ export function createReadonlyServer(apiKey: string | undefined) {
   const app = fastify();
   const expected = apiKey ? digest(apiKey) : undefined;
   app.addHook("onRequest", async (request, reply) => {
-    const path = decodePath(request.url.split("?", 1)[0]);
+    const path = decodePath(request.url);
     if (request.method === "GET" && path === "/health") return;
     if (path.startsWith("/api/task-outcomes/")) {
       const key = request.headers["x-api-key"];

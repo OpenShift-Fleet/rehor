@@ -1,21 +1,17 @@
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
-import { isObject, pythonTruthy } from "./artifacts.js";
-import type { createEventBus } from "./events.js";
+import { inTransaction } from "./db.js";
+import type { EventBus } from "./events.js";
 import { createLogger } from "./log.js";
-import { configureRawBodyRoutes } from "./rest-routes.js";
-import { archiveTask, TaskArchiveError } from "./task-archive.js";
+import { configureRawBodyRoutes, lastParam, queryParamsOf } from "./rest-routes.js";
+import { AmbiguousTaskKeyError, archiveTask, lockTask, TaskArchiveError } from "./task-archive.js";
 import { activeStatuses, restoredStatus, type TaskRow, taskFields } from "./task-rows.js";
+import { isObject, pythonTruthy } from "./values.js";
 
 const logger = createLogger("bot_memory_server.api");
 
-function params(request: FastifyRequest): URLSearchParams {
-  const query = request.url.indexOf("?");
-  return new URLSearchParams(query < 0 ? "" : request.url.slice(query));
-}
-
 function last(query: URLSearchParams, key: string): string | null {
-  return query.getAll(key).at(-1) ?? null;
+  return lastParam(query, key) ?? null;
 }
 
 function pageInt(value: string | null, fallback: bigint): bigint {
@@ -89,18 +85,14 @@ function pauseReason(raw: unknown): string {
   return reason;
 }
 
-export function mountTaskRoutes(
-  app: FastifyInstance,
-  pool: Pool,
-  bus: ReturnType<typeof createEventBus>,
-): void {
+export function mountTaskRoutes(app: FastifyInstance, pool: Pool, bus: EventBus): void {
   app.register(async (routes) => {
     configureRawBodyRoutes(routes, (error) => logger.error("Task request failed", error));
-    routes.get("/api/tasks", (request) => listTasks(pool, params(request)));
+    routes.get("/api/tasks", (request) => listTasks(pool, queryParamsOf(request)));
     routes.delete<{ Params: { "*": string } }>("/api/tasks/*", async (request, reply) => {
       const external_key = request.params["*"];
       if (!external_key) return reply.code(400).send({ error: "missing key" });
-      const query = params(request);
+      const query = queryParamsOf(request);
       const manual = (last(query, "manual") ?? "false").toLowerCase();
       if (manual !== "true" && manual !== "false")
         return reply.code(400).send({ error: "manual must be true or false" });
@@ -123,47 +115,53 @@ export function mountTaskRoutes(
         return reply.callNotFound();
       const external_key = path.slice(0, split);
       if (!external_key) return reply.code(400).send({ error: "missing key" });
-      if (action === "pause") {
-        const reason = pauseReason(request.body);
-        const {
-          rows: [row],
-        } = await pool.query<TaskRow>(
-          `UPDATE tasks SET status = 'paused', outcome_report_id = NULL, last_addressed = NOW(),
-            paused_reason = $2, metadata = jsonb_set(COALESCE(metadata, '{}'), '{status_before_pause}', to_jsonb(status::text))
-           WHERE external_key = $1 AND status = ANY($3::task_status[]) RETURNING *`,
-          [external_key, reason, activeStatuses],
-        );
-        if (!row)
-          return reply.code(404).send({ error: `Task ${external_key} not found or not active` });
-        bus.publish("task_updated", { external_key, status: "paused", summary: reason });
-        return { paused: true, external_key, task: restTask(row) };
-      }
+      const source = last(queryParamsOf(request), "source_type");
+      if (source === "") return reply.code(400).send({ error: "source_type must not be empty" });
+      const reason = action === "pause" ? pauseReason(request.body) : null;
       const previous = action === "unarchive" ? "archived" : "paused";
-      const missing = { error: `Task ${external_key} not found or not ${previous}` };
-      const {
-        rows: [existing],
-      } = await pool.query<TaskRow>(
-        "SELECT * FROM tasks WHERE external_key = $1 AND status = $2::task_status",
-        [external_key, previous],
-      );
-      if (!existing) return reply.code(404).send(missing);
-      const status = restoredStatus(existing);
-      const {
-        rows: [row],
-      } = await pool.query<TaskRow>(
-        `UPDATE tasks SET status = $2::task_status, paused_reason = NULL, outcome_report_id = NULL,
-          ${action === "unarchive" ? "archived_at = NULL," : ""}
-          last_addressed = NOW(), metadata = metadata - 'status_before_pause'
-         WHERE external_key = $1 AND status = $3::task_status RETURNING *`,
-        [external_key, status, previous],
-      );
-      if (!row) return reply.code(404).send(missing);
-      bus.publish("task_updated", { external_key, status });
-      return {
-        [action === "unarchive" ? "unarchived" : "unpaused"]: true,
-        external_key,
-        task: restTask(row),
-      };
+      const eligible = action === "pause" ? activeStatuses : [previous];
+      try {
+        const row = await inTransaction(pool, async (db) => {
+          const existing = await lockTask(db, external_key, source, eligible);
+          if (!existing || !eligible.includes(existing.status)) return;
+          if (reason !== null) {
+            const { rows } = await db.query<TaskRow>(
+              `UPDATE tasks SET status = 'paused', outcome_report_id = NULL, last_addressed = NOW(),
+                paused_reason = $2, metadata = jsonb_set(COALESCE(metadata, '{}'), '{status_before_pause}', to_jsonb(status::text))
+               WHERE id = $1 RETURNING *`,
+              [existing.id, reason],
+            );
+            return rows[0];
+          }
+          const { rows } = await db.query<TaskRow>(
+            `UPDATE tasks SET status = $2::task_status, paused_reason = NULL, outcome_report_id = NULL,
+              ${action === "unarchive" ? "archived_at = NULL," : ""}
+              last_addressed = NOW(), metadata = metadata - 'status_before_pause'
+             WHERE id = $1 RETURNING *`,
+            [existing.id, restoredStatus(existing)],
+          );
+          return rows[0];
+        });
+        if (!row)
+          return reply.code(404).send({
+            error: `Task ${external_key} not found or not ${action === "pause" ? "active" : previous}`,
+          });
+        bus.publish("task_updated", {
+          external_key,
+          status: row.status,
+          ...(reason !== null && { summary: reason }),
+        });
+        return {
+          [action === "pause" ? "paused" : action === "unarchive" ? "unarchived" : "unpaused"]:
+            true,
+          external_key,
+          task: restTask(row),
+        };
+      } catch (error) {
+        if (error instanceof AmbiguousTaskKeyError)
+          return reply.code(409).send({ error: error.message });
+        throw error;
+      }
     });
   });
 }

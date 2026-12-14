@@ -22,15 +22,45 @@ type SummaryCounts = StateCounts &
 type TrendCounts = StateCounts & CategoryCounts & { delivery_count: number };
 type Query = ReturnType<typeof filteredOutcomes>;
 
-function stateCounts(row: StateCounts) {
+function stateCounts(count: (key: keyof StateCounts) => number) {
   return {
-    acceptedCount: row.accepted_count,
-    rejectedCount: row.rejected_count,
-    obsoleteCount: row.obsolete_count,
-    inconclusiveCount: row.inconclusive_count,
-    unreportedCount: row.unreported_count,
-    wipCount: row.wip_count,
+    acceptedCount: count("accepted_count"),
+    rejectedCount: count("rejected_count"),
+    obsoleteCount: count("obsolete_count"),
+    inconclusiveCount: count("inconclusive_count"),
+    unreportedCount: count("unreported_count"),
+    wipCount: count("wip_count"),
   };
+}
+
+const states = ["accepted", "rejected", "obsolete", "inconclusive", "unreported", "wip"] as const;
+
+function stateCountColumns(category: "delivery" | "grooming", count: string, prefix = "") {
+  const aliasPrefix = category === "grooming" ? "grooming_" : "";
+  return states
+    .map(
+      (state) =>
+        `${count} FILTER (WHERE ${prefix}category = '${category}' AND ${prefix}state = '${state}') AS ${aliasPrefix}${state}_count`,
+    )
+    .join(",\n            ");
+}
+
+function rollupColumns(byRepository: boolean) {
+  const count = byRepository ? "COUNT(DISTINCT f.task_id)" : "COUNT(*)";
+  const prefix = byRepository ? "f." : "";
+  return `${count} AS task_count,
+            ${count} FILTER (WHERE ${prefix}category = 'delivery') AS delivery_task_count,
+            ${count} FILTER (WHERE ${prefix}category = 'monitoring') AS monitoring_count,
+            ${count} FILTER (WHERE ${prefix}category = 'grooming') AS grooming_count,
+            ${stateCountColumns("grooming", count, prefix)},
+            ${stateCountColumns("delivery", count, prefix)},
+            ${count} FILTER (
+                WHERE ${prefix}category = 'delivery' AND ${prefix}state = 'accepted' AND EXISTS (
+                    SELECT 1
+                    FROM jsonb_array_elements(COALESCE(${prefix}evidence, '[]'::jsonb)) AS evidence_item(value)
+                    WHERE LOWER(evidence_item.value->>'disposition') = 'won''t do'
+                )
+            ) AS accepted_no_op_count`;
 }
 
 function acceptanceRate(row: StateCounts) {
@@ -49,15 +79,8 @@ function rollup(row: SummaryCounts) {
     deliveryTaskCount: row.delivery_task_count,
     monitoringCount: row.monitoring_count,
     groomingCount: row.grooming_count,
-    groomingOutcomes: {
-      acceptedCount: row.grooming_accepted_count,
-      rejectedCount: row.grooming_rejected_count,
-      obsoleteCount: row.grooming_obsolete_count,
-      inconclusiveCount: row.grooming_inconclusive_count,
-      unreportedCount: row.grooming_unreported_count,
-      wipCount: row.grooming_wip_count,
-    },
-    ...stateCounts(row),
+    groomingOutcomes: stateCounts((key) => row[`grooming_${key}`]),
+    ...stateCounts((key) => row[key]),
     acceptedNoOpCount: row.accepted_no_op_count,
   };
 }
@@ -87,63 +110,13 @@ export async function summarizeOutcomes(pool: Pool, { cte, params, period }: Que
     rows: [counts],
   } = await pool.query<SummaryCounts>(
     `${cte}
-        SELECT COUNT(*) AS task_count,
-            COUNT(*) FILTER (WHERE category = 'delivery') AS delivery_task_count,
-            COUNT(*) FILTER (WHERE category = 'monitoring') AS monitoring_count,
-            COUNT(*) FILTER (WHERE category = 'grooming') AS grooming_count,
-            COUNT(*) FILTER (WHERE category = 'grooming' AND state = 'accepted') AS grooming_accepted_count,
-            COUNT(*) FILTER (WHERE category = 'grooming' AND state = 'rejected') AS grooming_rejected_count,
-            COUNT(*) FILTER (WHERE category = 'grooming' AND state = 'obsolete') AS grooming_obsolete_count,
-            COUNT(*) FILTER (WHERE category = 'grooming' AND state = 'inconclusive') AS grooming_inconclusive_count,
-            COUNT(*) FILTER (WHERE category = 'grooming' AND state = 'unreported') AS grooming_unreported_count,
-            COUNT(*) FILTER (WHERE category = 'grooming' AND state = 'wip') AS grooming_wip_count,
-            COUNT(*) FILTER (WHERE category = 'delivery' AND state = 'accepted') AS accepted_count,
-            COUNT(*) FILTER (
-                WHERE category = 'delivery' AND state = 'accepted' AND EXISTS (
-                    SELECT 1
-                    FROM jsonb_array_elements(COALESCE(evidence, '[]'::jsonb)) AS evidence_item(value)
-                    WHERE LOWER(evidence_item.value->>'disposition') = 'won''t do'
-                )
-            ) AS accepted_no_op_count,
-            COUNT(*) FILTER (WHERE category = 'delivery' AND state = 'rejected') AS rejected_count,
-            COUNT(*) FILTER (WHERE category = 'delivery' AND state = 'obsolete') AS obsolete_count,
-            COUNT(*) FILTER (WHERE category = 'delivery' AND state = 'inconclusive') AS inconclusive_count,
-            COUNT(*) FILTER (WHERE category = 'delivery' AND state = 'unreported') AS unreported_count,
-            COUNT(*) FILTER (WHERE category = 'delivery' AND state = 'wip') AS wip_count
+        SELECT ${rollupColumns(false)}
         FROM filtered`,
     params,
   );
   const { rows: repositoryRows } = await pool.query<SummaryCounts & { repo: string }>(
     `${cte}
-        SELECT repositories.repo,
-            COUNT(DISTINCT f.task_id) AS task_count,
-            COUNT(DISTINCT f.task_id) FILTER (WHERE f.category = 'delivery') AS delivery_task_count,
-            COUNT(DISTINCT f.task_id) FILTER (WHERE f.category = 'monitoring') AS monitoring_count,
-            COUNT(DISTINCT f.task_id) FILTER (WHERE f.category = 'grooming') AS grooming_count,
-            COUNT(DISTINCT f.task_id) FILTER (WHERE f.category = 'grooming' AND f.state = 'accepted')
-                AS grooming_accepted_count,
-            COUNT(DISTINCT f.task_id) FILTER (WHERE f.category = 'grooming' AND f.state = 'rejected')
-                AS grooming_rejected_count,
-            COUNT(DISTINCT f.task_id) FILTER (WHERE f.category = 'grooming' AND f.state = 'obsolete')
-                AS grooming_obsolete_count,
-            COUNT(DISTINCT f.task_id) FILTER (WHERE f.category = 'grooming' AND f.state = 'inconclusive')
-                AS grooming_inconclusive_count,
-            COUNT(DISTINCT f.task_id) FILTER (WHERE f.category = 'grooming' AND f.state = 'unreported')
-                AS grooming_unreported_count,
-            COUNT(DISTINCT f.task_id) FILTER (WHERE f.category = 'grooming' AND f.state = 'wip') AS grooming_wip_count,
-            COUNT(DISTINCT f.task_id) FILTER (WHERE f.category = 'delivery' AND f.state = 'accepted') AS accepted_count,
-            COUNT(DISTINCT f.task_id) FILTER (
-                WHERE f.category = 'delivery' AND f.state = 'accepted' AND EXISTS (
-                    SELECT 1
-                    FROM jsonb_array_elements(COALESCE(f.evidence, '[]'::jsonb)) AS evidence_item(value)
-                    WHERE LOWER(evidence_item.value->>'disposition') = 'won''t do'
-                )
-            ) AS accepted_no_op_count,
-            COUNT(DISTINCT f.task_id) FILTER (WHERE f.category = 'delivery' AND f.state = 'rejected') AS rejected_count,
-            COUNT(DISTINCT f.task_id) FILTER (WHERE f.category = 'delivery' AND f.state = 'obsolete') AS obsolete_count,
-            COUNT(DISTINCT f.task_id) FILTER (WHERE f.category = 'delivery' AND f.state = 'inconclusive') AS inconclusive_count,
-            COUNT(DISTINCT f.task_id) FILTER (WHERE f.category = 'delivery' AND f.state = 'unreported') AS unreported_count,
-            COUNT(DISTINCT f.task_id) FILTER (WHERE f.category = 'delivery' AND f.state = 'wip') AS wip_count
+        SELECT repositories.repo, ${rollupColumns(true)}
         FROM filtered f
         CROSS JOIN LATERAL jsonb_array_elements_text(f.canonical_repositories) AS repositories(repo)
         GROUP BY repositories.repo
@@ -232,12 +205,7 @@ export async function trendOutcomes(
             COUNT(*) FILTER (WHERE category = 'delivery') AS delivery_count,
             COUNT(*) FILTER (WHERE category = 'monitoring') AS monitoring_count,
             COUNT(*) FILTER (WHERE category = 'grooming') AS grooming_count,
-            COUNT(*) FILTER (WHERE category = 'delivery' AND state = 'accepted') AS accepted_count,
-            COUNT(*) FILTER (WHERE category = 'delivery' AND state = 'rejected') AS rejected_count,
-            COUNT(*) FILTER (WHERE category = 'delivery' AND state = 'obsolete') AS obsolete_count,
-            COUNT(*) FILTER (WHERE category = 'delivery' AND state = 'inconclusive') AS inconclusive_count,
-            COUNT(*) FILTER (WHERE category = 'delivery' AND state = 'unreported') AS unreported_count,
-            COUNT(*) FILTER (WHERE category = 'delivery' AND state = 'wip') AS wip_count
+            ${stateCountColumns("delivery", "COUNT(*)")}
         FROM filtered
         GROUP BY date_trunc('month', event_at AT TIME ZONE 'UTC')
         ORDER BY month`,
@@ -252,7 +220,7 @@ export async function trendOutcomes(
       deliveryCount: row.delivery_count,
       monitoringCount: row.monitoring_count,
       groomingCount: row.grooming_count,
-      ...stateCounts(row),
+      ...stateCounts((key) => row[key]),
       acceptanceRate: acceptanceRate(row),
     };
   });

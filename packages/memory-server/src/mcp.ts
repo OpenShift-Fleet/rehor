@@ -13,7 +13,7 @@ import type { FastifyInstance } from "fastify";
 import { parseMcpJson } from "./document-json.js";
 import { createLogger } from "./log.js";
 import { recordMcpRequest } from "./metrics.js";
-import type { createToolRegistry } from "./tools.js";
+import type { ToolRegistry } from "./tools.js";
 
 const legacyVersion = "2025-11-25";
 // Python mcp 1.30.0 and TS SDK overlap, newest first for the SDK's fallback.
@@ -87,7 +87,7 @@ class LegacySessionTransport extends WebStandardStreamableHTTPServerTransport {
   }
 }
 
-export function mountMcp(app: FastifyInstance, tools: ReturnType<typeof createToolRegistry>): void {
+export function mountMcp(app: FastifyInstance, tools: ToolRegistry): void {
   // Associate the guard result with the SDK's request context, not its session.
   const requestRejections = new WeakMap<Request, string>();
   const makeServer = (supportedProtocolVersions: string[]) => {

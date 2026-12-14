@@ -82,14 +82,13 @@ jobs:
           server_pid=$!
           trap 'kill "$server_pid" 2>/dev/null || true; wait "$server_pid" || true' EXIT
 
-          cd packages/memory-server
-          node test/contract/wait-ready.mjs "$server_pid" 30 \
+          node packages/memory-server/test/contract/wait-ready.mjs "$server_pid" 30 \
             http://127.0.0.1:8080/health http://127.0.0.1:8081/health http://127.0.0.1:9091/metrics
-          node --test --test-timeout=15000 test/contract/*.test.mjs
+          npm exec -- nx run @rehor/memory-server:contract --output-style=static
           PGPASSWORD="$PGSQL_PASSWORD" psql -v ON_ERROR_STOP=1 -h "$PGSQL_HOSTNAME" -p "$PGSQL_PORT" \
-            -U "$PGSQL_USER" -d "$PGSQL_DATABASE" -f test/scenario/fixtures.sql
+            -U "$PGSQL_USER" -d "$PGSQL_DATABASE" -f packages/memory-server/test/scenario/fixtures.sql
           DATABASE_URL="postgresql://$PGSQL_USER:$PGSQL_PASSWORD@$PGSQL_HOSTNAME:$PGSQL_PORT/$PGSQL_DATABASE" \
-            CONTRACT_WRITES=1 node --test --test-concurrency=1 --test-timeout=15000 test/scenario/*.test.mjs
+            CONTRACT_WRITES=1 npm exec -- nx run @rehor/memory-server:scenario --output-style=static
 
       - name: Print TypeScript server log
         if: failure()

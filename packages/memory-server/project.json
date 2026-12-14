@@ -34,6 +34,15 @@
         "command": "node --test --test-timeout=15000 test/contract/*.test.mjs",
         "cwd": "packages/memory-server"
       }
+    },
+    "scenario": {
+      "description": "Run serial write scenarios against a running server and disposable PostgreSQL database.",
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "node --test --test-concurrency=1 --test-timeout=15000 test/scenario/*.test.mjs",
+        "cwd": "packages/memory-server"
+      }
     }
   }
 }

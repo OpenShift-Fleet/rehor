@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
-import type { createEventBus } from "./events.js";
+import type { EventBus } from "./events.js";
 import { lockTokenError, sessionBody, textError, validText } from "./session-input.js";
 
 type Lease = { holder: string; acquired_at: string; expires_at: string };
@@ -14,11 +14,7 @@ function validTtl(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= ttlMax;
 }
 
-export function mountSessionLocks(
-  app: FastifyInstance,
-  pool: Pool,
-  bus: ReturnType<typeof createEventBus>,
-): void {
+export function mountSessionLocks(app: FastifyInstance, pool: Pool, bus: EventBus): void {
   app.get("/api/locks", async () => {
     // Deliberately include expired rows. Consumers read expires_at.
     const { rows } = await pool.query<Lease & { lock_key: string }>(
@@ -91,7 +87,7 @@ export function mountSessionLocks(
     if (error) return reply.code(400).send({ error });
 
     const { rowCount } = await pool.query(
-      "DELETE FROM session_locks WHERE lock_key = $1 AND lock_token = $2 RETURNING lock_token",
+      "DELETE FROM session_locks WHERE lock_key = $1 AND lock_token = $2",
       [key, lock_token],
     );
     bus.publish("session_locks", { action: "release", key });

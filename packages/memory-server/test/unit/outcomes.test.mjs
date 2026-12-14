@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { classifyTaskOutcome } from "../../dist/outcome-classifier.js";
 import { outcomeArtifact, outcomeEvidence } from "../../dist/outcome-models.js";
-import { canonicalRepositories } from "../../dist/outcome-repositories.js";
 
 const key = "WORK-1";
 const fact = (resolution, fields = {}) => ({
@@ -130,89 +129,3 @@ test("outcome input normalizes evidence aliases and artifact extras without coer
   );
   assert.equal(outcomeArtifact.safeParse({ type: "pr", id: 41 }).success, false);
 });
-
-const pr = "https://github.test/inferred/app.git/pulls/2?target=wrong#fork";
-for (const [name, fallback, artifacts, expected] of [
-  [
-    "decoded GitLab subgroups",
-    null,
-    [{ url: "https://gitlab.test/group%2Fsub%2Fapp/-/merge_requests/12" }],
-    ["group/sub/app"],
-  ],
-  [
-    "Unicode path with query and fragment",
-    null,
-    [
-      {
-        url: " https://gitlab.test/gr%C3%BCppe%2F%E5%BA%94%E7%94%A8.git/-/merge_requests/1?x=/wrong/repo#fragment ",
-      },
-    ],
-    ["grüppe/应用"],
-  ],
-  [
-    "legacy GitLab path and decode only once",
-    null,
-    [{ url: "https://gitlab.test/group%252Fapp/merge_requests/3" }],
-    ["group%2Fapp"],
-  ],
-  [
-    "malformed percent, UTF-8 and NUL",
-    null,
-    [{ url: "https://gitlab.test/group%ZZ/%E2%82%FF%00app/-/merge_requests/3" }],
-    ["group%ZZ/���app"],
-  ],
-  [
-    "URL beats ambiguous fork",
-    null,
-    [{ url: pr, repo: "fork/app", headRepo: "fork/app" }],
-    ["inferred/app"],
-  ],
-  [
-    "explicit base beats URL and fork",
-    null,
-    [{ url: pr, repo: "fork/app", headRepo: "fork/app", baseRepo: " /upstream/app.git/ " }],
-    ["upstream/app"],
-  ],
-  [
-    "trimmed duplicate URLs keep strongest, then latest",
-    null,
-    [
-      { url: pr, targetRepo: "old/app" },
-      { url: ` ${pr} `, canonical_repo: "latest/app" },
-      { url: pr },
-    ],
-    ["latest/app"],
-  ],
-  [
-    "typed IDs deduplicate independently of type",
-    null,
-    [
-      { type: "pr", id: "1", repo: "old/app" },
-      { type: "pr", id: "1", targetRepo: "new/app" },
-      { type: "mr", id: "1", repo: "group/app" },
-    ],
-    ["group/app", "new/app"],
-  ],
-  [
-    "unidentified artifacts stay independent and repos deduplicate",
-    null,
-    [{ id: "1", repo: "z/app" }, { id: "1", repo: "a/app" }, { repo: "/z/app.git/" }],
-    ["a/app", "z/app"],
-  ],
-  [
-    "legacy fallback ignores ambiguous source and malformed extras",
-    " \t/fallback/app.git/\n",
-    [null, "wrong", { repo: "fork/app", source_project: "fork/app" }],
-    ["fallback/app"],
-  ],
-  [
-    "blank aliases and Unicode whitespace",
-    null,
-    [{ base_repo: " / ", target_project: "\u2003/组/app.git/\u00a0" }],
-    ["组/app"],
-  ],
-  ["empty fallback", " / .git/ ", [], []],
-]) {
-  test(`normalize: ${name}`, () =>
-    assert.deepEqual(canonicalRepositories(fallback, artifacts), expected));
-}

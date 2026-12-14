@@ -106,8 +106,10 @@ revision, and update count live in that validated document; PR comments carry
 human-readable summaries only. It never restores state from an old comment
 payload or a legacy local file.
 
-- A genuinely new PR/task with no review history or task document starts with
-  `update_count: 0` and an empty ledger.
+- The first authorized review of a PR with no prior review activity or task
+  document starts with `update_count: 0` and an empty ledger. An interrupted
+  first review can resume at the same revision if its task was claimed before
+  any ledger or publication was saved.
 - An existing task with a saved document is sent to the runner to validate and
   restore that state before review, verification, or feedback work.
 - If an existing task has prior review activity but the document is missing,
