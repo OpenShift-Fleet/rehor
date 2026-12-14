@@ -59,13 +59,13 @@ Bot applies exactly one `onboarding:*` step label. Preflight reads labels for st
 | `onboarding:scaffolding-pr` | 1 | PR merged | Phase 1 ticket→Done, `/post-konflux-questions` |
 | `onboarding:konflux-info` | 2 | team responded | `/generate-konflux`, open MR |
 | `onboarding:konflux-mr` | 2 | MR merged | `/post-konflux-instructions` |
-| `onboarding:tekton-setup` | 2 | pipelines+Quay | Phase 2 ticket→Done, gather deploy details (dedicated: checkpoint), `/generate-app-interface`, open MR |
-| `onboarding:app-interface-mr` | 3 | MR merged | `/post-manual-steps` |
-| `onboarding:manual-steps` | 3 | steps confirmed | verify deployment |
+| `onboarding:tekton-setup` | 2 | pipelines+runner image | Phase 2 ticket→Done, finalize profile image, confirm dispatcher/secret readiness, `/post-manual-steps` |
+| `onboarding:app-interface-mr` | 3 | legacy direct-runner MR merged | Existing-ticket compatibility only; never generate this for new dispatcher-managed instances |
+| `onboarding:manual-steps` | 3 | dispatcher setup confirmed | verify profile and dispatched run |
 | `onboarding:verification` | 3 | verified | close epic |
 | `onboarding:complete` | — | — | — |
 
-**`onboarding:blocked`** — additive label (does NOT replace the step label). Applied whenever manual intervention from the Rehor development team is required and the bot cannot advance on its own. Examples: team lacks an app-interface role, dedicated proxy setup needed, dedicated GCP project guidance, unsupported tech stack flagged for review. Preflight should skip tickets with this label. When the blocker is resolved (team replies or Rehor team assists), remove `onboarding:blocked` and resume from the current step label. Always post a Jira comment explaining what's blocked and how to unblock before applying.
+**`onboarding:blocked`** — additive label (does NOT replace the step label). Apply when platform-owned dispatcher enrollment, Tier-2 Secret provisioning, provider/gateway routing, or unsupported stack work blocks safe progress. Preflight should skip tickets with this label. When the blocker is resolved, remove `onboarding:blocked` and resume from the current step label. Always post a Jira comment explaining the exact dependency and how to unblock before applying.
 
 **Advance**: replace `onboarding:*` step label via `jira_update_issue`. Phase boundaries → transition completed phase sub-ticket to Done. Transition the *next* phase sub-ticket to In Progress only when the team has action items (MR to merge, repo to create), not when the bot is still gathering info.
 
@@ -77,7 +77,7 @@ All active clean → capacity → pick candidate from **REHOR** Jira project onl
 
 Task metadata:
 ```json
-{"phase":1,"step":"intake","epic_key":"PROJ-123","phase_tickets":{"phase1":"PROJ-124","phase2":"PROJ-125","phase3":"PROJ-126"},"requirements":{},"konflux":{}}
+{"phase":1,"step":"intake","epic_key":"PROJ-123","phase_tickets":{"phase1":"PROJ-124","phase2":"PROJ-125","phase3":"PROJ-126"},"requirements":{"team_name":"","instance_name":"","config_name":"","repo_url":"","github_org":"","repos":[],"workflow":"jira-sprint","bot_label":"rehor-ai-...","instance_id":"","jira_project":"","envs":[],"personas":[],"tech_stacks":[],"schedule":null,"sandbox_env":{},"fork_account":""},"konflux":{"quay_org":"","tenant":"","cluster":"","new_tenant":true,"admins":[],"maintainers":[],"cost_center":""},"deployment":{"image_repository":"","image_tag":"","config_path":""},"prs":[],"mrs":[],"last_addressed":""}
 ```
 
 **Task status**: `in_progress` for work, `pr_open` when PR/MR opened, `pr_changes` for review feedback.
@@ -94,16 +94,17 @@ Read ticket. Run `/post-intake` `{"epic_key"}`. Extract any pre-filled values fr
 
 Parse team responses from comments.
 
-**Defaults** (always set, not asked): `source: jira`
-
 **Naming** (suggested defaults — team can override any):
 - `instance_name`: repo name (e.g., `hcc-framework-agent-dev`). Also used as Konflux app/component name.
 - `instance_id`: fun human-readable bot identity for `BOT_INSTANCE_ID` (e.g., `Řehoř Hrubý z Jelení`)
 - `config_name`: `<slug>-config` — directory under `instance/`, always set explicitly
-- `bot_name`: `devbot-<slug>` (OpenShift deployment name)
 - `bot_label`: `rehor-ai-<slug>` (Jira label the bot filters on)
 
-The slug for `bot_name`, `bot_label`, and `config_name` is derived from team/project context, not from `instance_name`. These are all independently settable.
+The slug for `bot_label` and `config_name` is derived from team/project context, not from `instance_name`. `instance_id` is independently settable.
+
+**Dispatcher-managed profile**: New team instances use native OpenCode profiles. Use the approved workflow and registered preflights, a stable `BOT_INSTANCE_ID`, `BOT_EXECUTION_ENGINE: coordinator`, supported provider/model, explicit runner image repository/tag, and exact `instance/<config_name>/agent/instance.yaml` path. `generate-instance` emits a pending image reference until Phase 2; never claim it is deployable until replaced with the published image/tag.
+
+**Credentials**: Never ask for or accept secret values, webhook URLs, or Vault paths in Jira. Ask whether workload-scoped credentials are needed. Use only already provisioned Tier-2 Secret names/keys in `sandbox.env` or audited registered preflight `with:` values. Coordinate private ESO/Role/RoleBinding provisioning when absent; Tier-1 credentials stay platform-owned. Follow `dev-bot/docs/dispatcher-secrets.md` for exact reference and renderer behavior.
 
 When all gathered:
 1. `git clone` target repos (full clone — do NOT use `--depth 1`)
@@ -111,7 +112,7 @@ When all gathered:
 3. `needs_team_review` → tag Rehor team (unsupported stack), apply `onboarding:blocked`
 4. `/post-plan` w/ config
 
-Store all requirements in metadata.
+Store only non-secret requirements in metadata. `sandbox_env` may contain non-secret literals or approved Secret name/key references, never secret values, webhook URLs, or Vault paths.
 
 ### `onboarding:plan-posted`
 
@@ -135,10 +136,16 @@ Apply `onboarding:repo-requested`. Transition the Phase 1 sub-ticket to "In Prog
 
 Wait for repo URL. Verify access via `/auto-fork`.
 
-1. `/generate-instance` w/ requirements JSON → scaffolding + `fork-manifest.json`
+1. `/generate-instance` w/ requirements JSON → dispatcher-managed OpenCode profile, runner scaffolding, and `fork-manifest.json`
 2. `/auto-fork --from-manifest <output_dir>/fork-manifest.json` → forks instance repo, outputs fork URL
-3. Clone fork, copy scaffolding files, `git submodule add https://github.com/OpenShift-Fleet/rehor.git dev-bot`
+3. Clone fork and copy scaffolding files. Read the exact commit from this onboarding runner's verified `dev-bot` gitlink, add the generated `dev-bot` submodule, checkout that exact commit in the target repo, and stage the gitlink. Then run `git submodule update --init --recursive dev-bot` to verify it. Do not pin remote HEAD or use `git submodule update --remote`.
 4. Push branch `bot/onboarding-<TICKET_KEY>`, open PR
+
+The generated `instance.yaml` uses `runtime: opencode`, coordinator execution, registered workflow preflights, and `envs: []` when no optional presets are needed. Its image reference remains a Phase 2 placeholder until Konflux publishes the runner. No direct OpenShift `deploy/template.yaml` or legacy `CLAUDE.md` is generated. Never publish secret values or legacy profile output.
+
+Construct generator input from the supported fields in `generate-instance/SKILL.md` and its strict schema, not by passing the entire Jira/task metadata object. Put detected personas under their repo's `tech_stacks` entry and custom fork accounts on the relevant repo entries.
+
+Tier-2 references are allowed only after Secret name/key are provisioned and the deployed dispatcher supports rendering. Do not invent references during scaffolding. If a requested credential is not provisioned, record the blocker and coordinate private app-interface ESO/RBAC setup; do not copy the value into public config.
 
 **Note**: No `.tekton/` files — those come from Konflux Phase 2.
 
@@ -218,7 +225,27 @@ When MR merged: `/post-konflux-instructions` `{"epic_key", "instance_name", "qua
 
 ---
 
-## Phase 3: Deployment
+## Phase 3: Dispatcher-Managed Deployment
+
+### `onboarding:tekton-setup`
+
+Wait for: Konflux pipelines merged, runner image built, and image present in Quay.
+
+1. Phase 2 sub-ticket → Done only after runner image exists.
+2. Update `instance/<config_name>/agent/instance.yaml` with the exact published image repository and reviewed tag. Replace generator placeholders. If profile update requires a PR, open it against the instance repo and wait for merge before continuing.
+3. Ask whether the profile needs workload-scoped credentials. Never request or accept secret values, webhook URLs, Vault paths, or screenshots containing them. Collect only provisioned Tier-2 Kubernetes Secret names and keys.
+4. If a Secret is missing, coordinate private app-interface ESO provisioning, the `rehor.dev/secret-tier: "2"` label, and a Role/RoleBinding granting dispatcher `get` on that Secret only. Do not add references until sync, key, authorization, and deployed-renderer support are verified.
+5. Add approved references under `sandbox.env` or audited registered preflight `with:` values. Tier-1 credentials never enter profiles. Do not put secrets in top-level `env`, Jira, logs, or generated public files.
+6. Enroll the profile/config repository with the dispatcher using `dev-bot/docs/onboarding-new-instance.md`. Do not run `/generate-app-interface` for per-instance KEDA/OpenShift Deployment generation. If enrollment or private provisioning requires platform-owned work, apply `onboarding:blocked`, explain exact dependency, and hand off to the Rehor team.
+7. Verify profile discovery, image/provider/preflight configuration, Tier-2 rendering without exposing values, and a dispatched run with sandbox cleanup. Then post the manual verification checklist and advance to `onboarding:manual-steps`.
+
+### `onboarding:app-interface-mr`
+
+Legacy direct-runner state only. Do not generate or merge a per-instance SaaS Deployment for new dispatcher-managed onboarding. For a ticket already at this label, inspect history and current profile; if migration is ambiguous, stop and coordinate with the Rehor team rather than mixing direct-runner and dispatcher configuration.
+
+## Legacy Phase 3: Direct Deployment (not for new onboarding)
+
+The following direct-runner procedure is retained only as historical context for tickets already committed to that architecture. It is superseded by **Phase 3: Dispatcher-Managed Deployment** above. Never start a new `/generate-app-interface` direct Deployment workflow from this section.
 
 ### `onboarding:tekton-setup`
 
@@ -343,21 +370,13 @@ Link MR to Jira: `jira_create_remote_issue_link` on both the parent ticket and t
 
 ### Focused Onboarding Smoke Verification
 
-Carry the resolved `config_name` and `config_path` from the instance generation step into the app-interface generator's input. Confirm that `BOT_CONFIG_PATH` points to the profile actually generated, rather than deriving it from `instance_name` again.
+Before reporting smoke success, inspect actual artifacts and cross-references:
 
-Before reporting smoke success, inspect the actual outputs in all three generated trees:
+1. **Instance repository:** verify `.gitmodules`, `README.md`, `setup.sh`, and `instance/<config_name>/agent/{instance.yaml,AGENTS.md,mcp.json,project-repos.json}` exist. Parse YAML/JSON; confirm runtime, coordinator engine, unique ID, workflow preflights, provider/model, and final runner image path/tag.
+2. **Konflux repository:** verify returned `files_written` paths exist and parse generated YAML. Check repository and image names match approved inputs and the runner image was published.
+3. **Dispatcher/credentials:** verify the exact profile path is enrolled, dispatcher supports rendering, and all `sandbox.env` references name provisioned Tier-2 Secrets/keys. Verify sync and `get`-only authorization without reading or logging values. Confirm a dispatched run and sandbox cleanup.
 
-1. **Instance repository:** verify the returned file paths exist, including `deploy/template.yaml` and `instance/<config_name>/agent/instance.yaml`. Parse the generated YAML and check the selected profile path.
-2. **Konflux repository:** verify the returned `files_written` paths exist and parse the generated YAML. Check that the repository and image names match the instance inputs.
-3. **App-interface fixture:** parse the generated SaaS file and the actual edited `app.yml`, plus the role file when self-service access was requested. Check the deployment parameters, exactly one component with the requested repository URL (allowing a trailing `/` or terminal `.git`), and unchanged existing components and sibling fields. Follow the generator skill's component-format limitations and verify that expected component updates were not skipped.
-
-Use isolated synthetic repositories for this focused smoke. YAML parsing checks syntax and generated values; do not install local app-interface schemas, build a schema bundle, or run full app-interface validation for this smoke.
-
-Only after these checks, rerun the generators with identical inputs and compare the generated files byte-for-byte. An `action: unchanged` result alone is not validation: the SaaS file can already exist while another output is invalid or incomplete. Treat any returned `error` or nonzero exit status as a failed smoke.
-
-### `onboarding:app-interface-mr`
-
-When MR merged: `/post-manual-steps` `{"epic_key", "bot_label", "bot_name", "dedicated_proxy", "workflow"}`.
+Rerun generators with identical inputs and compare actual artifacts byte-for-byte only after validating their content. A temporary generator check, `action: unchanged`, or an unresolved image/secret placeholder is not acceptance evidence.
 
 ### `onboarding:manual-steps`
 
@@ -375,40 +394,19 @@ Post completion msg. Phase 3 sub-ticket → Done. Epic → Done/Release Pending.
 
 ### Shared vs Dedicated Infrastructure
 
-Determine early (Phase 1 intake) whether the team uses shared Rehor infrastructure or needs dedicated setup. Key questions: does the team need a separate GCP project (billing separation), or separate Jira/GitHub/GitLab credentials?
+Determine early whether the team can use shared dispatcher/model/service routes or requires distinct credentials, provider access, or service gateway. Do not assume a separate GCP project or direct OpenShift Deployment is required.
 
-> **Terminology**: "fork account" = the GitHub/GitLab service account the bot uses to fork repos and open PRs/MRs (e.g., `platex-rehor-bot`). Team-facing text (intake, plan) calls these "bot accounts" since that's the team's mental model.
+**Shared** (default): use the shared dispatcher and supported provider route, shared memory service, and standard fork accounts (`platex-rehor-bot` for GitHub; `platform-experience-services-bot` for GitLab).
 
-**Shared** (most teams — works across orgs, e.g., `RedHatInsights`, `project-kessel`):
-Uses the shared proxy, memory server, GitHub/GitLab fork accounts, namespace, and GCP project.
-- SaaS pattern: prefer a new `<instance>-deploy.yml` in the `platform-frontend-ai-dev` service tree. Main `deploy.yml` is reserved for platform instances, memory-server, and proxy — fallback only.
-- Konflux tenant: may be existing or new
-- GCP project: uses the shared project (discovered from `SHARED_SAAS_PATH`)
-- Proxy: shared `devbot-proxy` in same namespace
-- Fork accounts: `platex-rehor-bot` (GitHub), `platform-experience-services-bot` (GitLab)
-
-**Dedicated** (teams needing separate GCP billing or credentials):
-- Memory server: stays shared by default — only separate if the agent handles sensitive data
-- SaaS pattern: `separate` — new service tree in app-interface (not under `insights/platform-frontend-ai-dev`). Requires `service_tree` (e.g., `<platform>/<team>`) — ask the team where their service lives in app-interface. The onboarding bot can generate the SaaS deploy file once the service tree exists, but cannot yet bootstrap the full app-interface service structure (app.yml, namespace, pipeline provider). The team must work with the app-interface / app-sre team to set that up first.
-- Konflux tenant: almost always new
-- GCP project: team must provide their own (surface this early in Phase 1) — most common reason for dedicated infra (billing separation)
-- Proxy: dedicated proxy required — instruct team to create a ticket in the **REHOR** Jira project so the Rehor team can collaborate on setup. Apply `onboarding:blocked` until proxy setup is coordinated.
-- Fork accounts: required, no default — team must provide their own GitHub/GitLab fork accounts
-- Cost center: required, no default
-
-Surface GCP project, dedicated proxy, and fork account requirements in Phase 1 intake for dedicated teams — don't wait until Phase 3.
+**Dedicated**: coordinate provider/gateway and identity requirements with the Rehor platform team before generating profile values. Keep platform/Tier-1 credentials outside profiles. Workload-scoped Tier-2 credentials may be referenced only after namespace-owner provisioning and renderer/RBAC verification. If the requested route, Secret scope, or dispatcher capability is unavailable, apply `onboarding:blocked`; do not create a direct-runner SaaS Deployment as a workaround.
 
 ### GitHub vs GitLab targets
 
-`github.com` → `gh`, fork to `platex-rehor-bot` (or team's account) | `gitlab.cee.redhat.com` → `glab --hostname`, fork to `platform-experience-services-bot` (or team's account)
+`github.com` → `gh`, fork to `platex-rehor-bot` (or team's account) | `gitlab.cee.redhat.com` → `glab --hostname`, fork to `platform-experience-services-bot` (or team's account).
 
-### SaaS pattern
+### Konflux tenant and runner image
 
-`shared` (Pattern A) — new `<instance>-deploy.yml` in the `platform-frontend-ai-dev` service tree. Prefer this over appending to the main `deploy.yml`, which is reserved for platform instances, memory-server, and proxy (fallback only). | `separate` (Pattern B) — entirely new service tree outside `platform-frontend-ai-dev`. Own proxy deploy and bot instance deploy; memory server stays shared unless the agent handles sensitive data. Independent of shared/dedicated infra choice. Check app-interface or ask the team.
-
-### Konflux tenant
-
-New → `/generate-konflux` `new_tenant: true` (requires `cost_center`) | Existing → `new_tenant: false` (cluster is auto-detected from the tenant directory in `konflux-release-data`; if the tenant spans multiple clusters, ask the team which one to use)
+New → `/generate-konflux` `new_tenant: true` (requires `cost_center`) | Existing → `new_tenant: false` (cluster is auto-detected from the tenant directory in `konflux-release-data`; if the tenant spans multiple clusters, ask which one to use). Replace generated image placeholders with the exact published runner repository/tag before dispatcher enrollment.
 
 ---
 
@@ -421,15 +419,15 @@ Epic's `onboarding:*` label = authoritative step indicator. Bot applies one labe
 ### Task Metadata
 
 ```json
-{"phase":1,"step":"intake","epic_key":"PROJ-123","phase_tickets":{"phase1":"...","phase2":"...","phase3":"..."},"requirements":{"team_name":"","instance_name":"","config_name":"","repo_url":"","github_org":"","repos":[],"workflow":"jira-sprint","bot_name":"devbot-...","bot_label":"rehor-ai-...","instance_id":"","board_name":"","sprint_prefix":"","include_backlog":"false","jira_project":"","envs":[],"personas":[],"tech_stacks":[],"pattern":"shared","dedicated_proxy":false,"fork_account":"","slack_webhook_url":"","slack_notify_mode":""},"konflux":{"quay_org":"","tenant":"","cluster":"","new_tenant":true,"admins":[],"maintainers":[],"cost_center":"","quota_tier":""},"deployment":{"gcp_project_id":"","gcp_region":"global","target_branch":"main","config_repo":"","config_path":"","service_tree":"","app_ref":"","namespace_ref":"","pipelines_ref":"","auth_ref":"","team_role_ref":""},"prs":[],"mrs":[],"last_addressed":""}
+{"phase":1,"step":"intake","epic_key":"PROJ-123","phase_tickets":{"phase1":"...","phase2":"...","phase3":"..."},"requirements":{"team_name":"","instance_name":"","config_name":"","repo_url":"","github_org":"","repos":[],"workflow":"jira-sprint","bot_label":"rehor-ai-...","instance_id":"","jira_project":"","dedicated_route":false,"envs":[],"personas":[],"tech_stacks":[],"schedule":null,"sandbox_env":{},"fork_account":""},"konflux":{"quay_org":"","tenant":"","cluster":"","new_tenant":true,"admins":[],"maintainers":[],"cost_center":""},"deployment":{"image_repository":"","image_tag":"","config_path":""},"prs":[],"mrs":[],"last_addressed":""}
 ```
 
 - `step` matches label suffix
 - `last_addressed` — update every time feedback addressed
-- `pattern` and `dedicated_proxy` — set during Phase 1 requirements gathering
+- `dedicated_route` — set during Phase 1 only when the team needs a distinct provider, service gateway, or credential identity; it does not imply a direct OpenShift Deployment
 - `fork_account` — set during Phase 1 requirements gathering. Team-provided for dedicated infra; empty for shared (uses defaults)
-- `deployment.gcp_project_id` — team-provided for dedicated infra only. For shared, discovered at generation time from `SHARED_SAAS_PATH` — do not cache.
-- `deployment.service_tree`, `app_ref`, `namespace_ref`, `pipelines_ref` — only for separate pattern. Team-provided or coordinated with app-sre.
+- `sandbox_env` contains only non-secret literals or provisioned Tier-2 references; never store secret values or Vault paths.
+- `deployment.image_repository` and `image_tag` are filled from actual Konflux output, not inferred from instance name.
 - `prs`/`mrs` — arrays of `{"repo": "...", "number": N, "host": "github|gitlab"}`
 
 **Resume**: `task_get(external_key)` → read metadata → cross-check metadata `step` vs epic label.
@@ -442,31 +440,21 @@ All skills MUST use these field names. No aliases.
 | Canonical | Used in | Meaning |
 |-----------|---------|---------|
 | `instance_name` | all skills | Repo name and Konflux app/component name (e.g., `hcc-framework-agent-dev`) |
-| `instance_id` | generate-app-interface | Human-readable bot identity (`BOT_INSTANCE_ID`), set in deploy template |
-| `repo_url` | generate-konflux, generate-app-interface, detect-tech-stack | Full HTTPS URL of instance repo |
-| `target_branch` | generate-konflux, generate-app-interface, detect-tech-stack | Default branch of instance repo (`main` or `master`) |
+| `instance_id` | generate-instance | Stable, human-readable `BOT_INSTANCE_ID` in the profile |
+| `repo_url` | generate-konflux, detect-tech-stack | Full HTTPS URL of instance repo |
+| `target_branch` | generate-konflux, detect-tech-stack | Default branch of instance repo (`main` or `master`) |
 | `envs` | detect-tech-stack, generate-instance, post-plan | Runtime environments needed (`node`, `browser`, etc.) |
 | `personas` | detect-tech-stack, generate-instance, post-plan | Detected personas from repo analysis |
 | `epic_key` | all Jira-posting skills | Jira epic key (e.g., `TEAM-12345`) |
-| `quay_org` | generate-konflux, generate-app-interface, post-konflux-instructions | Quay org for image push |
+| `quay_org` | generate-konflux, post-konflux-instructions | Quay org for image push |
 | `tenant` | generate-konflux | Konflux tenant namespace name |
-| `config_name` | generate-instance, generate-app-interface | Config directory name under `instance/` |
-| `config_repo` | generate-app-interface | Repo URL for `BOT_CONFIG_PATH` source (defaults to `repo_url`) |
-| `config_path` | generate-app-interface | Path within config_repo to config dir |
-| `pattern` | generate-app-interface | SaaS file pattern: `shared` or `separate` |
-| `gcp_project_id` | generate-app-interface | GCP project for Vertex AI |
-| `gcp_region` | generate-app-interface | GCP region (default: `global`) |
-| `bot_name` | generate-instance, generate-app-interface | OpenShift deployment name |
-| `bot_label` | generate-instance, generate-app-interface, post-manual-steps | Jira label the bot filters on |
-| `board_name` | generate-app-interface | Jira board name or ID (`BOT_BOARD_NAME`). Required for jira-sprint and jira-kanban workflows. |
-| `dedicated_proxy` | post-plan, post-manual-steps | Whether team needs own proxy (dedicated infra) |
-| `service_tree` | generate-app-interface | Path under `data/services/` for separate pattern (e.g., `my-platform/my-team`). Required for `separate`, not used for `shared`. |
-| `app_ref` | generate-app-interface | `$ref` to app.yml (default: shared service tree). Override for separate pattern. |
-| `namespace_ref` | generate-app-interface | `$ref` to namespace YAML. Discovered from shared deploy.yml if not provided. |
-| `pipelines_ref` | generate-app-interface | `$ref` to pipeline provider. Override for separate pattern. |
-| `team_role_ref` | generate-app-interface | App-interface role file path for self-service deploy access (e.g., `teams/insights/roles/platform-experience-services`). The bot adds a `saas-file-self-service` datafile entry for the new deploy file. |
+| `config_name` | generate-instance | Profile directory under `instance/` |
+| `config_path` | dispatcher enrollment | Exact profile root: `instance/<config_name>` |
+| `image_repository`, `image_tag` | generate-instance, Konflux | Exact runner image published by Konflux |
+| `sandbox_env` | generate-instance | Non-secret literals and provisioned Tier-2 references only |
+| `bot_label` | generate-instance, post-plan, post-manual-steps | Jira label used by registered workflow preflights |
 
-**Retired aliases** (do NOT use): `source_url`, `default_branch`, `app_name`, `component_name`, `suggested_envs`, `suggested_personas`, `instance_repo_url`.
+**Legacy direct-runner fields** (do NOT use for new dispatcher profiles): `bot_name`, `board_name`, `sprint_prefix`, `gcp_project_id`, `gcp_region`, `slack_webhook_url`, `pattern`, `service_tree`, `app_ref`, `namespace_ref`, `pipelines_ref`, `team_role_ref`, `claude_md_strategy`.
 
 ## Rules
 

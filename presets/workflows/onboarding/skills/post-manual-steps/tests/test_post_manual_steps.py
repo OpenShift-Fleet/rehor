@@ -3,25 +3,23 @@ from post_manual_steps import _build_comment
 BASE_CONFIG = {
     "epic_key": "RHCLOUD-123",
     "bot_label": "rehor-ai-test",
-    "bot_name": "devbot-test",
-    "instance_name": "test-agent-dev",
-    "dedicated_proxy": False,
+    "config_name": "test-config",
     "workflow": "jira-sprint",
 }
 
 
 class TestBuildComment:
-    def test_includes_bot_name(self):
+    def test_includes_profile_path(self):
         comment = _build_comment(BASE_CONFIG)
-        assert "devbot-test" in comment
+        assert "instance/test-config" in comment
 
     def test_includes_bot_label(self):
         comment = _build_comment(BASE_CONFIG)
         assert "rehor-ai-test" in comment
 
-    def test_sprint_mentions_active_sprint(self):
+    def test_sprint_shows_dispatcher_smoke(self):
         comment = _build_comment(BASE_CONFIG)
-        assert "active sprint" in comment
+        assert "dispatched cycle" in comment
 
     def test_kanban_no_active_sprint(self):
         cfg = {**BASE_CONFIG, "workflow": "jira-kanban"}
@@ -33,15 +31,10 @@ class TestBuildComment:
         comment = _build_comment(cfg)
         assert "Test the bot" in comment
 
-    def test_dedicated_proxy_credentials_step(self):
-        cfg = {**BASE_CONFIG, "dedicated_proxy": True}
-        comment = _build_comment(cfg)
-        assert "Credentials" in comment
-        assert "dedicated proxy" in comment
-
-    def test_shared_no_credentials_step(self):
+    def test_tier2_secret_check_does_not_request_values(self):
         comment = _build_comment(BASE_CONFIG)
-        assert "Credentials" not in comment
+        assert "Tier-2" in comment
+        assert "Never paste credentials" in comment
 
     def test_phase_header(self):
         comment = _build_comment(BASE_CONFIG)
@@ -51,4 +44,4 @@ class TestBuildComment:
         comment = _build_comment({"epic_key": "X-1"})
         assert "Phase 3/3" in comment
         assert "<bot_label>" in comment
-        assert "<bot_name>" in comment
+        assert "instance/<config_name>" in comment

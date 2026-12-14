@@ -1,11 +1,11 @@
 ---
 name: post-manual-steps
 description: >
-  Post the final manual steps checklist after app-interface MR merges.
+  Post dispatcher profile, secret-sync, and smoke verification steps.
   Applies onboarding:manual-steps label.
 when_to_use: >
-  Invoke when the app-interface deployment MR is merged.
-  Posts the remaining manual steps (verify pod, create label, credentials).
+  Invoke after the dispatcher-managed profile and runner image are ready.
+  Posts the remaining dispatcher enrollment and profile verification checklist.
 user-invocable: true
 allowed-tools:
   - "Bash(python3 .claude/skills/post-manual-steps/post_manual_steps.py *)"
@@ -20,10 +20,9 @@ python3 .claude/skills/post-manual-steps/post_manual_steps.py '<json_config>' 2>
 
 ```json
 {
- "epic_key": "TEAM-12345",
+  "epic_key": "TEAM-12345",
   "bot_label": "rehor-ai-myteam",
-  "bot_name": "devbot-myteam",
-  "dedicated_proxy": false,
+  "config_name": "myteam-config",
   "workflow": "jira-sprint"
 }
 ```

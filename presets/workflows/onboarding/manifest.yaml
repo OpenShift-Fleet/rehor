@@ -15,7 +15,6 @@ shared_skills:
   - create-phase-tickets
   - claim-onboarding
   - post-konflux-instructions
-  - generate-app-interface
 
 provides:
   claude_md: CLAUDE.md
