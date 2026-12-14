@@ -47,6 +47,7 @@ var defaultPolicy = Policy{
 			{[]string{"pr", "edit"}},
 			{[]string{"api"}},
 			{[]string{"repo", "sync"}},
+			{[]string{"repo", "fork"}},
 			{[]string{"release", "create"}},
 			{[]string{"release", "upload"}},
 			{[]string{"auth", "setup-git"}},
