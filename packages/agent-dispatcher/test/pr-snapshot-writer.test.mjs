@@ -56,6 +56,11 @@ test("snapshot configuration is optional, deployment-only, and rejects unsafe or
 test("dispatcher preflights refresh complete GitHub and GitLab labels on skip, without exposing write credentials", async (t) => {
   const writes = [];
   const warnings = [];
+  const log = (event, status, options) => warnings.push({ event, status, ...options });
+  const failure = (category, snapshotHttpStatus, attempted, rejected, skipped) => ({
+    event: "preflight.pr_snapshot", status: "failure", category, snapshotHttpStatus,
+    snapshotCounts: { attempted, rejected, skipped },
+  });
   let connection = { totalCount: 1, nodes: [{ name: "ready-for-review" }] };
   let gitlabLabels = [];
   let detailFailure = false;
@@ -92,13 +97,16 @@ test("dispatcher preflights refresh complete GitHub and GitLab labels on skip, w
     }
     return json(res, 404, {});
   });
-  const run = (enableWrites, preflights = ["gh-pr-status", "gl-mr-status"]) => runTsPreflight({
-    profile: { name: "agent", workflow: "jira-sprint", preflights },
-    wiring: {
-      instanceId: "fixture", memory: { baseUrl: `${origin}/mcp`, token: ordinaryToken }, proxyBaseUrl: origin,
-      ...(enableWrites ? { writePullRequestSnapshot: createPrSnapshotWriter(readPrSnapshotConfig(env(origin)), fetch, (category) => warnings.push(category)) } : {}),
-    },
-  });
+  const run = (enableWrites, preflights = ["gh-pr-status", "gl-mr-status"]) => {
+    const snapshots = enableWrites ? createPrSnapshotWriter(readPrSnapshotConfig(env(origin)), fetch, log) : undefined;
+    return runTsPreflight({
+      profile: { name: "agent", workflow: "jira-sprint", preflights },
+      wiring: {
+        instanceId: "fixture", memory: { baseUrl: `${origin}/mcp`, token: ordinaryToken }, proxyBaseUrl: origin,
+        writePullRequestSnapshot: snapshots?.write,
+      },
+    }).finally(() => snapshots?.report());
+  };
   const disabled = await run(false);
   assert.equal(disabled.action, "skip");
   assert.deepEqual(writes, []);
@@ -126,17 +134,17 @@ test("dispatcher preflights refresh complete GitHub and GitLab labels on skip, w
   gitlabLabels = ["retry"];
   writeStatuses = [503];
   assert.deepEqual(await run(true), disabled);
-  assert.deepEqual(warnings.splice(0), ["internal"]);
+  assert.deepEqual(warnings.splice(0), [failure("internal", 503, 1, 0, 2)]);
   assert.deepEqual(writes.splice(0), [{ ...snapshots[0], labels: [] }]);
   writeStatuses = [404, 409, 200];
   assert.deepEqual(await run(true), disabled);
-  assert.deepEqual(warnings.splice(0), ["response"]);
+  assert.deepEqual(warnings.splice(0), [failure("response", 404, 3, 2, 0)]);
   assert.deepEqual(writes.splice(0), [
     { ...snapshots[0], labels: [] }, { ...secondGithub, labels: [] }, { ...snapshots[1], labels: ["retry"] },
   ]);
   writeStatuses = [409, 503];
   assert.deepEqual(await run(true), disabled);
-  assert.deepEqual(warnings, ["response", "internal"]);
+  assert.deepEqual(warnings, [failure("internal", 503, 2, 1, 1)]);
   assert.deepEqual(writes, [{ ...snapshots[0], labels: [] }, { ...secondGithub, labels: [] }]);
 });
 
@@ -147,12 +155,14 @@ test("snapshot POST never follows redirects and a cancelled entry does not poiso
     res.writeHead(307, { location: "/unexpected-redirect" }).end();
   });
   const warnings = [];
-  const writer = createPrSnapshotWriter(readPrSnapshotConfig(env(origin)), fetch, (category) => warnings.push(category));
-  await writer(snapshots[0], AbortSignal.abort());
+  const { write, report } = createPrSnapshotWriter(readPrSnapshotConfig(env(origin)), fetch, (_, __, options) => warnings.push(options));
+  await write(snapshots[0], AbortSignal.abort());
+  report();
   assert.deepEqual(seen, []);
   assert.deepEqual(warnings, []);
-  await writer(snapshots[0]);
-  await writer(snapshots[1]);
+  await write(snapshots[0]);
+  await write(snapshots[1]);
+  report();
   assert.deepEqual(seen, [snapshotPath]);
-  assert.deepEqual(warnings, ["network"]);
+  assert.deepEqual(warnings, [{ category: "network", snapshotCounts: { attempted: 1, rejected: 0, skipped: 1 }, snapshotHttpStatus: undefined }]);
 });

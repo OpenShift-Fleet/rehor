@@ -104,8 +104,13 @@ export function mountPullRequestRoutes(app: FastifyInstance, pool: Pool, token?:
           if (error.code === "FST_ERR_CTP_BODY_TOO_LARGE") {
             return json(reply.code(413), { error: "snapshot exceeds 64 KiB" });
           }
-          // Avoid logging SQL details containing snapshot data.
-          logger.error("PR/MR snapshot write failed");
+          // A SQLSTATE helps distinguish database failures without logging
+          // error messages, SQL, credentials, or snapshot data.
+          const sqlstate =
+            typeof error.code === "string" && /^[0-9A-Z]{5}$/.test(error.code)
+              ? ` (SQLSTATE ${error.code})`
+              : "";
+          logger.error(`PR/MR snapshot write failed${sqlstate}`);
           return internalServerError(reply);
         },
       },

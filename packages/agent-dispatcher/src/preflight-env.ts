@@ -1,4 +1,4 @@
-import { PR_SNAPSHOT_ENV } from "./config.js";
+import { PR_SNAPSHOT_ENV } from "./pr-snapshot-env.js";
 
 /**
  * Names permitted in the preflight environment. Values are never validated

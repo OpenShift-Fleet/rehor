@@ -53,13 +53,14 @@ export async function runDispatcherLoop(options: DispatcherLoopOptions): Promise
   const launch = options.launch ?? (async (): Promise<SessionCompletion> => "not-created");
   while (!signal?.aborted) {
     try {
+      const snapshots = options.prSnapshot ? createPrSnapshotWriter(options.prSnapshot) : undefined;
       const result = await runDispatcherCycle({
         repositoriesJson: options.repositoriesJson, cacheRoot, env, dispatcher: sessions,
         signal, launch, memoryCredential: options.memoryCredential, serviceGatewayUrl: options.serviceGatewayUrl,
         preflightStateDir: options.preflightStateDir, slackWebhooks: options.slackWebhooks, jenkins: options.jenkins,
-        ...(options.prSnapshot ? { writePullRequestSnapshot: createPrSnapshotWriter(options.prSnapshot) } : {}),
+        ...(snapshots ? { writePullRequestSnapshot: snapshots.write } : {}),
         ...(options.secretReader ? { secretReader: options.secretReader } : {}),
-      });
+      }).finally(() => snapshots?.report());
       if (!signal?.aborted) emit?.(result);
       await sleep(intervalMs, undefined, { signal });
     } catch {

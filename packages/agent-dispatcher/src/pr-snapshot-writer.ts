@@ -1,6 +1,6 @@
 import type { PullRequestSnapshotWriter } from "@rehor/preflights";
-import { PR_SNAPSHOT_ENV } from "./config.js";
-import { createLifecycleLogger, type ErrorCategory } from "./logging.js";
+import { createLifecycleLogger, type LifecycleLogger, type ErrorCategory } from "./logging.js";
+import { PR_SNAPSHOT_ENV } from "./pr-snapshot-env.js";
 
 const logger = createLifecycleLogger();
 
@@ -27,13 +27,21 @@ export function readPrSnapshotConfig(env: NodeJS.ProcessEnv): PrSnapshotConfig |
 export function createPrSnapshotWriter(
   config: PrSnapshotConfig,
   request: typeof fetch = fetch,
-  warn: (category: ErrorCategory) => void = (category) =>
-    logger.log("preflight.pr_snapshot", "failure", { category }),
-): PullRequestSnapshotWriter {
-  let unavailable = false;
-  let taskRejectionReported = false;
-  return async (snapshot, signal) => {
-    if (unavailable || signal?.aborted) return;
+  log: LifecycleLogger["log"] = logger.log,
+) {
+  let unavailable: ErrorCategory | undefined;
+  let httpStatus: number | undefined;
+  let taskStatus: number | undefined;
+  let attempted = 0;
+  let rejected = 0;
+  let skipped = 0;
+  const write: PullRequestSnapshotWriter = async (snapshot, signal) => {
+    if (signal?.aborted) return;
+    if (unavailable) {
+      skipped++;
+      return;
+    }
+    attempted++;
     try {
       const timeout = AbortSignal.timeout(2_000);
       const response = await request(config.endpoint, {
@@ -45,20 +53,31 @@ export function createPrSnapshotWriter(
       });
       void response.body?.cancel().catch(() => {});
       if (response.status === 200 || signal?.aborted) return;
-      const unauthorized = response.status === 401 || response.status === 403;
-      unavailable = unauthorized || response.status === 429 || response.status >= 500;
-      if (unavailable) {
-        warn(unauthorized ? "authorization" : "internal");
-      } else if (!taskRejectionReported) {
-        // One stale/deleted association must not suppress later writes or
-        // hide a service-wide failure in the same cycle.
-        taskRejectionReported = true;
-        warn("response");
+      if (response.status === 401 || response.status === 403) {
+        unavailable = "authorization";
+        httpStatus = response.status;
+      } else if (response.status === 429 || response.status >= 500) {
+        unavailable = "internal";
+        httpStatus = response.status;
+      } else {
+        rejected++;
+        taskStatus ??= response.status;
       }
     } catch {
       if (signal?.aborted) return;
-      unavailable = true;
-      warn("network");
+      unavailable = "network";
     }
+  };
+  return {
+    write,
+    report() {
+      if (unavailable || rejected) {
+        log("preflight.pr_snapshot", "failure", {
+          category: unavailable ?? "response",
+          snapshotCounts: { attempted, rejected, skipped },
+          snapshotHttpStatus: unavailable ? httpStatus : taskStatus,
+        });
+      }
+    },
   };
 }

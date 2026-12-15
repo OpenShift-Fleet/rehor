@@ -157,6 +157,9 @@ export interface LogOptions {
   preflightId?: string;
   /** Outcome of a preflight entry run or a dispatcher-cycle profile. */
   decision?: LifecycleDecision;
+  /** Per-cycle PR/MR snapshot write counts and representative HTTP status. */
+  snapshotCounts?: { attempted: number; rejected: number; skipped: number };
+  snapshotHttpStatus?: number;
   /** Canonical Connect RPC status for a gateway error, even when the semantic
    * errorCode falls back to "other". */
   rpcStatus?: string;
@@ -391,6 +394,8 @@ export function createLifecycleLogger(deps: {
       const diagnostics = options?.diagnostics === undefined ? undefined : diagnosticsLogValue(options.diagnostics);
       const preflightId = options?.preflightId;
       const decision = options?.decision;
+      const snapshotCounts = options?.snapshotCounts;
+      const snapshotHttpStatus = options?.snapshotHttpStatus;
       const rpcStatus = options?.rpcStatus;
       const errorMessage = options?.errorMessage === undefined ? undefined : sessionErrorMessageLogValue(options.errorMessage);
       const logDiagnostic = options?.logDiagnostic;
@@ -425,6 +430,13 @@ export function createLifecycleLogger(deps: {
       if (options?.diagnostics !== undefined && diagnostics === undefined) return;
       if (preflightId !== undefined && (typeof preflightId !== "string" || !PREFLIGHT_ID.test(preflightId))) return;
       if (decision !== undefined && !isMember(DECISIONS, decision)) return;
+      if ((snapshotCounts !== undefined || snapshotHttpStatus !== undefined) && event !== "preflight.pr_snapshot") return;
+      if (snapshotCounts !== undefined && (
+        ![snapshotCounts.attempted, snapshotCounts.rejected, snapshotCounts.skipped]
+          .every((count) => Number.isSafeInteger(count) && count >= 0)
+        || snapshotCounts.rejected > snapshotCounts.attempted
+      )) return;
+      if (snapshotHttpStatus !== undefined && (!Number.isSafeInteger(snapshotHttpStatus) || snapshotHttpStatus < 200 || snapshotHttpStatus > 599)) return;
       if (rpcStatus !== undefined && !isMember(CONNECT_RPC_STATUSES, rpcStatus)) return;
       if (options?.errorMessage !== undefined && errorMessage === undefined) return;
       if (logDiagnostic !== undefined && !isPreflightLogDiagnostic(logDiagnostic)) return;
@@ -462,6 +474,11 @@ export function createLifecycleLogger(deps: {
       if (diagnostics !== undefined) record.diagnostics = diagnostics;
       if (preflightId !== undefined) record.preflightId = preflightId;
       if (decision !== undefined) record.decision = decision;
+      if (snapshotCounts !== undefined) {
+        const { attempted, rejected, skipped } = snapshotCounts;
+        record.snapshotCounts = { attempted, rejected, skipped };
+      }
+      if (snapshotHttpStatus !== undefined) record.snapshotHttpStatus = snapshotHttpStatus;
       if (rpcStatus !== undefined) record.rpcStatus = rpcStatus;
       if (errorMessage !== undefined) record.errorMessage = errorMessage;
       if (typeof logDiagnostic === "string") record.logDiagnostic = logDiagnostic;
