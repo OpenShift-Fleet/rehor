@@ -85,12 +85,7 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 "*/tests/*" = ["E501", "E402"]
 "tests/*" = ["E501", "E402"]
-"memory-server/seed_from_json.py" = ["E501"]
-"memory-server/bot_memory_server/server.py" = ["E402"]
 ".claude/skills/*" = ["SIM105"]
-
-[tool.uv.workspace]
-members = ["memory-server"]
 
 [tool.coverage.run]
 source = ["bot"]

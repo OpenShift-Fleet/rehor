@@ -52,11 +52,9 @@ needed. Parity skips locally if the directory is absent; CI requires it.
 
 The embedding map uses a small, dependency-free PCA approximation; coordinates may differ from NumPy, and rank-deficient axes stay zero instead of amplifying noise.
 
-To regenerate the Python reference vectors, run from `memory-server/`:
-
-```sh
-uv run --frozen python ../packages/memory-server/scripts/generate-embedding-golden.py
-```
+To regenerate the Python reference vectors, run
+`python packages/memory-server/scripts/generate-embedding-golden.py` in an
+environment with `sentence-transformers` installed.
 
 ## Contract tests
 
@@ -69,7 +67,7 @@ bodies that do not create rows, and distinguishes router misses from handler
 responses such as resource-not-found errors.
 
 Findings from Trivy (fixed HIGH/CRITICAL only) and the production npm audit are
-reported without blocking, as in Python CI; scanner execution errors still
+reported without blocking, as in the retired Python CI; scanner execution errors still
 fail the job.
 
 Start PostgreSQL with pgvector, export `DATABASE_URL` and `READONLY_API_KEY`,
@@ -86,10 +84,6 @@ overrides: `MEMORY_SERVER_URL` (`http://localhost:8080`),
 `MEMORY_SERVER_METRICS_URL` (`http://localhost:9091`).
 Set `UPDATE_GOLDEN=1` to regenerate the tool list from TypeScript.
 
-During the soak, `rollback-compatibility` starts the pinned pre-cutover Python
-image on the current schema with seeded data and runs only a read-only smoke.
-It runs on schema or contract workflow changes, or by manual dispatch.
-
 ## Write scenarios
 
 Run the MCP, REST, and `/ws` scenarios against TypeScript on a fresh disposable
@@ -104,7 +98,7 @@ From the repository root, load the schema and gauge fixture before starting the
 server so the initial scrape tests lifetime totals without waiting 60 seconds:
 
 ```sh
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f memory-server/bot_memory_server/schema.sql \
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f packages/memory-server/schema.sql \
   -f packages/memory-server/test/scenario/cost-gauges.sql
 ```
 
@@ -160,7 +154,7 @@ sizes are uncompressed, as reported by Podman.
 
 | Image | Size | Warm-idle RSS | Peak RSS | Mean CPU under load |
 | --- | ---: | ---: | ---: | ---: |
-| Python (`memory-server/Dockerfile`) | 10,528 MiB | 878 MiB | 878 MiB | 277m |
+| Python (pre-cutover image) | 10,528 MiB | 878 MiB | 878 MiB | 277m |
 | TypeScript before ONNX pruning | 848 MiB | — | — | — |
 | TypeScript after ONNX pruning | 503 MiB | 308 MiB | 357 MiB | 393m |
 
@@ -173,7 +167,7 @@ sizes are uncompressed, as reported by Podman.
 
 | Resources | CPU request | CPU limit | Memory request | Memory limit |
 | --- | ---: | ---: | ---: | ---: |
-| Current Python deployment | 100m | 500m | 2Gi | 4Gi |
+| Python deployment at port time | 100m | 500m | 2Gi | 4Gi |
 | Proposed TypeScript starting point for stage | 500m | 1 CPU | 512Mi | 1Gi |
 
 The proposed request leaves room above the measured 393m CPU and 357 MiB
@@ -194,7 +188,8 @@ rather than preserving Python's integer and float spellings.
 
 ## Costs and analytics parity
 
-Python remains the deployed server. `/api/costs`, `/api/analytics`, and
+The TypeScript server is the deployed implementation; this section records
+parity with the Python original. `/api/costs`, `/api/analytics`, and
 `/api/stats` are main-port routes. A successful cost POST emits `cycle_recorded`
 with the entire response. Grafana's six `devbot_db_*` gauges are lifetime sums by
 `model,label`, refreshed at startup and every 60 seconds.

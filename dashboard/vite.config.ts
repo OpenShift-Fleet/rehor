@@ -10,8 +10,8 @@ export default defineConfig({
     exclude: ["**/*.spec.ts", "node_modules"],
   },
   build: {
-    outDir: "../memory-server/bot_memory_server/static",
-    emptyOutDir: false,
+    outDir: "../packages/memory-server/static",
+    emptyOutDir: true,
   },
   server: {
     proxy: {

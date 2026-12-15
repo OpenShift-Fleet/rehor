@@ -5,19 +5,23 @@ on:
     branches:
       - master
     paths:
-      - 'memory-server/bot_memory_server/schema.sql'
       - 'packages/memory-server/**'
       - 'shared/openapi.yaml'
       - 'package-lock.json'
+      - 'package.json'
+      - 'nx.json'
+      - '.npmrc'
       - '.github/workflows/memory-server-contract.yml'
   push:
     branches:
       - master
     paths:
-      - 'memory-server/bot_memory_server/schema.sql'
       - 'packages/memory-server/**'
       - 'shared/openapi.yaml'
       - 'package-lock.json'
+      - 'package.json'
+      - 'nx.json'
+      - '.npmrc'
       - '.github/workflows/memory-server-contract.yml'
   workflow_dispatch:
 
@@ -25,8 +29,6 @@ permissions:
   contents: read
 
 env:
-  # Python tag deployed before cutover; update it if Python is redeployed before the cutover.
-  PYTHON_ROLLBACK_IMAGE: quay.io/redhat-services-prod/hcc-platex-services/rehor-memory-server:16dd8eca95a4b22c14ad8860b64440bc25b7fc90
   UPLOAD_MEMORY_PASSWORD: contract-upload-password
   INSTANCE_NAVIGATION: '[{"instance_id":"Řehoř Hrubý z Jelení","handle":"devbot-framework","jira_label":"hcc-ai-bot"},{"instance_id":"navigation-only","handle":"later"}]'
 
@@ -76,7 +78,7 @@ jobs:
           TRUSTED_BOT_ACCOUNTS: ' , Integration-Bot[bot] , '
         run: |
           PGPASSWORD="$PGSQL_PASSWORD" psql -v ON_ERROR_STOP=1 -h "$PGSQL_HOSTNAME" -p "$PGSQL_PORT" \
-            -U "$PGSQL_USER" -d "$PGSQL_DATABASE" -f memory-server/bot_memory_server/schema.sql \
+            -U "$PGSQL_USER" -d "$PGSQL_DATABASE" -f packages/memory-server/schema.sql \
             -f packages/memory-server/test/scenario/cost-gauges.sql
           node packages/memory-server/dist/main.js >"$RUNNER_TEMP/memory-server-ts.log" 2>&1 &
           server_pid=$!
@@ -95,97 +97,4 @@ jobs:
         run: |
           if [ -f "$RUNNER_TEMP/memory-server-ts.log" ]; then
             cat "$RUNNER_TEMP/memory-server-ts.log"
-          fi
-
-  rollback-changes:
-    if: github.event_name != 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pull-requests: read
-    outputs:
-      relevant: ${{ steps.paths.outputs.rollback }}
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
-        id: paths
-        with:
-          filters: |
-            rollback:
-              - 'memory-server/bot_memory_server/schema.sql'
-              - '.github/workflows/memory-server-contract.yml'
-
-  rollback-compatibility:
-    needs: rollback-changes
-    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.rollback-changes.outputs.relevant == 'true') }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    services:
-      postgres:
-        image: pgvector/pgvector:pg17
-        env:
-          POSTGRES_USER: devbot_test
-          POSTGRES_PASSWORD: devbot_test
-          POSTGRES_DB: devbot_contract
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U devbot_test -d devbot_contract"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-    env:
-      PGSQL_HOSTNAME: localhost
-      PGSQL_PORT: '5432'
-      PGSQL_USER: devbot_test
-      PGSQL_PASSWORD: devbot_test
-      PGSQL_DATABASE: devbot_contract
-      READONLY_API_KEY: rollback-test-key
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
-        with:
-          node-version: '22'
-          cache: npm
-      - run: npm ci --workspace @rehor/memory-server --include-workspace-root --ignore-scripts --no-audit
-
-      - name: Load current schema and fixtures
-        run: |
-          PGPASSWORD="$PGSQL_PASSWORD" psql -v ON_ERROR_STOP=1 -h "$PGSQL_HOSTNAME" -p "$PGSQL_PORT" \
-            -U "$PGSQL_USER" -d "$PGSQL_DATABASE" -f memory-server/bot_memory_server/schema.sql \
-            -f packages/memory-server/test/scenario/fixtures.sql
-
-      - name: Run released Python image against current schema
-        run: |
-          docker pull "$PYTHON_ROLLBACK_IMAGE"
-          start=$SECONDS
-          docker run -d --name memory-server-python-rollback --network host \
-            -e PGSQL_HOSTNAME -e PGSQL_PORT -e PGSQL_USER -e PGSQL_PASSWORD -e PGSQL_DATABASE \
-            -e READONLY_API_KEY "$PYTHON_ROLLBACK_IMAGE"
-          deadline=$((SECONDS + 300))
-          until curl -fs --max-time 2 http://127.0.0.1:8080/health >/dev/null &&
-                curl -fs --max-time 2 http://127.0.0.1:8081/health >/dev/null; do
-            if [[ $(docker inspect -f '{{.State.Running}}' memory-server-python-rollback) != true ]]; then
-              echo 'Python rollback server exited before becoming healthy.' >&2
-              exit 1
-            fi
-            if (( SECONDS >= deadline )); then
-              echo 'Python rollback server did not become healthy within 300 seconds.' >&2
-              exit 1
-            fi
-            sleep 1
-          done
-          echo "Python rollback server healthy in $((SECONDS - start))s."
-          node --test --test-timeout=15000 packages/memory-server/test/rollback/*.test.mjs
-
-      - name: Stop Python rollback server
-        if: always()
-        run: |
-          if docker inspect memory-server-python-rollback >/dev/null 2>&1; then
-            docker logs memory-server-python-rollback
-            docker rm -f memory-server-python-rollback
           fi

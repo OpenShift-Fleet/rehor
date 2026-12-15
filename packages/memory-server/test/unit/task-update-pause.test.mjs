@@ -5,8 +5,8 @@ import { createEventBus } from "../../dist/events.js";
 import { registerTaskTools } from "../../dist/task-tools.js";
 
 /**
- * REHOR-289 pause semantics for task_update (TypeScript parity of
- * memory-server/tests/test_task_update_pause.py): a paused_reason write is
+ * REHOR-289 pause semantics for task_update (TypeScript parity of the
+ * retired Python memory-server's test_task_update_pause.py): a paused_reason write is
  * a real pause (status='paused' plus status_before_pause, like the
  * dashboard pause endpoint) and a paused task is only woken by the
  * unpause endpoint — never by a runner status write. Incident shape: the
