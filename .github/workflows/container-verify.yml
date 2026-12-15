@@ -42,6 +42,9 @@ on:
       - "packages/memory-server/**"
       - "dashboard/**"
       - "shared/**"
+      - "package.json"
+      - "package-lock.json"
+      - "nx.json"
       # shared
       - "docker-compose.yml"
       - ".github/workflows/container-verify.yml"
@@ -69,6 +72,9 @@ on:
       - "packages/memory-server/**"
       - "dashboard/**"
       - "shared/**"
+      - "package.json"
+      - "package-lock.json"
+      - "nx.json"
       # shared
       - "docker-compose.yml"
       - ".github/workflows/container-verify.yml"

@@ -84,7 +84,7 @@ verify-required-checks: ## Verify required CI checks on a PR (usage: make verify
 check-branch-protection: ## Check branch protection drift against versioned policy
 	bash scripts/check_branch_protection.sh
 
-memory-verify: ## Run memory-server TS unit tests locally (CI-equivalent: memory-server-image.yml); assumes root npm ci
+memory-verify: ## Run memory-server TS unit tests locally (CI-equivalent: memory-server-image.yml); assumes root npm ci, plus 'npm exec -- nx run @rehor/memory-server:fetch-model' for the two model-dependent tests
 	npm exec -- nx run @rehor/memory-server:test
 
 container-verify: ## Run container build + smoke checks locally (CI-equivalent, see .github/workflows/container-verify.yml). Uses --network host; on macOS this needs Docker Desktop's host-networking feature enabled, or run under a Linux VM/CI.
@@ -208,9 +208,10 @@ memory-import: ## Import data from data/memory-dump.sql (additive, skips duplica
 	@$(CONTAINER_RT) compose exec -T postgres psql -U bot -d bot_memory < data/memory-dump.sql
 	@echo "Imported from data/memory-dump.sql"
 
-memory-reset: ## Wipe and reimport memory DB from data/memory-dump.sql
-	@$(CONTAINER_RT) compose exec -T postgres psql -U bot -d bot_memory -c "DELETE FROM bot_status; DELETE FROM cycles; DELETE FROM memories; DELETE FROM tasks;"
-	@$(CONTAINER_RT) compose exec -T postgres psql -U bot -d bot_memory < data/memory-dump.sql
+memory-reset: ## Wipe and reimport memory DB from data/memory-dump.sql (atomic: deletes and restore in one transaction)
+	@$(CONTAINER_RT) compose exec -T postgres psql -U bot -d bot_memory -v ON_ERROR_STOP=1 --single-transaction \
+	  -c "DELETE FROM task_outcome_reports; DELETE FROM task_documents; DELETE FROM bot_status; DELETE FROM cycles; DELETE FROM memories; DELETE FROM tasks;" \
+	  -f - < data/memory-dump.sql
 	@echo "Reset and imported from data/memory-dump.sql"
 
 docker-up: ## Start full stack (postgres + memory server + bot)

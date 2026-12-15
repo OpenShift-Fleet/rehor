@@ -11,7 +11,7 @@ export default defineConfig({
   },
   build: {
     outDir: "../packages/memory-server/static",
-    emptyOutDir: false,
+    emptyOutDir: true,
   },
   server: {
     proxy: {

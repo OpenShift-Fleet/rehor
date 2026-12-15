@@ -22,7 +22,8 @@ services:
       - "8080:8080"
       - "127.0.0.1:8081:8081"
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
       DATABASE_URL: postgresql://bot:bot@postgres:5432/bot_memory
       TRUSTED_BOT_ACCOUNTS: "${TRUSTED_BOT_ACCOUNTS:-}"
@@ -47,7 +48,8 @@ services:
     build:
       context: ./proxy
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
       - GH_TOKEN
       - GITLAB_TOKEN
@@ -100,7 +102,8 @@ services:
     cpus: 4
     pids_limit: 500
     env_file:
-      - .env
+      - path: .env
+        required: false
     volumes:
       - executor-sock:/var/run/devbot
     environment:
@@ -168,7 +171,6 @@ services:
 volumes:
   pgdata:
     name: memory-server_pgdata
-    external: true
   executor-sock:
     driver: local
     driver_opts:

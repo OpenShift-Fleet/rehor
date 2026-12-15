@@ -41,7 +41,7 @@ These run only when their path filters match. They are not enforced in branch pr
 - `format` / `lint` / `typecheck` / `test` (Python CI, triggered by `**.py`/`pyproject.toml`/`uv.lock`)
 - `python-audit` / `go-audit` / `node-audit` / `coordinator-audit` (Dependency audit, triggered by lock/dep files)
 - `coordinator` (Node 22/Vitest tests, typecheck, and a Vite Node bundle with declaration emit, triggered by `coordinator/**`)
-- `security` / `container-scan` (Memory Server CI, triggered by `memory-server/**`)
+- `security` / `container-scan` (Memory Server CI, triggered by `memory-server/**`) — removed with the Python server (REHOR-305); the TypeScript image is verified by `memory-server-image.yml`
 - `Red Hat Konflux / platform-frontend-ai-dev-proxy-on-pull-request` (triggered by `proxy/**`)
 
 ## Applying protection
