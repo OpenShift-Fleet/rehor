@@ -266,6 +266,34 @@ test("filesystem requests do not leak between discovered profiles", async (t) =>
   assert.equal("sandboxReadWrite" in profiles[1], false);
 });
 
+test("network client binaries are per-profile and omitted when absent or empty", async (t) => {
+  const { root, config } = await fixture(t);
+  const base = "workflow: onboarding\nimage: {repository: registry.example/team/name}\n";
+  for (const [declaration, expected] of [
+    ["", undefined],
+    ["sandbox: {binaries: []}\n", undefined],
+    ["sandbox: {binaries: [/usr/bin/curl]}\n", ["/usr/bin/curl"]],
+    ["sandbox: {binaries: [/usr/bin/curl, /opt/team/helper]}\n", ["/usr/bin/curl", "/opt/team/helper"]],
+  ]) {
+    await writeFile(config, base + declaration);
+    assert.deepEqual((await discoverAgentProfiles(root))[0].sandboxBinaries, expected, declaration);
+  }
+  await writeFile(config, `${base}sandbox: {env: {SOME_STATIC_FLAG: value}, egress: [], filesystem: {read_write: [/dev/shm]}, binaries: [/usr/bin/curl]}\n`);
+  const [combined] = await discoverAgentProfiles(root);
+  assert.deepEqual(combined.sandboxEnv, { SOME_STATIC_FLAG: "value" });
+  assert.deepEqual(combined.sandboxReadWrite, ["/dev/shm"]);
+  assert.equal("sandboxEgress" in combined, false);
+  assert.deepEqual(combined.sandboxBinaries, ["/usr/bin/curl"]);
+  for (const declaration of [
+    "binaries: 5", "binaries: null", "binaries: [/a, /a]",
+    "binaries: [relative]", "binaries: ['/tmp/*']", "binaries: [/]",
+    "binaries: [/tmp/../etc]", "binaries: [123]",
+  ]) {
+    await writeFile(config, `${base}sandbox:\n  ${declaration}\n`);
+    await assert.rejects(discoverAgentProfiles(root), /sandbox/, declaration);
+  }
+});
+
 test("sandbox egress rejects malformed destinations and raw policy fields", async (t) => {
   const { root, config } = await fixture(t);
   const image = "image: { repository: registry.example/team/name }\n";
