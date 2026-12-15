@@ -241,14 +241,14 @@ test("opted-in registry routes bind only mirror pulls to the provider", () => {
 });
 
 
-test("opted-in Lightwell routes bind package-manager requests to the provider", () => {
+test("opted-in Lightwell routes bind uv and curl reads to the provider", () => {
   const route = (options) => createMemoryPolicy(memoryUrl(), "provider-name-1", undefined, undefined, options)
     .networkPolicies.service_gateway_lightwell;
   assert.equal(route({ serviceGatewayUrl: serviceGatewayUrl() }), undefined);
   assert.equal(route({ lightwellGatewayEnabled: true }), undefined);
 
   const rule = route({ serviceGatewayUrl: serviceGatewayUrl(), lightwellGatewayEnabled: true });
-  assert.deepEqual(rule.binaries, [{ path: "/usr/local/bin/uv" }]);
+  assert.deepEqual(rule.binaries, [{ path: "/usr/local/bin/uv" }, { path: "/usr/bin/curl" }]);
   assert.deepEqual(rule.endpoints.map(({ path, rules, credentialBinding }) => ({
     path, rules: rules.map(({ allow }) => allow), credentialBinding,
   })), [

@@ -160,7 +160,7 @@ export function createMemoryPolicy(memoryUrl: URL, provider: string, runtime: Ru
             path, rules: ["GET", "HEAD"].map((method) => ({ allow: { method, path } })),
             credentialBinding: { provider },
           })),
-          binaries: [{ path: "/usr/local/bin/uv" }],
+          binaries: [{ path: "/usr/local/bin/uv" }, { path: "/usr/bin/curl" }],
         },
       } : {}),
       ...(modelProxyUrl === undefined ? {} : {

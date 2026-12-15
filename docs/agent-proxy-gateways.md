@@ -110,6 +110,8 @@ with a separately configured gateway if any need the original behavior.
 
 Session and vendor rules: the session bearer must never reach a vendor or destination; long-lived vendor keys stay inside the existing Secret/Vault boundary in the proxy pod; a real bearer token must never be placed in workload env vars, files, specs, or URLs.
 
+When Lightwell is enabled on the proxy and dispatcher, `/usr/bin/curl` can read its index and artifacts through the sandbox policy. Send the OpenShell placeholder available as `EXECUTOR_TOKEN` in the agent environment in `Authorization: Bearer`. The Lightwell path starts at `/packages-redhat/` on the selected services gateway origin. `EXECUTOR_HTTP_URL` includes the separate `/executor/execute` path. Keep OpenShell proxy mediation active so it can resolve the placeholder. The proxy uses its own Lightwell credentials for upstream requests.
+
 What may cross into a spoke sandbox:
 
 - **Placeholders only**: the workload holds provider placeholders that OpenShell resolves to the dispatcher-minted short-lived token at egress. An actual per-run minted bearer must never be written into a workload file, env var, or spec. No client certificates, no long-lived secrets are ever shipped to a sandbox.
