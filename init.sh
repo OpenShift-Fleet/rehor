@@ -59,8 +59,8 @@ fi
 
 # Start memory server
 log "Starting memory server..."
-cd "$SCRIPT_DIR/memory-server"
-$CONTAINER_RT compose up -d --build
+cd "$SCRIPT_DIR"
+$CONTAINER_RT compose up -d --build postgres memory-server
 log "Waiting for memory server health check..."
 for i in $(seq 1 30); do
   if curl -sf http://localhost:8080/health > /dev/null 2>&1; then

@@ -1,7 +1,8 @@
 """Security floors from the November 2026 ACS report.
 
-The memory image builds outside the workspace using its own frozen lockfile.
-Checking only the root lock would miss vulnerabilities in the deployed server.
+The floors cover the bot's Python dependencies in the root lockfile. The
+TypeScript memory-server image is audited via npm audit and Trivy in
+.github/workflows/memory-server-image.yml.
 """
 
 import re
@@ -14,32 +15,24 @@ from packaging.version import Version
 ROOT = Path(__file__).resolve().parents[1]
 COMMON_FLOORS = {
     "anyio": "4.14.2",
-    "authlib": "1.9.1",
     "certifi": "2026.10.19",
     "cryptography": "50.0.0",
-    "fastmcp": "3.4.10",
     "filelock": "4.2.1",
     "idna": "3.15",
     "mcp": "1.30.0",
-    "opentelemetry-api": "1.45.1",
     "pydantic-settings": "2.14.2",
     "pyjwt": "2.15.0",
     "python-multipart": "0.0.31",
-    "sentence-transformers": "5.6.0",
     "starlette": "1.3.1",
-    "torch": "2.13.0",
-    "transformers": "5.10.4",
-    "urllib3": "2.8.0",
 }
 
 
-@pytest.mark.parametrize("lockfile", ["uv.lock", "memory-server/uv.lock"])
+@pytest.mark.parametrize("lockfile", ["uv.lock"])
 def test_frozen_image_dependencies_have_security_fixes(lockfile):
     data = tomllib.loads((ROOT / lockfile).read_text())
     packages = {p["name"]: p["version"] for p in data["package"]}
     floors = dict(COMMON_FLOORS)
-    if lockfile == "uv.lock":
-        floors["claude-agent-sdk"] = "0.2.121"
+    floors["claude-agent-sdk"] = "0.2.121"
     for name, floor in floors.items():
         assert Version(packages[name]) >= Version(floor), f"{lockfile}: {name} must be >= {floor}"
 
@@ -57,7 +50,6 @@ def test_runner_builds_kustomize_with_current_go_toolchain():
         ("Dockerfile", "upgrade -y"),
         ("Dockerfile.runner", "upgrade -y"),
         ("proxy/Dockerfile", "upgrade -y"),
-        ("memory-server/Dockerfile", "microdnf upgrade -y"),
     ],
 )
 def test_runtime_base_packages_are_updated(recipe, update):
@@ -85,5 +77,12 @@ def test_proxy_uses_security_constraints():
     recipe = (ROOT / "proxy/Dockerfile").read_text()
     assert "-c /tmp/mcp-constraints.txt mcp-atlassian==0.23.1" in recipe
     constraints = (ROOT / "proxy/constraints.txt").read_text().splitlines()
-    for name in ("authlib", "certifi", "pyjwt", "anyio", "cryptography"):
-        assert f"{name}>={COMMON_FLOORS[name]}" in constraints
+    proxy_floors = {
+        "authlib": "1.9.1",  # proxy-only dependency, absent from the root lock
+        "certifi": COMMON_FLOORS["certifi"],
+        "pyjwt": COMMON_FLOORS["pyjwt"],
+        "anyio": COMMON_FLOORS["anyio"],
+        "cryptography": COMMON_FLOORS["cryptography"],
+    }
+    for name, floor in proxy_floors.items():
+        assert f"{name}>={floor}" in constraints

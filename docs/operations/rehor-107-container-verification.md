@@ -10,7 +10,7 @@ The workflow runs three independent jobs — `verify-bot`, `verify-proxy`, `veri
 |-----|--------|-------------|----------------------|
 | `verify-bot` | `Dockerfile` | Verifies required tooling is present and executable (`python3`, `uv`, `git`, `tini`, `bwrap`, `buildah`, `node`, `go`, `gh`, `glab`, `gpg`) | No — see below |
 | `verify-proxy` | `proxy/Dockerfile` | Starts the container with a dummy `GH_TOKEN`, waits for Squid to answer `squidclient mgr:info`, checks the executor socket exists | Yes |
-| `verify-memory-server` | `memory-server/Dockerfile` | Starts the container against a real `pgvector/pgvector:pg17` service, polls `GET /health` | Yes |
+| `verify-memory-server` | `packages/memory-server/Containerfile` | Starts the container against a real `pgvector/pgvector:pg17` service, polls `GET /health` | Yes |
 
 ## Why bot's check is tooling-presence, not a live start
 
@@ -33,7 +33,7 @@ So `verify-bot` bypasses `entrypoint.sh` entirely (`--entrypoint bash`) and inst
 Unlike the bot image, both of these can genuinely start standalone:
 
 - **proxy**: `start.sh` treats `GITLAB_TOKEN`, `GPG_PRIVATE_KEY_B64`, `GOOGLE_SA_KEY_B64`, and the Jira variables as optional — each is wrapped in `if [ -n "${VAR:-}" ]`. Only `GH_TOKEN` is written unconditionally (an empty/dummy value is fine), and Squid + `executor-server` always start. The smoke check reuses the exact command `docker-compose.yml` already uses as its own healthcheck (`squidclient -h 127.0.0.1 -p 3128 mgr:info`) plus a socket existence check.
-- **memory-server**: exposes `GET /health` returning `{"status": "ok"}`, but its `lifespan` hook calls `init_pool` first, so it needs a real Postgres with the `vector` extension available. The smoke check reuses the same `pgvector/pgvector:pg17` service pattern already established in `.github/workflows/memory-server-ci.yml`.
+- **memory-server**: exposes `GET /health` returning `{"status": "ok"}`, but its startup connects to the database and applies the bundled `schema.sql` via `initPool` first, so it needs a real Postgres with the `vector` extension available. The smoke check reuses the same `pgvector/pgvector:pg17` service pattern already established in `.github/workflows/memory-server-image.yml`.
 
 ## Full runtime verification
 

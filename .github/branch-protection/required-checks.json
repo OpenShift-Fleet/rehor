@@ -38,7 +38,7 @@
         "workflow": "ruff-format.yml",
         "scope": "python unit tests with coverage gate",
         "required": false,
-        "note": "path-filtered. job name collides across ruff-format.yml, go-tests.yml, dashboard-tests.yml, and memory-server-ci.yml."
+        "note": "path-filtered. job name collides across ruff-format.yml, go-tests.yml, and dashboard-tests.yml."
       },
       {
         "name": "coordinator",
@@ -76,20 +76,6 @@
         "note": "path-filtered to coordinator/package.json and coordinator/package-lock.json, plus the weekly schedule."
       },
       {
-        "name": "security",
-        "workflow": "memory-server-ci.yml",
-        "scope": "memory-server lock drift + pip-audit",
-        "required": false,
-        "note": "path-filtered to memory-server/**"
-      },
-      {
-        "name": "container-scan",
-        "workflow": "memory-server-ci.yml",
-        "scope": "memory-server container image vulnerability scan (trivy)",
-        "required": false,
-        "note": "path-filtered to memory-server/**"
-      },
-      {
         "name": "verify-bot",
         "workflow": "container-verify.yml",
         "scope": "bot container image build + required-tooling presence check (REHOR-107)",
@@ -108,7 +94,7 @@
         "workflow": "container-verify.yml",
         "scope": "memory-server container image build + /health smoke check against pgvector (REHOR-107)",
         "required": false,
-        "note": "path-filtered to memory-server/**"
+        "note": "builds packages/memory-server/Containerfile; path-filtered to packages/memory-server/**, dashboard/**, shared/**"
       },
       {
         "name": "e2e-minimal",

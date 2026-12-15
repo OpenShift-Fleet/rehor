@@ -6,7 +6,6 @@ on:
     paths:
       - 'packages/memory-server/**'
       - 'dashboard/**'
-      - 'memory-server/bot_memory_server/schema.sql'
       - 'shared/**'
       - 'package*.json'
       - 'nx.json'
@@ -16,7 +15,6 @@ on:
     paths:
       - 'packages/memory-server/**'
       - 'dashboard/**'
-      - 'memory-server/bot_memory_server/schema.sql'
       - 'shared/**'
       - 'package*.json'
       - 'nx.json'
@@ -73,7 +71,7 @@ jobs:
         env:
           TRUSTED_BOT_ACCOUNTS: ' , Integration-Bot[bot] , '
         run: |
-          psql -v ON_ERROR_STOP=1 "$DATABASE_URL" -f memory-server/bot_memory_server/schema.sql \
+          psql -v ON_ERROR_STOP=1 "$DATABASE_URL" -f packages/memory-server/schema.sql \
             -f packages/memory-server/test/scenario/cost-gauges.sql
           # Host networking also lets the server reach the integration test's loopback webhook.
           docker run -d --name memory-server-ts-ci --network host --user 12345:0 \

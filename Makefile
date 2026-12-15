@@ -84,21 +84,8 @@ verify-required-checks: ## Verify required CI checks on a PR (usage: make verify
 check-branch-protection: ## Check branch protection drift against versioned policy
 	bash scripts/check_branch_protection.sh
 
-memory-verify: ## Run memory-server CI-equivalent checks locally
-	cd memory-server && uv sync --frozen --extra test
-	cd memory-server && uv lock --check
-	cd memory-server && uv run pytest -q
-	@echo "=== Memory Server: pip-audit (report-only) ==="
-	@cd memory-server && uv run pip-audit --desc --local --skip-editable; \
-	status=$$?; \
-	if [ "$$status" -eq 0 ]; then \
-		echo "pip-audit found no vulnerabilities."; \
-	elif [ "$$status" -eq 1 ]; then \
-		echo "pip-audit reported vulnerabilities (report-only)"; \
-	else \
-		echo "pip-audit failed to execute correctly (exit $$status)"; \
-		exit "$$status"; \
-	fi
+memory-verify: ## Run memory-server TS unit tests locally (CI-equivalent: memory-server-image.yml); assumes root npm ci
+	npm exec -- nx run @rehor/memory-server:test
 
 container-verify: ## Run container build + smoke checks locally (CI-equivalent, see .github/workflows/container-verify.yml). Uses --network host; on macOS this needs Docker Desktop's host-networking feature enabled, or run under a Linux VM/CI.
 	@echo "=== bot: build ==="
@@ -124,7 +111,7 @@ container-verify: ## Run container build + smoke checks locally (CI-equivalent, 
 		|| { echo "executor socket missing"; $(CONTAINER_RT) logs proxy-verify; $(CONTAINER_RT) rm -f proxy-verify; exit 1; }
 	@$(CONTAINER_RT) rm -f proxy-verify
 	@echo "=== memory-server: build ==="
-	$(CONTAINER_RT) build -f memory-server/Dockerfile -t memory-server:verify .
+	$(CONTAINER_RT) build -f packages/memory-server/Containerfile -t memory-server:verify .
 	@echo "=== memory-server: smoke check (spins up its own throwaway postgres on :55432) ==="
 	@$(CONTAINER_RT) rm -f memory-server-verify-pg memory-server-verify >/dev/null 2>&1 || true
 	$(CONTAINER_RT) run -d --name memory-server-verify-pg -p 55432:5432 \
@@ -207,27 +194,23 @@ costs-week: ## Show this week's costs
 seed-costs: ## Import costs.jsonl into the database
 	uv run python scripts/seed-costs.py data/costs.jsonl
 
-memory-server: ## Start memory server + postgres
-	$(CONTAINER_RT) compose -f memory-server/docker-compose.yml up --build
+memory-server: ## Start memory server + postgres via the root compose file
+	$(CONTAINER_RT) compose up -d --build postgres memory-server
 
 memory-server-stop: ## Stop memory server + postgres
-	$(CONTAINER_RT) compose -f memory-server/docker-compose.yml down
+	$(CONTAINER_RT) compose stop memory-server postgres
 
 memory-dump: ## Dump memory DB to data/memory-dump.sql
-	@($(CONTAINER_RT) compose exec -T postgres pg_dump -U bot --data-only --inserts --on-conflict-do-nothing bot_memory 2>/dev/null || \
-	  $(CONTAINER_RT) compose -f memory-server/docker-compose.yml exec -T postgres pg_dump -U bot --data-only --inserts --on-conflict-do-nothing bot_memory) > data/memory-dump.sql
+	@$(CONTAINER_RT) compose exec -T postgres pg_dump -U bot --data-only --inserts --on-conflict-do-nothing bot_memory > data/memory-dump.sql
 	@echo "Dumped to data/memory-dump.sql"
 
 memory-import: ## Import data from data/memory-dump.sql (additive, skips duplicates)
-	@$(CONTAINER_RT) compose exec -T postgres psql -U bot -d bot_memory < data/memory-dump.sql 2>/dev/null || \
-	  $(CONTAINER_RT) compose -f memory-server/docker-compose.yml exec -T postgres psql -U bot -d bot_memory < data/memory-dump.sql
+	@$(CONTAINER_RT) compose exec -T postgres psql -U bot -d bot_memory < data/memory-dump.sql
 	@echo "Imported from data/memory-dump.sql"
 
 memory-reset: ## Wipe and reimport memory DB from data/memory-dump.sql
-	@($(CONTAINER_RT) compose exec -T postgres psql -U bot -d bot_memory -c "DELETE FROM bot_status; DELETE FROM cycles; DELETE FROM memories; DELETE FROM tasks;" 2>/dev/null || \
-	  $(CONTAINER_RT) compose -f memory-server/docker-compose.yml exec -T postgres psql -U bot -d bot_memory -c "DELETE FROM bot_status; DELETE FROM cycles; DELETE FROM memories; DELETE FROM tasks;") && \
-	($(CONTAINER_RT) compose exec -T postgres psql -U bot -d bot_memory < data/memory-dump.sql 2>/dev/null || \
-	  $(CONTAINER_RT) compose -f memory-server/docker-compose.yml exec -T postgres psql -U bot -d bot_memory < data/memory-dump.sql)
+	@$(CONTAINER_RT) compose exec -T postgres psql -U bot -d bot_memory -c "DELETE FROM bot_status; DELETE FROM cycles; DELETE FROM memories; DELETE FROM tasks;"
+	@$(CONTAINER_RT) compose exec -T postgres psql -U bot -d bot_memory < data/memory-dump.sql
 	@echo "Reset and imported from data/memory-dump.sql"
 
 docker-up: ## Start full stack (postgres + memory server + bot)

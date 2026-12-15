@@ -115,7 +115,7 @@ chmod +x "$BUILD_ROOT/setup.sh"
 
 log "Building proxy and memory-server images"
 "$RUNTIME" build -t "${SUITE_ID}/proxy:${FIXTURE}" "$REPO_ROOT/proxy"
-"$RUNTIME" build -f "$REPO_ROOT/memory-server/Dockerfile" -t "${SUITE_ID}/memory:${FIXTURE}" "$REPO_ROOT"
+"$RUNTIME" build -f "$REPO_ROOT/packages/memory-server/Containerfile" -t "${SUITE_ID}/memory:${FIXTURE}" "$REPO_ROOT"
 
 log "Building runner image from Dockerfile.runner"
 "$RUNTIME" build -t "$IMAGE_TAG" -f "$BUILD_ROOT/dev-bot/Dockerfile.runner" "$BUILD_ROOT"
@@ -151,7 +151,7 @@ log "Starting memory-server"
   -e DATABASE_URL=postgresql://devbot_test:devbot_test@"$POSTGRES_CONTAINER":5432/devbot_migration_test \
   "${SUITE_ID}/memory:${FIXTURE}" >/dev/null
 
-if ! wait_for_container_log "$RUNTIME" "$MEMORY_CONTAINER" "Uvicorn running on http://0.0.0.0:8080" 120 2; then
+if ! wait_for_container_log "$RUNTIME" "$MEMORY_CONTAINER" "Main server listening on port 8080" 120 2; then
   "$RUNTIME" logs "$MEMORY_CONTAINER" || true
   die "memory-server never reported startup"
 fi

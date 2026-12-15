@@ -107,10 +107,10 @@ for (const [name, value, expected] of [
   });
 }
 
-test("static assets default to the Python tree; STATIC_DIR can override it", () => {
+test("static assets default to the dashboard build output; STATIC_DIR can override it", () => {
   assert.equal(
     loadConfig(credentials).staticDir,
-    fileURLToPath(new URL("../../../../memory-server/bot_memory_server/static", import.meta.url)),
+    fileURLToPath(new URL("../../static", import.meta.url)),
   );
   assert.equal(
     loadConfig({ ...credentials, STATIC_DIR: "local/dashboard" }).staticDir,

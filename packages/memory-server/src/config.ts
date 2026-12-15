@@ -2,9 +2,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 
-const defaultStaticDir = fileURLToPath(
-  new URL("../../../memory-server/bot_memory_server/static", import.meta.url),
-);
+const defaultStaticDir = fileURLToPath(new URL("../static", import.meta.url));
 const postgresUrl = z.url({ protocol: /^postgres(?:ql)?$/ });
 const pgsql = z.object({
   PGSQL_HOSTNAME: z.string().default("localhost"),

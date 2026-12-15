@@ -4,7 +4,7 @@ import { registerTypes } from "pgvector/pg";
 import { createLogger } from "./log.js";
 import { isoFraction } from "./time.js";
 
-const schemaPath = new URL("../../../memory-server/bot_memory_server/schema.sql", import.meta.url);
+const schemaPath = new URL("../schema.sql", import.meta.url);
 const logger = createLogger("bot_memory_server.db");
 const { types } = pg;
 
