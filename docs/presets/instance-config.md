@@ -44,6 +44,7 @@ schedule:
 | `sandbox.env` | Sandbox runner environment values delivered per dispatch. Plain strings pass through; `${{ secret('name','key') }}` placeholders render before sandbox creation from tier-2 Kubernetes Secrets (Vault-synced by ESO, labeled `rehor.dev/secret-tier: "2"`). Secret names are provisioned per the `<team-prefix>-<name>` convention — see [Dispatcher Credentials and Secrets](../dispatcher-secrets.md). Fail-closed: an unresolvable, denied, or malformed reference creates no sandbox, and values never appear in logs or diagnostics. Tier-1 credentials (`devbot-secrets`) and runtime-owned names are rejected. Usable once a dispatcher with rendering support is deployed; see [Dispatcher Credentials and Secrets](../dispatcher-secrets.md). The key `PROXY_URL` is reserved: it selects the per-profile services gateway (see [Per-profile services gateway](#per-profile-services-gateway)). |
 | `sandbox.egress` | Optional list of at most 32 requested extra sandbox egress destinations, each exactly `host` plus `port: 443` — an exact lowercase public DNS hostname. Wildcards, IP literals, URLs, other ports, and raw policy are not expressible. Absent or `[]` leaves the sandbox policy unchanged; a well-formed request is granted directly when `AGENT_DISPATCHER_PUBLIC_EGRESS_ENABLED=true`, otherwise the session fails before sandbox creation. See [Sandbox egress requests](#sandbox-egress-requests). |
 | `sandbox.filesystem.read_write` | Optional list of additional writable paths for this profile's sandbox. Absent or `[]` leaves the core filesystem policy unchanged. Paths must be canonical absolute paths other than `/`; globs, traversal components, control characters, and duplicates are rejected. Paths lexically overlapping protected read-only core paths are rejected before sandbox resources are created. The profile owns its requested paths; no central per-path approval is required. See [Additional writable paths](#additional-writable-paths). |
+| `sandbox.binaries` | Optional list of at most 32 additional network client executables for this profile's sandbox. Absent or `[]` leaves the sandbox policy unchanged. Paths must be canonical absolute literal paths other than `/`; globs, traversal components, control characters, and duplicates are rejected. Declared paths are appended to every network policy rule in the sandbox policy. The profile owns its requested binaries; no central per-binary approval is required. See [Additional network client binaries](#additional-network-client-binaries). |
 | `preflights` | Registered check IDs and literal parameters. See [Dispatcher Preflights](custom-preflight.md) for defaults and contribution rules, and the [Preflight Reference](preflight-reference.md) for each check's inputs. |
 | `schedule` | Optional KEDA-style cron windows (`triggers` with `timezone`, `start`, `end` five-field crons). Gates only new dispatches; in-flight sessions drain. Malformed declarations fail discovery. See [Agent Scheduling](../scheduling.md). |
 | `cycle_timeout_seconds` | Optional per-instance timeout override. |
@@ -101,6 +102,22 @@ sandbox:
 The field is optional. When absent or empty (`[]`), the core filesystem policy remains unchanged. Each entry must be a canonical absolute literal path other than `/`. Globs, traversal components, control characters, and duplicate paths are invalid. Requests lexically overlapping known read-only core paths are rejected before OpenShell resources are created. Gateway-added read-only conflicts are checked at readiness, after sandbox creation but before the runner starts. Checks do not resolve symlinks.
 
 Path selection is profile-owned; there is no central per-path approval list. A grant adds write access only to the requesting sandbox and does not replace existing policy grants. It does not create paths or mounts. Writable paths are accessible to every process in the sandbox, not only the agent; request only paths appropriate for the workload. This setting does not guarantee symlink, mount, or IPC isolation. For example, requesting `/dev/shm` does not itself create a shared-memory mount or guarantee isolation of shared memory or IPC.
+
+## Additional network client binaries
+
+`sandbox.binaries` requests additional network client executables for the requesting profile's sandbox:
+
+```yaml
+sandbox:
+  binaries:
+    - /usr/bin/curl
+```
+
+The field is optional. When absent or empty (`[]`), the sandbox policy remains unchanged. Each entry must be a canonical absolute literal path other than `/`. Globs, traversal components, control characters, and duplicate paths are invalid. Declared paths are appended to the `binaries` list of every network policy rule in the sandbox policy — there is no per-rule targeting.
+
+The supervisor matches the kernel-resolved executable path, so declare exact installed paths; symlinks are resolved before matching. Binary selection is profile-owned; there is no central per-binary approval list.
+
+Older dispatcher builds reject the declaration at discovery; deploy a supporting build before declaring it.
 
 ## Runtime and provider selection
 

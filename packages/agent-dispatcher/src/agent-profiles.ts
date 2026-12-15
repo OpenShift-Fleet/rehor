@@ -9,6 +9,7 @@ import {
   PreflightConfigurationError,
   type PreflightDiagnostic,
 } from "./preflight-diagnostics.js";
+import { parseSandboxBinaries } from "./profile-binaries-policy.js";
 import { parseSandboxEgress, type SandboxEgressRequest } from "./profile-egress.js";
 import { parseSandboxReadWrite } from "./profile-filesystem-policy.js";
 import { scheduleDiagnostics, type ScheduleConfig, type ScheduleTrigger } from "./schedule.js";
@@ -52,6 +53,8 @@ export type AgentProfile = {
   sandboxEgress?: SandboxEgressRequest[];
   /** Additional per-sandbox writable paths, omitted when absent or empty. */
   sandboxReadWrite?: string[];
+  /** Additional per-sandbox network client binaries, omitted when absent or empty. */
+  sandboxBinaries?: string[];
   /**
    * Parsed `preflights:` entries for the preflight engine:
    * shorthand strings or `{ id, with }` objects, already shape-validated
@@ -153,17 +156,17 @@ function profileEnvironment(value: unknown, legacy: unknown): Record<string, str
 }
 
 /** Mirrors the `preflight` category shape: the `sandbox` object accepts only
- * the `env`, `egress`, and `filesystem` keys. Every `env`
+ * the `env`, `egress`, `filesystem`, and `binaries` keys. Every `env`
  * entry must be an allowed sandbox environment name with a non-empty string
  * value; placeholder syntax is validated at dispatch time by the renderer.
  * `egress` destinations are exact host/port requests validated strictly by
  * `parseSandboxEgress`. Discovery fails closed on shape only: a `null`,
  * array, empty `{}`, or unknown-key `sandbox` stays invalid exactly as
  * before, and raw policy fields are never accepted. */
-function sandboxConfiguration(value: unknown): { env: Record<string, string>; egress: SandboxEgressRequest[] | undefined; readWrite: string[] | undefined } {
-  if (value === undefined) return { env: {}, egress: undefined, readWrite: undefined };
+function sandboxConfiguration(value: unknown): { env: Record<string, string>; egress: SandboxEgressRequest[] | undefined; readWrite: string[] | undefined; binaries: string[] | undefined } {
+  if (value === undefined) return { env: {}, egress: undefined, readWrite: undefined, binaries: undefined };
   if (!object(value) || Object.keys(value).length === 0
-    || Object.keys(value).some((key) => key !== "env" && key !== "egress" && key !== "filesystem")) {
+    || Object.keys(value).some((key) => key !== "env" && key !== "egress" && key !== "filesystem" && key !== "binaries")) {
     throw new Error("Invalid sandbox configuration");
   }
   if (Object.hasOwn(value, "filesystem") && (!object(value.filesystem) || Object.keys(value.filesystem).some((key) => key !== "read_write"))) {
@@ -183,7 +186,8 @@ function sandboxConfiguration(value: unknown): { env: Record<string, string>; eg
   // destinations keep their exact former discovery output.
   const requests = parseSandboxEgress(value.egress);
   const readWrite = parseSandboxReadWrite(object(value.filesystem) ? value.filesystem.read_write : undefined);
-  return { env, egress: requests.length > 0 ? requests : undefined, readWrite: readWrite.length > 0 ? readWrite : undefined };
+  const binaries = parseSandboxBinaries(value.binaries);
+  return { env, egress: requests.length > 0 ? requests : undefined, readWrite: readWrite.length > 0 ? readWrite : undefined, binaries: binaries.length > 0 ? binaries : undefined };
 }
 
 /** Strict `preflights:` parsing: undefined passes through (the
@@ -255,7 +259,7 @@ export async function discoverAgentProfiles(checkout: string): Promise<AgentProf
     const workflow = workflowFrom(config.workflow);
     const image = imageFrom(config.image);
     const preflightEnv = profileEnvironment(config.env, config.preflight);
-    const { env: sandboxEnv, egress: sandboxEgress, readWrite: sandboxReadWrite } = sandboxConfiguration(config.sandbox);
+    const { env: sandboxEnv, egress: sandboxEgress, readWrite: sandboxReadWrite, binaries: sandboxBinaries } = sandboxConfiguration(config.sandbox);
     const preflights = preflightsFrom(config.preflights, name);
     const schedule = scheduleFrom(config.schedule, name);
     const workflowBoundary = workflow.startsWith("./") ? instanceDir : botRoot;
@@ -263,7 +267,7 @@ export async function discoverAgentProfiles(checkout: string): Promise<AgentProf
       ? join(instanceDir, workflow.slice(2))
       : join(botRoot, "presets", "workflows", workflow);
     const workflowDir = await checkedPath(workflowPath, workflowBoundary, "directory");
-    profiles.push({ name, configPath, botRoot, instanceDir, workflow, workflowDir, image, preflightEnv, sandboxEnv, ...(sandboxEgress === undefined ? {} : { sandboxEgress }), ...(sandboxReadWrite === undefined ? {} : { sandboxReadWrite }), ...(preflights === undefined ? {} : { preflights }), ...(schedule === undefined ? {} : { schedule }) });
+    profiles.push({ name, configPath, botRoot, instanceDir, workflow, workflowDir, image, preflightEnv, sandboxEnv, ...(sandboxEgress === undefined ? {} : { sandboxEgress }), ...(sandboxReadWrite === undefined ? {} : { sandboxReadWrite }), ...(sandboxBinaries === undefined ? {} : { sandboxBinaries }), ...(preflights === undefined ? {} : { preflights }), ...(schedule === undefined ? {} : { schedule }) });
   }
   if (!profiles.length) throw new Error("No agent profiles found in checkout");
   return profiles;
