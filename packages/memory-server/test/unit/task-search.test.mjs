@@ -58,7 +58,9 @@ test("snapshot route authenticates before JSON parsing or database access", asyn
     const post = (headers, payload = "not JSON") =>
       app.inject({ method: "POST", url, headers, payload });
     if (!password) {
-      assert.equal((await post({})).statusCode, 404);
+      const unavailable = await post({});
+      assert.equal(unavailable.statusCode, 503);
+      assert.deepEqual(unavailable.json(), { error: "snapshot ingestion disabled" });
       continue;
     }
     assert.equal((await post({})).statusCode, 403);

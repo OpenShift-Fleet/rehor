@@ -268,15 +268,16 @@ async function enrichGl(
       continue;
     }
     trackers.items.recordSuccess();
-    await refreshPullRequestSnapshot(
-      writePullRequestSnapshot,
-      task,
-      "gitlab",
-      upstreamPath,
-      mrNum,
-      data.web_url,
-      data.labels,
-    );
+    await refreshPullRequestSnapshot(writePullRequestSnapshot, task, {
+      host: "gitlab",
+      repository: upstreamPath,
+      number: mrNum,
+      url: data.web_url,
+      labels: data.labels,
+      title: data.title,
+      state: data.state,
+      isDraft: data.draft,
+    });
     const { state, issues } = classifyGl(data);
     mrResults.push({ repo: mrRepo, num: mrNum, host: "gitlab", state, issues, data });
     allIssues.push(...issues);

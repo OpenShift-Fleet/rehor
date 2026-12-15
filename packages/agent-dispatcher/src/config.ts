@@ -1,6 +1,11 @@
 import type { JenkinsInstance, JenkinsInstances, SlackWebhookConfig } from "@rehor/preflights";
 import { parseHttpsUrl, strictRoute } from "./url.js";
 
+export const PR_SNAPSHOT_ENV = {
+  token: "PR_SNAPSHOT_WRITE_TOKEN",
+  origin: "AGENT_DISPATCHER_PR_SNAPSHOT_MEMORY_ORIGIN",
+} as const;
+
 export type AuthConfig = {
   namespace: string;
   serviceAccount: string;

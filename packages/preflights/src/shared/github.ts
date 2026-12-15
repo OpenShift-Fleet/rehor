@@ -1479,6 +1479,7 @@ async function describeGitHubHttpStatus(
 
 /** What `defineGitHubPreflight` wires into a preflight's run flow. */
 export interface GitHubPreflightDeps {
+  readonly writePullRequestSnapshot?: PreflightRunContext["writePullRequestSnapshot"];
   readonly memory: MemoryServerClient;
   readonly github: GitHubClient;
   readonly repos: ProjectReposMap;
@@ -1524,6 +1525,9 @@ export function defineGitHubPreflight<S extends z.ZodObject>(options: {
             ),
             repos: ctx.repos ?? {},
             state: ctx.state,
+            ...(ctx.writePullRequestSnapshot
+              ? { writePullRequestSnapshot: ctx.writePullRequestSnapshot }
+              : {}),
           },
           params,
         );

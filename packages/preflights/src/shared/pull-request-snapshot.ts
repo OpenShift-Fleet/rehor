@@ -8,6 +8,9 @@ export interface PullRequestSnapshot {
   readonly number: number;
   readonly url: string;
   readonly labels: readonly string[];
+  readonly title?: string;
+  readonly state?: string;
+  readonly is_draft?: boolean;
 }
 
 /** Dispatcher-owned best-effort write; never carries credentials in the payload. */
@@ -16,35 +19,31 @@ export type PullRequestSnapshotWriter = (
   signal?: AbortSignal,
 ) => Promise<void>;
 
+type ProviderSnapshot = Pick<PullRequestSnapshot, "host" | "repository" | "number"> & {
+  readonly url: string | null | undefined;
+  readonly labels: unknown;
+  readonly title?: string | null | undefined;
+  readonly state?: string | null | undefined;
+  readonly isDraft?: boolean | null | undefined;
+};
+
 export async function refreshPullRequestSnapshot(
   write: PullRequestSnapshotWriter | undefined,
   task: MemoryTask,
-  host: PullRequestSnapshot["host"],
-  repository: string,
-  number: number,
-  url: unknown,
-  labels: unknown,
+  { host, repository, number, url, labels, title, state, isDraft }: ProviderSnapshot,
 ): Promise<void> {
   if (
     !write ||
     !task.external_key ||
     typeof task.source_type !== "string" ||
     !task.source_type ||
-    typeof url !== "string" ||
     !url ||
     !Array.isArray(labels) ||
-    labels.length > 100 ||
-    !labels.every(
-      (label) =>
-        typeof label === "string" &&
-        label.length > 0 &&
-        Array.from(label).length <= 500 &&
-        !label.includes("\0"),
-    )
+    !labels.every((label) => typeof label === "string" && label.length > 0)
   )
     return;
-  // Missing or invalid provider data is not an empty snapshot. A real empty
-  // set is posted so removed labels disappear from search.
+  // This verifies a complete provider payload, not the storage limits (the
+  // memory server owns those). Missing data must not clear known labels.
   await write({
     external_key: task.external_key,
     source_type: task.source_type,
@@ -53,5 +52,8 @@ export async function refreshPullRequestSnapshot(
     number,
     url,
     labels,
+    ...(typeof title === "string" ? { title } : {}),
+    ...(typeof state === "string" ? { state } : {}),
+    ...(typeof isDraft === "boolean" ? { is_draft: isDraft } : {}),
   });
 }

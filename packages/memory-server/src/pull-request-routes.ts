@@ -81,8 +81,8 @@ function replaceSnapshot(pool: Pool, snapshot: Snapshot) {
   });
 }
 
-export function mountPullRequestRoutes(app: FastifyInstance, pool: Pool, password?: string) {
-  const expected = password ? Buffer.from(`Bearer ${password}`) : undefined;
+export function mountPullRequestRoutes(app: FastifyInstance, pool: Pool, token?: string) {
+  const expected = token ? Buffer.from(`Bearer ${token}`) : undefined;
   app.register(async (routes) => {
     configureRawBodyRoutes(routes, (error) => logger.error("PR/MR snapshot request failed", error));
     routes.post(
@@ -90,7 +90,7 @@ export function mountPullRequestRoutes(app: FastifyInstance, pool: Pool, passwor
       {
         bodyLimit: 64 * 1024,
         async onRequest({ headers }, reply) {
-          if (!expected) return json(reply.code(404), { error: "snapshot ingestion disabled" });
+          if (!expected) return json(reply.code(503), { error: "snapshot ingestion disabled" });
           const auth = Buffer.from(headers.authorization ?? "");
           if (
             headers.origin !== undefined ||

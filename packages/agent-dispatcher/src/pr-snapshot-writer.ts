@@ -1,4 +1,8 @@
 import type { PullRequestSnapshotWriter } from "@rehor/preflights";
+import { PR_SNAPSHOT_ENV } from "./config.js";
+import { createLifecycleLogger, type ErrorCategory } from "./logging.js";
+
+const logger = createLifecycleLogger();
 
 export interface PrSnapshotConfig {
   readonly endpoint: URL;
@@ -7,8 +11,8 @@ export interface PrSnapshotConfig {
 
 /** Both values come from deployment configuration, never an instance profile. */
 export function readPrSnapshotConfig(env: NodeJS.ProcessEnv): PrSnapshotConfig | undefined {
-  const token = env.PR_SNAPSHOT_WRITE_TOKEN;
-  const originValue = env.AGENT_DISPATCHER_PR_SNAPSHOT_MEMORY_ORIGIN;
+  const token = env[PR_SNAPSHOT_ENV.token];
+  const originValue = env[PR_SNAPSHOT_ENV.origin];
   if (!token && !originValue) return undefined;
   const origin = URL.parse(originValue ?? "");
   if (!token || !/^[A-Za-z0-9._~+/=-]+$/.test(token) || !origin ||
@@ -23,15 +27,11 @@ export function readPrSnapshotConfig(env: NodeJS.ProcessEnv): PrSnapshotConfig |
 export function createPrSnapshotWriter(
   config: PrSnapshotConfig,
   request: typeof fetch = fetch,
-  warn: () => void = () => console.warn("PR/MR label snapshot write failed; cached labels may be stale"),
+  warn: (category: ErrorCategory) => void = (category) =>
+    logger.log("preflight.pr_snapshot", "failure", { category }),
 ): PullRequestSnapshotWriter {
   let unavailable = false;
-  let warned = false;
-  const reportFailure = () => {
-    if (warned) return;
-    warned = true;
-    warn();
-  };
+  let taskRejectionReported = false;
   return async (snapshot, signal) => {
     if (unavailable || signal?.aborted) return;
     try {
@@ -45,13 +45,20 @@ export function createPrSnapshotWriter(
       });
       void response.body?.cancel().catch(() => {});
       if (response.status === 200 || signal?.aborted) return;
-      // A task-specific error (e.g. a detached PR) must not suppress other writes.
-      unavailable = response.status >= 500 || [401, 403, 429].includes(response.status);
-      reportFailure();
+      const unauthorized = response.status === 401 || response.status === 403;
+      unavailable = unauthorized || response.status === 429 || response.status >= 500;
+      if (unavailable) {
+        warn(unauthorized ? "authorization" : "internal");
+      } else if (!taskRejectionReported) {
+        // One stale/deleted association must not suppress later writes or
+        // hide a service-wide failure in the same cycle.
+        taskRejectionReported = true;
+        warn("response");
+      }
     } catch {
       if (signal?.aborted) return;
       unavailable = true;
-      reportFailure();
+      warn("network");
     }
   };
 }

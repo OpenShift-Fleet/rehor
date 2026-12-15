@@ -18,6 +18,7 @@ const EVENTS = [
   "preflight.cycle",
   "preflight.error",
   "preflight.run",
+  "preflight.pr_snapshot",
   "sandbox.session",
   "sandbox.cleanup",
   "sandbox.env",

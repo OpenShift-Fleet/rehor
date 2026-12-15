@@ -184,12 +184,7 @@ export interface GhPrStatusOptions {
    * suppression) supply their own enricher; the shared failure-policy
    * trackers and formatting stay in this flow.
    */
-  readonly enrichTask?: (
-    task: MemoryTask,
-    github: GitHubClient,
-    repos: ProjectReposMap,
-    trackers: GhFetchTrackers,
-  ) => Promise<EnrichedGhTask | null>;
+  readonly enrichTask?: typeof enrichGh;
   /**
    * Override the addressed-CI rule for the CI-FAILING bucket. Unset keeps
    * the default {@link ciFailureNeedsSession}; a workflow that always
@@ -242,8 +237,13 @@ export async function enrichGh(
   github: GitHubClient,
   repos: ProjectReposMap,
   trackers: GhFetchTrackers,
-  blockedRetry?: BlockedRetry,
-  writePullRequestSnapshot?: PullRequestSnapshotWriter,
+  {
+    blockedRetry,
+    writePullRequestSnapshot,
+  }: {
+    blockedRetry?: BlockedRetry | undefined;
+    writePullRequestSnapshot?: PullRequestSnapshotWriter | undefined;
+  } = {},
 ): Promise<EnrichedGhTask | null> {
   const prsInfo = getTaskPrs(task, repos);
   const ghPrs = prsInfo.filter((pr) => (pr.host ?? "github") === "github");
@@ -279,15 +279,16 @@ export async function enrichGh(
     if (data === null) {
       continue;
     }
-    await refreshPullRequestSnapshot(
-      writePullRequestSnapshot,
-      task,
-      "github",
-      upstreamPath,
-      prNum,
-      data.url,
-      data.labels,
-    );
+    await refreshPullRequestSnapshot(writePullRequestSnapshot, task, {
+      host: "github",
+      repository: upstreamPath,
+      number: prNum,
+      url: data.url,
+      labels: data.labels,
+      title: data.title,
+      state: data.state,
+      isDraft: data.isDraft,
+    });
     const lastAddressed = typeof task.last_addressed === "string" ? task.last_addressed : "";
     const { state, issues } = classifyGh(data, lastAddressed);
     prResults.push({ repo: prRepo, num: prNum, host: "github", state, issues });
@@ -564,12 +565,13 @@ export async function runGhPrStatus(
     comments: new FetchTracker(),
   };
   const enrichedTasks: EnrichedGhTask[] = [];
-  const enrichTask =
-    options.enrichTask ??
-    ((task, github, repos, trackers) =>
-      enrichGh(task, github, repos, trackers, options.blockedRetry, deps.writePullRequestSnapshot));
+  const enrichTask = options.enrichTask ?? enrichGh;
+  const enrichment = {
+    blockedRetry: options.blockedRetry,
+    writePullRequestSnapshot: deps.writePullRequestSnapshot,
+  };
   for (const task of active) {
-    const enriched = await enrichTask(task, deps.github, repos, trackers);
+    const enriched = await enrichTask(task, deps.github, repos, trackers, enrichment);
     if (enriched !== null) {
       enrichedTasks.push(enriched);
     }

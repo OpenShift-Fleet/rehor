@@ -15,14 +15,17 @@ const snapshotPath = "/api/internal/pull-requests";
 
 const snapshots = [
   { external_key: "GH-1", source_type: "jira", host: "github", repository: "org/demo", number: 3,
-    url: "https://github.com/org/demo/pull/3", labels: ["ready-for-review"] },
+    url: "https://github.com/org/demo/pull/3", labels: ["ready-for-review"], state: "OPEN" },
   { external_key: "GL-2", source_type: "gitlab", host: "gitlab", repository: "team/sub/demo", number: 4,
-    url: "https://gitlab.example/team/sub/demo/-/merge_requests/4", labels: [] },
+    url: "https://gitlab.example/team/sub/demo/-/merge_requests/4", labels: [], state: "opened" },
 ];
 
+const secondGithub = { ...snapshots[0], number: 5, url: "https://github.com/org/demo/pull/5" };
 const tasks = snapshots.map((snapshot) => ({
   external_key: snapshot.external_key, source_type: snapshot.source_type, status: "pr_open",
-  repo: snapshot.repository, metadata: { prs: [{ repo: snapshot.repository, host: snapshot.host, number: snapshot.number }] },
+  repo: snapshot.repository, metadata: { prs: (snapshot.host === "github" ? [snapshot, secondGithub] : [snapshot]).map(
+    (pr) => ({ repo: pr.repository, host: pr.host, number: pr.number }),
+  ) },
 }));
 
 function json(res, status, body) {
@@ -56,7 +59,7 @@ test("dispatcher preflights refresh complete GitHub and GitLab labels on skip, w
   let connection = { totalCount: 1, nodes: [{ name: "ready-for-review" }] };
   let gitlabLabels = [];
   let detailFailure = false;
-  let writeStatus = 200;
+  let writeStatuses = [];
   const origin = await serve(t, async (req, res) => {
     const path = req.url.split("?")[0];
     const expected = path === snapshotPath ? token : ordinaryToken;
@@ -68,10 +71,11 @@ test("dispatcher preflights refresh complete GitHub and GitLab labels on skip, w
     if (path === "/github/graphql") {
       let body = "";
       for await (const chunk of req) body += chunk;
-      if (!/labels\(first: 100\)/.test(JSON.parse(body).query)) return json(res, 400, {});
+      const { query, variables: { number } } = JSON.parse(body);
+      if (!/labels\(first: 100\)/.test(query)) return json(res, 400, {});
       if (detailFailure) return json(res, 503, {});
       return json(res, 200, { data: { repository: { pullRequest: {
-        state: "OPEN", mergeable: "MERGEABLE", url: snapshots[0].url, labels: connection,
+        state: "OPEN", mergeable: "MERGEABLE", url: number === 5 ? secondGithub.url : snapshots[0].url, labels: connection,
       } } } });
     }
     if (path.startsWith("/github/")) return json(res, 200, []);
@@ -83,22 +87,26 @@ test("dispatcher preflights refresh complete GitHub and GitLab labels on skip, w
       let body = "";
       for await (const chunk of req) body += chunk;
       writes.push(JSON.parse(body));
-      return json(res, writeStatus, { updated: writeStatus === 200 });
+      const status = writeStatuses.shift() ?? 200;
+      return json(res, status, { updated: status === 200 });
     }
     return json(res, 404, {});
   });
-  const run = (enableWrites) => runTsPreflight({
-    profile: { name: "agent", workflow: "jira-sprint", preflights: ["gh-pr-status", "gl-mr-status"] },
+  const run = (enableWrites, preflights = ["gh-pr-status", "gl-mr-status"]) => runTsPreflight({
+    profile: { name: "agent", workflow: "jira-sprint", preflights },
     wiring: {
       instanceId: "fixture", memory: { baseUrl: `${origin}/mcp`, token: ordinaryToken }, proxyBaseUrl: origin,
-      ...(enableWrites ? { writePullRequestSnapshot: createPrSnapshotWriter(readPrSnapshotConfig(env(origin)), fetch, () => warnings.push("failed")) } : {}),
+      ...(enableWrites ? { writePullRequestSnapshot: createPrSnapshotWriter(readPrSnapshotConfig(env(origin)), fetch, (category) => warnings.push(category)) } : {}),
     },
   });
   const disabled = await run(false);
   assert.equal(disabled.action, "skip");
   assert.deepEqual(writes, []);
   assert.deepEqual(await run(true), disabled);
-  assert.deepEqual(writes.splice(0), snapshots);
+  assert.deepEqual(writes.splice(0), [snapshots[0], secondGithub, snapshots[1]]);
+  const renovate = [{ id: "renovate-pr-status", with: { task_key_prefix: "GH-" } }];
+  assert.deepEqual(await run(true, renovate), await run(false, renovate));
+  assert.deepEqual(writes.splice(0), [snapshots[0], secondGithub]);
 
   // Partial, missing, malformed and failed provider reads never erase a cache.
   gitlabLabels = undefined;
@@ -116,13 +124,20 @@ test("dispatcher preflights refresh complete GitHub and GitLab labels on skip, w
   // Auth/network/server failure is observable but does not change the decision.
   connection = { totalCount: 0, nodes: [] };
   gitlabLabels = ["retry"];
-  writeStatus = 503;
+  writeStatuses = [503];
   assert.deepEqual(await run(true), disabled);
-  assert.deepEqual(warnings, ["failed"]);
+  assert.deepEqual(warnings.splice(0), ["internal"]);
   assert.deepEqual(writes.splice(0), [{ ...snapshots[0], labels: [] }]);
-  writeStatus = 409;
+  writeStatuses = [404, 409, 200];
   assert.deepEqual(await run(true), disabled);
-  assert.deepEqual(writes, [{ ...snapshots[0], labels: [] }, { ...snapshots[1], labels: ["retry"] }]);
+  assert.deepEqual(warnings.splice(0), ["response"]);
+  assert.deepEqual(writes.splice(0), [
+    { ...snapshots[0], labels: [] }, { ...secondGithub, labels: [] }, { ...snapshots[1], labels: ["retry"] },
+  ]);
+  writeStatuses = [409, 503];
+  assert.deepEqual(await run(true), disabled);
+  assert.deepEqual(warnings, ["response", "internal"]);
+  assert.deepEqual(writes, [{ ...snapshots[0], labels: [] }, { ...secondGithub, labels: [] }]);
 });
 
 test("snapshot POST never follows redirects and a cancelled entry does not poison the cycle writer", async (t) => {
@@ -132,12 +147,12 @@ test("snapshot POST never follows redirects and a cancelled entry does not poiso
     res.writeHead(307, { location: "/unexpected-redirect" }).end();
   });
   const warnings = [];
-  const writer = createPrSnapshotWriter(readPrSnapshotConfig(env(origin)), fetch, () => warnings.push("failed"));
+  const writer = createPrSnapshotWriter(readPrSnapshotConfig(env(origin)), fetch, (category) => warnings.push(category));
   await writer(snapshots[0], AbortSignal.abort());
   assert.deepEqual(seen, []);
   assert.deepEqual(warnings, []);
   await writer(snapshots[0]);
   await writer(snapshots[1]);
   assert.deepEqual(seen, [snapshotPath]);
-  assert.deepEqual(warnings, ["failed"]);
+  assert.deepEqual(warnings, ["network"]);
 });

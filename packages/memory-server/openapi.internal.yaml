@@ -37,11 +37,13 @@ paths:
         '403':
           description: Missing or invalid bearer secret, or browser-originated write
         '404':
-          description: Ingestion disabled or task not found
+          description: Task not found
         '409':
           description: PR/MR belongs to another task or is not currently referenced by the requested task; associations are not reassigned
         '413':
           description: Request exceeds 64 KiB
+        '503':
+          description: Snapshot ingestion is disabled on this server
 
 components:
   securitySchemes:
