@@ -12,6 +12,10 @@ export function validateTaskSearch(text: string | undefined): string | undefined
   throw new QueryError("q must contain 2 to 200 characters and no NUL");
 }
 
+export function escapeSearchPattern(value: string) {
+  return value.replace(/[\\%_]/g, "\\$&");
+}
+
 export function taskSearchPredicate(normalized: string, index: number) {
   const param = `$${index}`;
   const short = Array.from(normalized).length === 2;
@@ -24,7 +28,7 @@ export function taskSearchPredicate(normalized: string, index: number) {
   return {
     filter: `(${fields} OR id = ANY(ARRAY(SELECT pr.task_id FROM pull_request_labels labels
       JOIN pull_requests pr ON pr.id = labels.pull_request_id WHERE ${labelMatch})))`,
-    value: short ? normalized : `%${normalized.replace(/[\\%_]/g, "\\$&")}%`,
+    value: short ? normalized : `%${escapeSearchPattern(normalized)}%`,
   };
 }
 

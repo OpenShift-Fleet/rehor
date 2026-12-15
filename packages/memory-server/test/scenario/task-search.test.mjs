@@ -3,7 +3,8 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import pg from "pg";
-import { api, request } from "./client.mjs";
+import { validateGet } from "../contract/openapi.mjs";
+import { api } from "./client.mjs";
 
 const writes = process.env.CONTRACT_WRITES === "1";
 const snapshotPath = "/api/internal/pull-requests";
@@ -139,7 +140,6 @@ test("task search counts across pages and intersects scope before returning stab
       error: "task_id must be a positive task ID",
     });
   }
-  assert.equal((await request("GET", "/api/search?q=quasar")).status, 404);
 });
 
 test("search query can use the task trigram and literal bigram indexes", {
@@ -571,5 +571,114 @@ test("startup upgrades the pre-search schema and preserves populated data on re-
     }
   } finally {
     await admin.end();
+  }
+});
+
+test("grouped search ranks literal matches and navigates to Jira, labels and bots within the shared cap", {
+  skip: !writes,
+}, async (t) => {
+  const { db, task } = await fixture(t);
+  const q = "quasar-fixture";
+  const instance = `search-group-${q} instance`;
+  const other = `search-group-${q} other`;
+  await db.query("INSERT INTO bot_instances (instance_id) VALUES ($1), ($2)", [instance, other]);
+  t.after(async () => {
+    const cleanup = new pg.Client({ connectionString: process.env.DATABASE_URL });
+    await cleanup.connect();
+    try {
+      await cleanup.query("DELETE FROM bot_instances WHERE instance_id = ANY($1)", [
+        [instance, other],
+      ]);
+    } finally {
+      await cleanup.end();
+    }
+  });
+  const pr = snapshot("GROUP-EXACT", {
+    labels: [q, `${q}-prefix`, `contains-${q}`, "not-matched", "%_"],
+    title: "Change review workflow",
+  });
+  const exact = await task("GROUP-EXACT", {
+    title: q,
+    instance,
+    status: "archived",
+    metadata: { prs: [{ url: pr.url }] },
+  });
+  const prefix = await task("GROUP-PREFIX", { title: `${q} prefix`, instance });
+  const substring = await task("GROUP-SUBSTRING", { summary: `mentions ${q}`, instance });
+  await task("GROUP-NOT-JIRA", { title: q, source: "github", instance });
+  await task("GROUP-OTHER", { title: q, instance: other });
+  await write(pr);
+  const find = (params, status) =>
+    api("GET", `/api/search?${new URLSearchParams(params)}`, status ?? 200);
+  const scope = [
+    ["q", q.toUpperCase()],
+    ["instance_id", instance],
+  ];
+  const result = await find(scope);
+  validateGet("/api/search", 200, result);
+  assert.deepEqual(
+    result.groups.map(({ type }) => type),
+    ["jira_issue", "pr_label", "bot"],
+  );
+  assert.equal(result.has_more, false);
+  const [jira, labels, bots] = result.groups.map(({ items }) => items);
+  assert.deepEqual(
+    jira.map(({ id }) => Number(id)),
+    [exact, prefix, substring],
+  );
+  assert.deepEqual(jira[2].matched_fields, ["summary"]);
+  assert.equal(jira[0].url, `/instances/${encodeURIComponent(instance)}/archived?task_id=${exact}`);
+  assert.deepEqual(labels[0].labels, [q, `${q}-prefix`, `contains-${q}`]);
+  assert.equal(labels[0].url, pr.url);
+  assert.equal(labels[0].title, "Change review workflow");
+  assert.equal(bots[0].url, `/instances/${encodeURIComponent(instance)}/tasks`);
+  assert.equal((await find({ q })).groups.find(({ type }) => type === "bot").items.length, 2);
+  assert.deepEqual(
+    (await find({ q: "%_", type: "pr_label", instance_id: instance })).groups[0].items[0].labels,
+    ["%_"],
+  );
+  const limited = await find([...scope, ["limit", "3"]]);
+  assert.deepEqual(
+    limited.groups.map(({ items }) => items.length),
+    [1, 1, 1],
+  );
+  assert.deepEqual(
+    limited.groups.map(({ has_more }) => has_more),
+    [true, false, false],
+  );
+  assert.equal(limited.has_more, true);
+  await db.query(
+    `INSERT INTO tasks (external_key, source_type, title, instance_id)
+    SELECT 'SEARCH-FIXTURE-GROUP-CAP-' || n, 'jira', 'grouped cap fixture', $1
+    FROM generate_series(1, 60) n`,
+    [instance],
+  );
+  const defaultCap = await find({ q: "grouped cap fixture" });
+  assert.equal(defaultCap.groups[0].items.length, 30);
+  assert.equal(defaultCap.has_more, true);
+  const hardCap = await find({ q: "grouped cap fixture", limit: "50" });
+  assert.equal(hardCap.groups[0].items.length, 50);
+  assert.equal(hardCap.has_more, true);
+  const selected = await find([...scope, ["type", "bot"], ["type", "pr_label"], ["type", "bot"]]);
+  assert.deepEqual(
+    selected.groups.map(({ type }) => type),
+    ["pr_label", "bot"],
+  );
+  assert.deepEqual(await find({ q: "unlikely-search-fixture.no-results" }), {
+    groups: [],
+    has_more: false,
+  });
+  for (const params of [
+    {},
+    { q: " x " },
+    { q: "x".repeat(201) },
+    { q: "aa\0bb" },
+    { q, type: "memory" },
+    { q, limit: "0" },
+    { q, limit: "51" },
+    { q, limit: "2.5" },
+    { q, instance_id: "" },
+  ]) {
+    assert.equal(typeof (await find(params, 400)).error, "string");
   }
 });

@@ -4,10 +4,11 @@
 import base64
 import hashlib
 import json
+import re
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 # Add dashboard/tests to path so we can import fixtures
 sys.path.insert(0, str(Path(__file__).parent / "dashboard" / "tests"))
@@ -29,6 +30,103 @@ from fixtures.api_payloads import (
     TASK_OUTCOME_TRENDS,
     TASKS,
 )
+
+
+def grouped_search(params):
+    """Search dashboard fixtures without needing the TypeScript server."""
+    text = params.get("q", [""])[-1].strip().lower()
+    limit = params.get("limit", ["30"])[-1]
+    instance = params.get("instance_id", [None])[-1]
+    types = ("jira_issue", "pr_label", "bot")
+    requested = set(params.get("type", types))
+    if not 2 <= len(text) <= 200 or "\0" in text:
+        raise ValueError("q must contain 2 to 200 characters and no NUL")
+    if not re.fullmatch(r"[1-9][0-9]?", limit) or int(limit) > 50:
+        raise ValueError("limit must be an integer from 1 to 50")
+    if requested.difference(types):
+        raise ValueError("unsupported search type")
+    if instance is not None and (not 1 <= len(instance) <= 500 or "\0" in instance):
+        raise ValueError("invalid instance_id")
+
+    def rank(value):
+        value = value.lower()
+        return 0 if value == text else 1 if value.startswith(text) else 2
+
+    candidates = {kind: [] for kind in types if kind in requested}
+
+    def add(kind, item_id, title, context, owner, url, updated_at, fields, *, labels=None):
+        if kind not in candidates or (instance is not None and owner != instance):
+            return
+        matches = {field: value for field, value in fields.items() if text in value.lower()}
+        if matches:
+            item = {
+                "id": str(item_id),
+                "title": title,
+                "context": context,
+                "instance_id": owner,
+                "url": url,
+                "updated_at": updated_at,
+                "matched_fields": list(matches),
+            }
+            if labels:
+                item["labels"] = labels
+            candidates[kind].append((min(map(rank, matches.values())), item))
+
+    for task in TASKS.values():
+        owner = task["instance_id"]
+        archived = task["status"] == "archived"
+        base = f"/instances/{quote(owner, safe='')}" if owner else ""
+        url = f"{base}/{'archived' if archived else 'tasks'}?task_id={task['id']}"
+        context = " · ".join(filter(None, (task["external_key"], task["repo"], "Archived" if archived else "")))
+        updated = task["last_addressed"] or task["created_at"]
+        fields = {field: task[field] or "" for field in ("external_key", "title", "summary", "repo")}
+        add("jira_issue", task["id"], task["title"], context, owner, url, updated, fields)
+
+    # One cached PR snapshot for the development mock (not Jira task labels).
+    task = TASKS.get("RHCLOUD-001")
+    labels = sorted((label for label in ("bug", "dev-bot") if text in label), key=rank)
+    if task and labels:
+        pr = next(artifact for artifact in task["artifacts"] if artifact["type"] == "pr")
+        add(
+            "pr_label",
+            1,
+            task["title"],
+            "example/frontend#123",
+            task["instance_id"],
+            pr["url"],
+            task["created_at"],
+            {"labels": labels[0]},
+            labels=labels,
+        )
+
+    owner = BOT_STATUS["instance_id"]
+    add(
+        "bot",
+        owner,
+        owner,
+        BOT_STATUS["state"],
+        owner,
+        f"/instances/{quote(owner, safe='')}/tasks",
+        BOT_STATUS["updated_at"],
+        {"instance_id": owner},
+    )
+
+    groups = {kind: {"type": kind, "items": [], "has_more": False} for kind in candidates}
+    for items in candidates.values():
+        items.sort(key=lambda hit: (hit[1]["updated_at"], hit[1]["id"]), reverse=True)
+        items.sort(key=lambda hit: hit[0])
+    remaining = int(limit)
+    for i in range(max(map(len, candidates.values()), default=0)):
+        for kind, items in candidates.items():
+            if remaining and i < len(items):
+                groups[kind]["items"].append(items[i][1])
+                remaining -= 1
+    for kind, group in groups.items():
+        group["has_more"] = len(candidates[kind]) > len(group["items"])
+    return {
+        "groups": [group for group in groups.values() if group["items"] or group["has_more"]],
+        "has_more": any(group["has_more"] for group in groups.values()),
+    }
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -95,6 +193,12 @@ class Handler(BaseHTTPRequestHandler):
             total = len(tasks)
             tasks = tasks[offset : offset + limit]
             self.send_json({"items": tasks, "total": total, "limit": limit, "offset": offset})
+
+        elif path == "/api/search":
+            try:
+                self.send_json(grouped_search(parse_qs(parsed.query, keep_blank_values=True)))
+            except ValueError as error:
+                self.send_json({"error": str(error)}, 400)
 
         elif path == "/api/task-outcomes/summary":
             self.send_json(TASK_OUTCOME_SUMMARY)
@@ -484,6 +588,7 @@ if __name__ == "__main__":
     print("  GET  /api/locks             - Session locks (REHOR-218)")
     print("  GET  /api/session-registry  - Session registry (REHOR-218)")
     print("  GET  /api/instances         - Bot instances")
+    print("  GET  /api/search            - Grouped dashboard search")
     print("  GET  /api/memories          - List memories (with filters)")
     print("  GET  /api/memories/:id      - Get memory by ID")
     print("  GET  /api/memories/search   - Search memories")

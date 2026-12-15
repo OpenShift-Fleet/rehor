@@ -12,7 +12,9 @@ test.beforeEach(async ({ page }) => {
           ? { tasks: {}, memories: { total: 0 } }
           : path === "/api/instances" || path === "/api/memories/search"
             ? []
-            : { items: [], total: 0 },
+            : path === "/api/search"
+              ? { groups: [], has_more: false }
+              : { items: [], total: 0 },
     });
   });
 });
@@ -54,7 +56,7 @@ test("masthead utilities stay at the right edge on wide and wrapped layouts", as
   }
 });
 
-test("enabled PatternFly search has one internal clear control and no dropdown", async ({
+test("enabled PatternFly search has one internal clear control and closes the preview on Enter", async ({
   mount,
   page,
 }) => {
@@ -69,7 +71,7 @@ test("enabled PatternFly search has one internal clear control and no dropdown",
   await input.fill("review");
   await input.press("Enter");
   await expect(page).toHaveURL(/#\/tasks\?q=review$/);
-  await expect(page.getByRole("region", { name: "Global search results" })).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Grouped search results" })).toHaveCount(0);
   const clear = banner.getByRole("button", { name: "Clear global search", exact: true });
   await expect(clear).toHaveCount(1);
   const f = await field.boundingBox(),
@@ -143,3 +145,102 @@ for (const status of ["in_progress", "archived"] as const) {
     await expect(action).not.toBeVisible();
   });
 }
+
+test("grouped hits show their types and support keyboard navigation to an archived task", async ({
+  mount,
+  page,
+}) => {
+  await page.route("**/api/search?*", (route) =>
+    route.fulfill({
+      json: {
+        groups: [
+          {
+            type: "jira_issue",
+            items: [
+              {
+                id: "142",
+                title: "Archived review issue",
+                context: "TEST-142 · Archived",
+                url: "/archived?task_id=142",
+              },
+            ],
+            has_more: false,
+          },
+          {
+            type: "pr_label",
+            items: [
+              {
+                id: "4",
+                title: "Review pull request",
+                context: "org/repo#17",
+                url: "https://github.com/org/repo/pull/17",
+                labels: ["ready-review"],
+              },
+            ],
+            has_more: true,
+          },
+          {
+            type: "bot",
+            items: [
+              {
+                id: "review bot",
+                title: "review bot",
+                context: "idle",
+                url: "/instances/review%20bot/tasks",
+              },
+            ],
+            has_more: false,
+          },
+        ],
+        has_more: true,
+      },
+    }),
+  );
+  await page.route("**/api/tasks?*", (route) => {
+    const focused = new URL(route.request().url()).searchParams.get("task_id") === "142";
+    return route.fulfill({
+      json: {
+        items: focused
+          ? [
+              {
+                ...base,
+                id: 142,
+                external_key: "TEST-142",
+                title: "Archived review issue",
+                status: "archived",
+              },
+            ]
+          : [],
+        total: focused ? 1 : 0,
+      },
+    });
+  });
+  await mount("App/GlobalSearch");
+  const input = page.getByRole("searchbox");
+  await input.fill("review");
+  const panel = page.getByRole("region", { name: "Grouped search results" });
+  await expect(panel.getByRole("heading")).toHaveText([
+    "Jira issues",
+    "PR/MR labels",
+    "Bot instances",
+  ]);
+  await expect(panel.getByText("ready-review", { exact: false })).toBeVisible();
+  await expect(
+    panel.getByRole("link", { name: "Review pull request", exact: false }),
+  ).toHaveAttribute("href", "https://github.com/org/repo/pull/17");
+  await expect(panel.getByRole("link", { name: "review bot", exact: false })).toHaveAttribute(
+    "href",
+    "#/instances/review%20bot/tasks",
+  );
+  await expect(panel.getByText("More matches in this group")).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 900 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await input.press("ArrowDown");
+  await expect(
+    panel.getByRole("link", { name: "Archived review issue", exact: false }),
+  ).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/#\/archived\?task_id=142$/);
+  await expect(page.getByRole("button", { name: "Restore Task", exact: true })).toBeVisible();
+  await expect(panel).toHaveCount(0);
+});

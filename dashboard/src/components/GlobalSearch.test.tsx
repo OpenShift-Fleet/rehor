@@ -40,9 +40,13 @@ async function tick() {
     vi.advanceTimersByTime(200);
   });
 }
-beforeEach(() => vi.useFakeTimers());
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ groups: [], has_more: false })));
+});
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
@@ -111,14 +115,14 @@ describe("Task-list header search", () => {
     expect(input).toHaveValue("review");
     expect(screen.getByLabelText("Current URL")).toHaveTextContent("/tasks?q=review");
   });
-  it("debounces navigation into task results instead of rendering a dropdown", async () => {
+  it("debounces navigation into the existing task list and requests a grouped preview", async () => {
     mount();
     const input = screen.getByRole("searchbox", { name: "Search all instances" });
     fireEvent.change(input, { target: { value: "review" } });
     expect(screen.getByLabelText("Current URL")).toHaveTextContent(/^\/tasks$/);
     await tick();
     expect(screen.getByLabelText("Current URL")).toHaveTextContent("/tasks?q=review");
-    expect(screen.queryByRole("region", { name: "Global search results" })).not.toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Grouped search results" })).toBeInTheDocument();
   });
   it("keeps status while resetting pagination and exact task focus on a new query", async () => {
     mount("/tasks?status=done&page=3&task_id=42");
@@ -165,5 +169,62 @@ describe("Task-list header search", () => {
     await tick();
     expect(input).toHaveValue("second");
     expect(screen.getByLabelText("Current URL")).toHaveTextContent("/tasks?q=second&status=done");
+  });
+});
+
+describe("Grouped search preview", () => {
+  it("does not query for one code point and drops superseded results", async () => {
+    let resolveOld: (value: Response) => void = () => {};
+    const older = new Promise<Response>((resolve) => {
+      resolveOld = resolve;
+    });
+    const current = Response.json({
+      groups: [
+        {
+          type: "jira_issue",
+          items: [{ id: "7", title: "Current issue", url: "/tasks?task_id=7" }],
+          has_more: false,
+        },
+      ],
+      has_more: false,
+    });
+    const fetch = vi.fn().mockReturnValueOnce(older).mockResolvedValueOnce(current);
+    vi.stubGlobal("fetch", fetch);
+    mount("/instances/review%20bot/archived");
+    const input = screen.getByRole("searchbox");
+    fireEvent.change(input, { target: { value: "🪷" } });
+    await tick();
+    expect(fetch).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: "old" } });
+    await tick();
+    const signal = fetch.mock.calls[0][1].signal;
+    fireEvent.change(input, { target: { value: "current" } });
+    await tick();
+    expect(signal.aborted).toBe(true);
+    expect(fetch.mock.calls[1][0]).toBe("/api/search?q=current&limit=12&instance_id=review+bot");
+    expect(screen.getByRole("link", { name: "Current issue" })).toBeVisible();
+    await act(async () => resolveOld(Response.json({ groups: [], has_more: false })));
+    expect(screen.getByRole("link", { name: "Current issue" })).toBeVisible();
+  });
+
+  it("can retry a failed preview and close it without clearing the list filter", async () => {
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(Response.json({ groups: [], has_more: false }));
+    vi.stubGlobal("fetch", fetch);
+    mount();
+    const input = screen.getByRole("searchbox");
+    fireEvent.change(input, { target: { value: "review" } });
+    await tick();
+    expect(screen.getByText("Could not load grouped results.", { exact: false })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await tick();
+    expect(screen.getByText("No matching Jira issues, labels, or bots.")).toBeVisible();
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(
+      screen.queryByRole("region", { name: "Grouped search results" }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Current URL")).toHaveTextContent("/tasks?q=review");
   });
 });

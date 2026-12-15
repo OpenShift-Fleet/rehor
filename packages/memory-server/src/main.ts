@@ -8,6 +8,7 @@ import { mountCycleRunRoutes } from "./cycle-run-routes.js";
 import { initPool } from "./db.js";
 import { embed } from "./embeddings.js";
 import { createEventBus, mountEvents } from "./events.js";
+import { mountGroupedSearchRoutes } from "./grouped-search.js";
 import { registerKonfluxTools } from "./konflux-tools.js";
 import { createLogger, setupLogging } from "./log.js";
 import { mountMcp } from "./mcp.js";
@@ -114,6 +115,7 @@ async function main(): Promise<void> {
     mountMcp(app, tools);
     mountMemoryRoutes(app, pool, bus, config.uploadMemoryPassword);
     mountTaskRoutes(app, pool, bus);
+    mountGroupedSearchRoutes(app, pool);
     mountPullRequestRoutes(app, pool, config.prSnapshotWriteToken);
     mountOutcomeReadRoutes(app, pool);
     mountOutcomeReadRoutes(readonly, pool);

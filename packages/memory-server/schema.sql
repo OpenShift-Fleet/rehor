@@ -578,6 +578,8 @@ CREATE INDEX IF NOT EXISTS idx_tasks_search_fields_trgm ON tasks USING gin (
 );
 CREATE INDEX IF NOT EXISTS idx_pull_request_labels_search_trgm
     ON pull_request_labels USING gin (lower(label) gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS idx_bot_instances_search_trgm
+    ON bot_instances USING gin (lower(instance_id) gin_trgm_ops);
 
 -- pg_trgm cannot index an arbitrary two-character substring. Store exact
 -- per-field bigrams instead: no prefix substitution or cross-field matches.

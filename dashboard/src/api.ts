@@ -14,6 +14,36 @@ export async function fetchInstances(): Promise<BotInstance[]> {
   return response.json();
 }
 
+export type SearchGroupType = "jira_issue" | "pr_label" | "bot";
+export interface SearchResult {
+  id: string;
+  title: string;
+  context: string;
+  instance_id: string | null;
+  url: string;
+  updated_at: string;
+  matched_fields: string[];
+  labels?: string[];
+}
+export interface GroupedSearchResponse {
+  groups: { type: SearchGroupType; items: SearchResult[]; has_more: boolean }[];
+  has_more: boolean;
+}
+
+export async function fetchGroupedSearch(
+  query: string,
+  instanceId: string | undefined,
+  signal: AbortSignal,
+): Promise<GroupedSearchResponse> {
+  const params = new URLSearchParams({ q: query, limit: "12" });
+  if (instanceId) params.set("instance_id", instanceId);
+  const response = await fetch(`/api/search?${params}`, { signal });
+  if (!response.ok) throw new Error(`Search failed (${response.status})`);
+  const result = await response.json();
+  if (!Array.isArray(result?.groups)) throw new Error("Invalid grouped search response");
+  return result;
+}
+
 export async function fetchTasks(
   params: {
     q?: string;
