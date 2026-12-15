@@ -1,7 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Code, ConnectError } from "@connectrpc/connect";
+import { create, toBinary } from "@bufbuild/protobuf";
+import { NetworkBinarySchema, SandboxPolicySchema } from "@nvidia/openshell-sdk/raw";
 import { parseSandboxBinaries, withProfileBinaries } from "../dist/profile-binaries-policy.js";
+import { withProfileEgress, withPublicEgress } from "../dist/egress-policy.js";
 import { createMemoryPolicy } from "../dist/memory-policy.js";
 
 /** Policy-layer unit tests: withProfileBinaries and parseSandboxBinaries.
@@ -18,6 +21,7 @@ const fullPolicy = () => createMemoryPolicy(new URL("https://memory.example.test
   registryGatewayEnabled: true,
   lightwellGatewayEnabled: true,
 });
+const binary = (path) => create(NetworkBinarySchema, { path });
 const connectError = (code, message) => (error) => error instanceof ConnectError && error.code === code && (!message || message.test(error.message));
 
 test("absent or empty requests leave the policy object untouched", () => {
@@ -39,20 +43,32 @@ test("a declared request appends the paths to every rule without changing anythi
   assert.deepEqual(Object.keys(policy.networkPolicies), Object.keys(base.networkPolicies));
   for (const [name, rule] of Object.entries(policy.networkPolicies)) {
     const reference = base.networkPolicies[name];
-    assert.deepEqual(rule, { ...reference, binaries: [...reference.binaries, { path: "/usr/bin/curl" }, { path: "/opt/team/helper" }] }, name);
+    assert.deepEqual(rule, { ...reference, binaries: [...reference.binaries, binary("/usr/bin/curl"), binary("/opt/team/helper")] }, name);
   }
   assert.deepEqual(policy.filesystem, base.filesystem);
   assert.equal(policy.version, base.version);
   assert.deepEqual(base.networkPolicies.memory_health, createMemoryPolicy(new URL("https://memory.example.test/health"), "provider-name-1").networkPolicies.memory_health, "base policy must not be mutated");
-  assert.deepEqual(policy.networkPolicies.memory_health.binaries, [{ path: "/usr/bin/python3.12" }, { path: "/usr/local/bin/node" }, { path: "/usr/local/nvm/versions/node/*/bin/node" }, { path: "/usr/bin/curl" }, { path: "/opt/team/helper" }]);
-  assert.deepEqual(policy.networkPolicies.service_gateway_lightwell.binaries, [{ path: "/usr/local/bin/uv" }, { path: "/usr/bin/curl" }, { path: "/opt/team/helper" }]);
+  assert.deepEqual(policy.networkPolicies.memory_health.binaries, [{ path: "/usr/bin/python3.12" }, { path: "/usr/local/bin/node" }, { path: "/usr/local/nvm/versions/node/*/bin/node" }, binary("/usr/bin/curl"), binary("/opt/team/helper")]);
+  assert.deepEqual(policy.networkPolicies.service_gateway_lightwell.binaries, [{ path: "/usr/local/bin/uv" }, binary("/usr/bin/curl"), binary("/opt/team/helper")]);
+});
+
+test("appended entries serialize through rules built with create()", () => {
+  const base = withProfileEgress(withPublicEgress(basePolicy(), true), true, [{ host: "api.example.com", port: 443 }]);
+  const policy = withProfileBinaries(base, ["/opt/team/helper"]);
+  // create() keeps already-typed rules as-is, so appended entries must be
+  // constructed messages for the later serialization pass.
+  const roundtrip = toBinary(SandboxPolicySchema, create(SandboxPolicySchema, policy));
+  assert.ok(roundtrip.length > 0);
+  for (const rule of Object.values(policy.networkPolicies)) {
+    assert.ok(rule.binaries.some(({ path }) => path === "/opt/team/helper"));
+  }
 });
 
 test("declared paths dedupe against already-present rule binaries", () => {
   const policy = withProfileBinaries(basePolicy(), ["/usr/bin/python3.12", "/usr/bin/curl"]);
   const binaries = policy.networkPolicies.memory_health.binaries;
   // Existing entries keep their order; only missing paths are appended.
-  assert.deepEqual(binaries, [{ path: "/usr/bin/python3.12" }, { path: "/usr/local/bin/node" }, { path: "/usr/local/nvm/versions/node/*/bin/node" }, { path: "/usr/bin/curl" }]);
+  assert.deepEqual(binaries, [{ path: "/usr/bin/python3.12" }, { path: "/usr/local/bin/node" }, { path: "/usr/local/nvm/versions/node/*/bin/node" }, binary("/usr/bin/curl")]);
   assert.equal(binaries.filter(({ path }) => path === "/usr/bin/python3.12").length, 1);
 });
 

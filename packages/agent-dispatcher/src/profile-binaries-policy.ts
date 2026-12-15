@@ -1,5 +1,7 @@
 import { Code, ConnectError } from "@connectrpc/connect";
+import { create } from "@bufbuild/protobuf";
 import type { SandboxPolicy, SandboxSpec } from "@nvidia/openshell-sdk";
+import { NetworkBinarySchema } from "@nvidia/openshell-sdk/raw";
 import { isNormalizedAbsolutePath } from "./runtime-layout.js";
 
 /** Lexical validation only; the supervisor matches the kernel-resolved path. */
@@ -39,9 +41,12 @@ export function withProfileBinaries(
     const existing = rule.binaries ?? [];
     const present = new Set(existing.map(({ path }) => path));
     const added = paths.filter((path) => !present.has(path));
+    // Appended entries are constructed messages: rules built via create()
+    // keep their type name through the spread, so a later create() or
+    // serialization pass does not normalize their children.
     merged[name] = added.length === 0
       ? rule
-      : { ...rule, binaries: [...existing, ...added.map((path) => ({ path }))] } as SandboxPolicy["networkPolicies"][string];
+      : { ...rule, binaries: [...existing, ...added.map((path) => create(NetworkBinarySchema, { path }))] } as SandboxPolicy["networkPolicies"][string];
   }
   return { ...policy, networkPolicies: merged };
 }

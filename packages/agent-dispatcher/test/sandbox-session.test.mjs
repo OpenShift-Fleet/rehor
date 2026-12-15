@@ -7,7 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
-import { DeletionOutcome, NetworkEnforcementMode, NetworkTlsMode, ProviderReadinessState, ProviderProfileSchema, SandboxPhase, SandboxPolicySchema, SandboxRestartPolicy } from "@nvidia/openshell-sdk/raw";
+import { DeletionOutcome, NetworkBinarySchema, NetworkEnforcementMode, NetworkTlsMode, ProviderReadinessState, ProviderProfileSchema, SandboxPhase, SandboxPolicySchema, SandboxRestartPolicy } from "@nvidia/openshell-sdk/raw";
 import { SandboxSession } from "../dist/sandbox-session.js";
 import { readSandboxRetentionMs } from "../dist/config.js";
 import { createPublicEgressRule } from "../dist/egress-policy.js";
@@ -24,6 +24,7 @@ const profileEgress = [{ host: "api.example.com", port: 443 }];
 const profileGateway = "https://team-gateway.example.test:8454/";
 const profileReadWrite = ["/dev/shm"];
 const profileBinaries = ["/usr/bin/curl"];
+const binary = (path) => create(NetworkBinarySchema, { path });
 
 function fixture(options = {}) {
   const calls = [];
@@ -432,13 +433,18 @@ test("gateway read-only additions cannot be overridden by profile write grants",
 
 test("profile filesystem paths coexist with profile egress and gateway", async () => {
   const f = fixture({ publicEgress: true, profileGatewayEnabled: true });
-  const result = await f.session.run(image, decision, {}, undefined, { profileReadWrite, profileEgress, profileGateway, profileBinaries });
+  // A path outside the reviewed egress toolset forces append onto the
+  // create()-built public_egress and profile_egress rules, exercising the
+  // readiness serialization path.
+  const result = await f.session.run(image, decision, {}, undefined, { profileReadWrite, profileEgress, profileGateway, profileBinaries: [...profileBinaries, "/opt/team/helper"] });
   assert.equal(result.outcome, "passed");
   const policy = f.calls.find(({ name }) => name === "createSandbox").request.spec.policy;
   assert.ok(policy.filesystem.readWrite.includes("/dev/shm"));
   assert.ok(policy.networkPolicies.profile_egress);
   assert.ok(Object.values(policy.networkPolicies).some((rule) => rule.endpoints?.some((endpoint) => endpoint.host === "team-gateway.example.test")));
-  assert.ok(Object.values(policy.networkPolicies).every((rule) => rule.binaries.some(({ path }) => path === "/usr/bin/curl")));
+  for (const path of ["/usr/bin/curl", "/opt/team/helper"]) {
+    assert.ok(Object.values(policy.networkPolicies).every((rule) => rule.binaries.some((entry) => entry.path === path)), path);
+  }
 });
 
 test("profile filesystem grant rejects overlapping read-only runtime before allocation", async () => {
@@ -485,11 +491,11 @@ test("profile binaries are appended to every sandbox policy rule without changin
   assert.deepEqual(Object.keys(policy.networkPolicies), Object.keys(basePolicy.networkPolicies));
   for (const [name, rule] of Object.entries(policy.networkPolicies)) {
     const reference = basePolicy.networkPolicies[name];
-    assert.deepEqual(rule, { ...reference, binaries: [...reference.binaries, { path: "/usr/bin/curl" }] }, name);
+    assert.deepEqual(rule, { ...reference, binaries: [...reference.binaries, binary("/usr/bin/curl")] }, name);
   }
   assert.deepEqual(policy.filesystem, basePolicy.filesystem);
-  assert.deepEqual(policy.networkPolicies.memory_health.binaries, [{ path: "/usr/bin/python3.12" }, { path: "/usr/local/bin/node" }, { path: "/usr/local/nvm/versions/node/*/bin/node" }, { path: "/usr/bin/curl" }]);
-  assert.deepEqual(policy.networkPolicies.service_gateway_lightwell.binaries, [{ path: "/usr/local/bin/uv" }, { path: "/usr/bin/curl" }]);
+  assert.deepEqual(policy.networkPolicies.memory_health.binaries, [{ path: "/usr/bin/python3.12" }, { path: "/usr/local/bin/node" }, { path: "/usr/local/nvm/versions/node/*/bin/node" }, binary("/usr/bin/curl")]);
+  assert.deepEqual(policy.networkPolicies.service_gateway_lightwell.binaries, [{ path: "/usr/local/bin/uv" }, binary("/usr/bin/curl")]);
   assert.ok(f.calls.some((call) => call.name === "execSandbox" && call.request.requestId === result.runnerRequestId));
 });
 
