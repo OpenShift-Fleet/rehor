@@ -9,6 +9,7 @@ on:
       - 'shared/**'
       - 'package*.json'
       - 'nx.json'
+      - '.npmrc'
       - '.github/workflows/memory-server-image.yml'
   push:
     branches: [master]
@@ -18,6 +19,7 @@ on:
       - 'shared/**'
       - 'package*.json'
       - 'nx.json'
+      - '.npmrc'
       - '.github/workflows/memory-server-image.yml'
   workflow_dispatch:
 
