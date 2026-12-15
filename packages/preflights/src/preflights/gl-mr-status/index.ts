@@ -12,6 +12,10 @@ import { fmtComments, fmtTaskHeader, getTaskPrs, isBotAuthor } from "../../share
 import { httpExecutionDiagnostic } from "../../shared/http.js";
 import type { MemoryServerClient, MemoryTask } from "../../shared/memory-server.js";
 import { ACTIVE_TASK_STATUSES } from "../../shared/memory-server.js";
+import {
+  type PullRequestSnapshotWriter,
+  refreshPullRequestSnapshot,
+} from "../../shared/pull-request-snapshot.js";
 import type { ProjectReposMap } from "../../shared/repos.js";
 import { upstreamRepo } from "../../shared/repos.js";
 import type { PreflightRunContext, PreflightRunState } from "../../shared/run-context.js";
@@ -109,6 +113,7 @@ export interface GlMrStatusDeps {
   readonly memory: MemoryServerClient;
   readonly state: PreflightRunState;
   readonly gitlab: GitlabClient;
+  readonly writePullRequestSnapshot?: PullRequestSnapshotWriter;
   /** Instance repo map for bare repo-name resolution; defaults to empty. */
   readonly repos?: ProjectReposMap;
 }
@@ -237,6 +242,7 @@ async function enrichGl(
   gitlab: GitlabClient,
   repos: ProjectReposMap,
   trackers: GitlabFetchTrackers,
+  writePullRequestSnapshot?: PullRequestSnapshotWriter,
 ): Promise<EnrichedGlTask | null> {
   const prsInfo = getTaskPrs(task, repos);
   const glMrs = prsInfo.filter((pr) => pr?.host === "gitlab");
@@ -262,6 +268,15 @@ async function enrichGl(
       continue;
     }
     trackers.items.recordSuccess();
+    await refreshPullRequestSnapshot(
+      writePullRequestSnapshot,
+      task,
+      "gitlab",
+      upstreamPath,
+      mrNum,
+      data.web_url,
+      data.labels,
+    );
     const { state, issues } = classifyGl(data);
     mrResults.push({ repo: mrRepo, num: mrNum, host: "gitlab", state, issues, data });
     allIssues.push(...issues);
@@ -306,7 +321,13 @@ export async function runGlMrStatus(
   };
   const enrichedTasks: EnrichedGlTask[] = [];
   for (const task of active) {
-    const enriched = await enrichGl(task, deps.gitlab, repos, trackers);
+    const enriched = await enrichGl(
+      task,
+      deps.gitlab,
+      repos,
+      trackers,
+      deps.writePullRequestSnapshot,
+    );
     if (enriched !== null) {
       enrichedTasks.push(enriched);
     }
@@ -425,6 +446,9 @@ export const glMrStatus: Preflight = definePreflight({
       return await runGlMrStatus(
         {
           memory: ctx.memory,
+          ...(ctx.writePullRequestSnapshot
+            ? { writePullRequestSnapshot: ctx.writePullRequestSnapshot }
+            : {}),
           state: ctx.state,
           gitlab: createGitlabClient(
             typeof ctx.proxy === "string" ? { baseUrl: ctx.proxy } : ctx.proxy,

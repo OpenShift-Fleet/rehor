@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { runDispatcherCycle, type DispatcherCycleOptions, type DispatcherCycleResult } from "./dispatcher-cycle.js";
 import { SessionDispatcher, type SessionCompletion } from "./dispatch-sessions.js";
 import { isForwardedPreflightVariable } from "./preflight-env.js";
+import { createPrSnapshotWriter, type PrSnapshotConfig } from "./pr-snapshot-writer.js";
 
 export type DispatcherLoopOptions = {
   repositoriesJson: string;
@@ -18,6 +19,7 @@ export type DispatcherLoopOptions = {
   serviceGatewayUrl?: URL;
   preflightStateDir?: DispatcherCycleOptions["preflightStateDir"];
   slackWebhooks?: DispatcherCycleOptions["slackWebhooks"];
+  prSnapshot?: PrSnapshotConfig;
   jenkins?: DispatcherCycleOptions["jenkins"];
   /** Tier-2 Kubernetes Secret reader for preflight `with:` references. */
   secretReader?: DispatcherCycleOptions["secretReader"];
@@ -55,6 +57,7 @@ export async function runDispatcherLoop(options: DispatcherLoopOptions): Promise
         repositoriesJson: options.repositoriesJson, cacheRoot, env, dispatcher: sessions,
         signal, launch, memoryCredential: options.memoryCredential, serviceGatewayUrl: options.serviceGatewayUrl,
         preflightStateDir: options.preflightStateDir, slackWebhooks: options.slackWebhooks, jenkins: options.jenkins,
+        ...(options.prSnapshot ? { writePullRequestSnapshot: createPrSnapshotWriter(options.prSnapshot) } : {}),
         ...(options.secretReader ? { secretReader: options.secretReader } : {}),
       });
       if (!signal?.aborted) emit?.(result);

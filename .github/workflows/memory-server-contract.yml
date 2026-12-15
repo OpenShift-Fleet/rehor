@@ -75,6 +75,7 @@ jobs:
           PGSQL_DATABASE: devbot_contract
           JIRA_URL: https://jira.example.test
           READONLY_API_KEY: contract-test-key
+          PR_SNAPSHOT_WRITE_TOKEN: contract-snapshot-token
           TRUSTED_BOT_ACCOUNTS: ' , Integration-Bot[bot] , '
         run: |
           PGPASSWORD="$PGSQL_PASSWORD" psql -v ON_ERROR_STOP=1 -h "$PGSQL_HOSTNAME" -p "$PGSQL_PORT" \

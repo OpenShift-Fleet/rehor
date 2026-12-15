@@ -252,10 +252,10 @@ function snapshot(key, changes = {}) {
 }
 const authorized = () => {
   assert.ok(
-    process.env.UPLOAD_MEMORY_PASSWORD,
-    "UPLOAD_MEMORY_PASSWORD is required for snapshot scenarios",
+    process.env.PR_SNAPSHOT_WRITE_TOKEN,
+    "PR_SNAPSHOT_WRITE_TOKEN is required for snapshot scenarios",
   );
-  return { authorization: `Bearer ${process.env.UPLOAD_MEMORY_PASSWORD}` };
+  return { authorization: `Bearer ${process.env.PR_SNAPSHOT_WRITE_TOKEN}` };
 };
 const write = (body, status = 200) => api("POST", snapshotPath, status, body, authorized());
 
@@ -269,6 +269,11 @@ test("snapshots validate before writes, replace complete labels, and reject deta
   await task("CONFLICT", { metadata });
   await task("NOT-REFERENCED");
   const { rows: before } = await db.query("SELECT * FROM tasks WHERE id = $1", [id]);
+  if (process.env.UPLOAD_MEMORY_PASSWORD) {
+    await api("POST", snapshotPath, 403, pr, {
+      authorization: `Bearer ${process.env.UPLOAD_MEMORY_PASSWORD}`,
+    });
+  }
   const labels = ["awaiting-fixture-review", "bug", "bug", "İzmir", "ΚΟΣΜΟΣ", "İN", "ΟΣ", "İ%_"];
   assert.deepEqual(await write({ ...pr, labels }), { updated: true });
   const second = snapshot("OWNER", {

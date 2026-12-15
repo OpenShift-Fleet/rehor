@@ -24,6 +24,7 @@ import { connectGateway } from "./gateway.js";
 import { createLifecycleLogger, writeStartupGreeting, type LifecycleEvent, type LogOptions } from "./logging.js";
 import { parseConfigRepositories, verifyConfigRepositoryTools } from "./config-repositories.js";
 import { runDispatcherLoop, preflightEnvironment } from "./dispatcher-loop.js";
+import { readPrSnapshotConfig } from "./pr-snapshot-writer.js";
 import { SandboxSession, type SandboxSessionResult } from "./sandbox-session.js";
 import { readRuntimeLayout } from "./runtime-layout.js";
 import { sandboxEnvironment } from "./runtime-environment.js";
@@ -123,6 +124,7 @@ async function start(): Promise<void> {
   let sessionLockTtlMs = 0;
   let preflightStateDir: string | undefined;
   let slackWebhooks: SlackWebhookConfig | undefined;
+  let prSnapshot: ReturnType<typeof readPrSnapshotConfig>;
   let jenkinsInstances: JenkinsInstances | undefined;
   let jenkinsIdpJobs: readonly string[] | undefined;
   const repositoriesJson = process.env.AGENT_DISPATCHER_CONFIG_REPOS;
@@ -140,6 +142,7 @@ async function start(): Promise<void> {
     sessionLockTtlMs = readSessionLockTtlMs(process.env);
     preflightStateDir = readPreflightStateDir(process.env);
     slackWebhooks = readSlackWebhooks(process.env);
+    prSnapshot = readPrSnapshotConfig(process.env);
     jenkinsInstances = readJenkinsInstances(process.env);
     jenkinsIdpJobs = readJenkinsIdpJobs(process.env);
     if (authConfig) provider = createCredentialProvider(authConfig, {}, logger);
@@ -268,6 +271,7 @@ async function start(): Promise<void> {
         ...(serviceGatewayUrl ? { serviceGatewayUrl } : {}),
         ...(preflightStateDir ? { preflightStateDir } : {}),
         ...(slackWebhooks ? { slackWebhooks } : {}),
+        ...(prSnapshot ? { prSnapshot } : {}),
         ...(jenkinsInstances ? { jenkins: { instances: jenkinsInstances, ...(jenkinsIdpJobs ? { idpJobs: jenkinsIdpJobs } : {}) } } : {}),
         secretReader: readKubernetesSecret,
         // Preflight memory requests authenticate with a short-lived minted

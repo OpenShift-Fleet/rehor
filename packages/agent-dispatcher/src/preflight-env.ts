@@ -38,6 +38,8 @@ const sandboxDeniedNames = /^(?:PATH|HOME|USER|SHELL|LANG|LC_[A-Z_]+|NO_COLOR|TM
  */
 export function isSandboxEnvironmentVariable(name: string): boolean {
   return /^[A-Z][A-Z0-9_]*$/.test(name)
+    && name !== "PR_SNAPSHOT_WRITE_TOKEN"
+    && name !== "AGENT_DISPATCHER_PR_SNAPSHOT_MEMORY_ORIGIN"
     && !sandboxDeniedNames.test(name)
     && !name.startsWith("REHOR_")
     && !name.startsWith("OPENCODE_")

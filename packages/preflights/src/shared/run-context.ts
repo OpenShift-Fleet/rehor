@@ -7,6 +7,7 @@ import type { JiraClient, JiraClientConfig } from "./jira.js";
 import { createJiraClient } from "./jira.js";
 import type { MemoryServerClient, MemoryServerClientConfig } from "./memory-server.js";
 import { createMemoryServerClient } from "./memory-server.js";
+import type { PullRequestSnapshotWriter } from "./pull-request-snapshot.js";
 import type { ProjectReposMap } from "./repos.js";
 import type { SlackClient, SlackClientConfig } from "./slack.js";
 import { createSlackClient, isSlackClient } from "./slack.js";
@@ -76,6 +77,8 @@ export interface PreflightRunContext extends RunContextContract {
   readonly agentId?: string;
   /** Memory-server client with task/capacity fetches cached per run. */
   readonly memory: MemoryServerClient;
+  /** Dispatcher-owned write capability, absent unless enabled by deployment. */
+  readonly writePullRequestSnapshot?: PullRequestSnapshotWriter;
   /** Jira REST client when wired; jira preflights error without one. */
   readonly jira?: JiraClient;
   /**
@@ -156,6 +159,7 @@ export interface PreflightRunContextOptions {
   /** Per-run identity; defaults to a generated UUID. */
   readonly runId?: string;
   readonly memory: MemoryServerWiring;
+  readonly writePullRequestSnapshot?: PullRequestSnapshotWriter;
   /** Auth-proxy route for external-system clients; see {@link PreflightRunContext.proxy}. */
   readonly proxy?: ProxyWiring;
   /** Jira REST client or its config; the jira preflights require one. */
@@ -238,6 +242,9 @@ export function createPreflightRunContext(
     ...(options.agentId !== undefined ? { agentId: options.agentId } : {}),
     runId: options.runId ?? randomUUID(),
     memory,
+    ...(options.writePullRequestSnapshot
+      ? { writePullRequestSnapshot: options.writePullRequestSnapshot }
+      : {}),
     jira,
     jenkins,
     slack,

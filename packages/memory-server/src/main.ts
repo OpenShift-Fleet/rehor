@@ -114,7 +114,7 @@ async function main(): Promise<void> {
     mountMcp(app, tools);
     mountMemoryRoutes(app, pool, bus, config.uploadMemoryPassword);
     mountTaskRoutes(app, pool, bus);
-    mountPullRequestRoutes(app, pool, config.uploadMemoryPassword);
+    mountPullRequestRoutes(app, pool, config.prSnapshotWriteToken);
     mountOutcomeReadRoutes(app, pool);
     mountOutcomeReadRoutes(readonly, pool);
     mountStatusRoutes(app, pool, bus, config.instanceNavigation);

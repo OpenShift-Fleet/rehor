@@ -26,53 +26,59 @@ export function createPreflightTransport(options: {
   const memoryPath = memoryBase.pathname.replace(/\/+$/, "").replace(/\/mcp$/, "");
   const proxyBase = options.proxyBaseUrl === undefined ? undefined : parseBase(options.proxyBaseUrl);
 
+  function runScoped<T>(action: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    const scope = entries.getStore();
+    if (scope === undefined) return Promise.reject(new Error("Preflight request requires an active entry"));
+    const request = (async () => {
+      scope.signal.throwIfAborted();
+      return action(scope.signal);
+    })();
+    scope.active.add(request);
+    void request.then(() => scope.active.delete(request), () => scope.active.delete(request));
+    return request;
+  }
+
   function scopedFetch(
     base: URL,
     paths: readonly string[],
     exactRoutes: Readonly<Record<string, readonly string[]>> = {},
   ): PreflightFetch {
-    return (rawUrl, init) => {
-      const scope = entries.getStore();
-      if (scope === undefined) return Promise.reject(new Error("Preflight request requires an active entry"));
-      const request = (async () => {
-        const signal = init.signal === undefined ? scope.signal : AbortSignal.any([scope.signal, init.signal]);
-        signal.throwIfAborted();
-        const url = new URL(rawUrl);
-        const method = (init.method ?? "GET").toUpperCase();
-        const inSubtree = paths.some((path) => url.pathname === path || url.pathname.startsWith(`${path}/`));
-        const inExactRoute = exactRoutes[url.pathname]?.includes(method) ?? false;
-        if (url.origin !== base.origin || url.username || url.password || url.hash || !(inSubtree || inExactRoute)) {
-          throw new Error("Preflight request must stay on its configured route");
-        }
-        const headers = new Headers(init.headers);
-        headers.set("Authorization", `Bearer ${options.token}`);
-        // Native redirect following would bypass the route check. SDKs that
-        // validate redirect hops themselves can continue using manual mode.
-        const response = await fetch(url, {
-          ...init,
-          headers,
-          signal,
-          redirect: init.redirect === "manual" ? "manual" : "error",
-        });
-        // Keep response consumption inside the entry scope, including error
-        // bodies and SDK pagination responses. Aborting drains the body too.
-        const body = await response.arrayBuffer();
-        signal.throwIfAborted();
-        const buffered = new Response(response.body === null ? null : body, {
-          status: response.status,
-          statusText: response.statusText,
-          headers: response.headers,
-        });
-        Object.defineProperty(buffered, "url", { value: response.url });
-        return buffered;
-      })();
-      scope.active.add(request);
-      void request.then(() => scope.active.delete(request), () => scope.active.delete(request));
-      return request;
-    };
+    return (rawUrl, init) => runScoped(async (entrySignal) => {
+      const signal = init.signal === undefined ? entrySignal : AbortSignal.any([entrySignal, init.signal]);
+      signal.throwIfAborted();
+      const url = new URL(rawUrl);
+      const method = (init.method ?? "GET").toUpperCase();
+      const inSubtree = paths.some((path) => url.pathname === path || url.pathname.startsWith(`${path}/`));
+      const inExactRoute = exactRoutes[url.pathname]?.includes(method) ?? false;
+      if (url.origin !== base.origin || url.username || url.password || url.hash || !(inSubtree || inExactRoute)) {
+        throw new Error("Preflight request must stay on its configured route");
+      }
+      const headers = new Headers(init.headers);
+      headers.set("Authorization", `Bearer ${options.token}`);
+      // Native redirect following would bypass the route check. SDKs that
+      // validate redirect hops themselves can continue using manual mode.
+      const response = await fetch(url, {
+        ...init,
+        headers,
+        signal,
+        redirect: init.redirect === "manual" ? "manual" : "error",
+      });
+      // Keep response consumption inside the entry scope, including error
+      // bodies and SDK pagination responses. Aborting drains the body too.
+      const body = await response.arrayBuffer();
+      signal.throwIfAborted();
+      const buffered = new Response(response.body === null ? null : body, {
+        status: response.status,
+        statusText: response.statusText,
+        headers: response.headers,
+      });
+      Object.defineProperty(buffered, "url", { value: response.url });
+      return buffered;
+    });
   }
 
   return {
+    runScoped,
     memoryFetch: scopedFetch(memoryBase, [`${memoryPath}/api/tasks`], {
       [`${memoryPath}/mcp`]: ["POST", "DELETE"],
     }),

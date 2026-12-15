@@ -23,6 +23,4 @@ The dispatcher supplies only `start` results to the sandbox; it does not launch 
 
 ## Search snapshot credential boundary
 
-The optional `UPLOAD_MEMORY_PASSWORD` shared credential authorizes PR/MR-label snapshot ingestion and existing memory uploads. It is reserved for trusted preflight subprocesses, removed from agent environments, and forbidden in MCP configuration (including arguments, env values and headers) before interpolation. It must not be provisioned through instance/model configuration or exposed to agent tools.
-
-**Release blocker:** environment/configuration filtering is not a process-isolation boundary. In a shared-UID container, a sanitized child can read a parent's initial environment through `/proc`; removing the variable does not erase that copy. Do not provision this credential to a runner that executes model/tool subprocesses. The ingestion writer needs a separate trusted runner/proxy boundary before enabling it; the unsafe sandbox secret example has been removed.
+The dispatcher can refresh PR/MR labels while running its TypeScript status preflights, even when no agent starts. It posts to a deployment-owned private memory-server origin with a dedicated `PR_SNAPSHOT_WRITE_TOKEN` that can only write label snapshots. The token never enters preflight results, instance config, or sandbox configuration. This does not change `UPLOAD_MEMORY_PASSWORD` or expose either credential to agent runtimes.

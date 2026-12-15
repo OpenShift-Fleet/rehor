@@ -4,8 +4,11 @@ import { test } from "node:test";
 import { parse } from "yaml";
 import { mainUrl } from "./urls.mjs";
 
-const { paths } = parse(
-  readFileSync(new URL("../../../../shared/openapi.yaml", import.meta.url), "utf8"),
+const paths = Object.assign(
+  {},
+  ...["../../../../shared/openapi.yaml", "../../openapi.internal.yaml"].map(
+    (file) => parse(readFileSync(new URL(file, import.meta.url), "utf8")).paths,
+  ),
 );
 const verbs = new Set(["get", "put", "post", "delete", "options", "head", "patch", "trace"]);
 // Well-formed but absent from the fresh contract database.

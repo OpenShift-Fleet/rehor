@@ -64,6 +64,10 @@ export { httpExecutionDiagnostic } from "./shared/http.js";
 
 export type { JenkinsInstance, JenkinsInstances } from "./shared/jenkins.js";
 export type {
+  PullRequestSnapshot,
+  PullRequestSnapshotWriter,
+} from "./shared/pull-request-snapshot.js";
+export type {
   JiraWiring,
   MemoryServerWiring,
   PreflightRunContext,

@@ -51,6 +51,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     instanceNavigation: env.INSTANCE_NAVIGATION ?? "",
     jiraBrowse: jiraBrowseUrl(env),
     uploadMemoryPassword: env.UPLOAD_MEMORY_PASSWORD,
+    prSnapshotWriteToken: env.PR_SNAPSHOT_WRITE_TOKEN,
     slackWebhookUrl: env.SLACK_WEBHOOK_URL,
     kubearchiveToken: env.KUBEARCHIVE_TOKEN,
     konfluxClusters: new Set(

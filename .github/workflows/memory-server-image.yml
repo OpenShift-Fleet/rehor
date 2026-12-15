@@ -49,6 +49,7 @@ jobs:
       READONLY_API_KEY: contract-test-key
       INSTANCE_NAVIGATION: '[{"instance_id":"Řehoř Hrubý z Jelení","handle":"devbot-framework","jira_label":"hcc-ai-bot"},{"instance_id":"navigation-only","handle":"later"}]'
       UPLOAD_MEMORY_PASSWORD: contract-upload-password
+      PR_SNAPSHOT_WRITE_TOKEN: contract-snapshot-token
       JIRA_URL: https://jira.example.test
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -79,7 +80,7 @@ jobs:
           docker run -d --name memory-server-ts-ci --network host --user 12345:0 \
             --read-only --tmpfs /tmp -e DATABASE_URL -e READONLY_API_KEY \
             -e INSTANCE_NAVIGATION -e TRUSTED_BOT_ACCOUNTS -e UPLOAD_MEMORY_PASSWORD \
-            -e JIRA_URL memory-server-ts:ci
+            -e PR_SNAPSHOT_WRITE_TOKEN -e JIRA_URL memory-server-ts:ci
           for url in http://127.0.0.1:8080/health http://127.0.0.1:8081/health http://127.0.0.1:9091/metrics; do
             curl --fail --silent --show-error --retry 30 --retry-delay 1 --retry-all-errors \
               --retry-max-time 45 --max-time 3 "$url" >/dev/null

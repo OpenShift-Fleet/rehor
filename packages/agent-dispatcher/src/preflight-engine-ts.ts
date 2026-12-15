@@ -80,6 +80,8 @@ export type TsPreflightWiring = {
   instanceId: string;
   /** Memory-server route and the per-cycle minted bearer token. */
   memory: { baseUrl: string; token: string };
+  /** Dispatcher-only optional writer; never forwarded to a sandbox. */
+  writePullRequestSnapshot?: PreflightRunContextOptions["writePullRequestSnapshot"];
   /**
    * Services-gateway base URL: the single authenticated route whose
    * `/jira`, `/github`, and `/gitlab` path prefixes carry external-system
@@ -249,8 +251,9 @@ export async function runTsPreflight(options: TsPreflightOptions): Promise<WorkP
   // One run context per invocation, shared by all entries: task/capacity
   // fetches happen once per run and per-run bookkeeping state accumulates.
   const proxy = options.wiring.proxyBaseUrl;
+  const writeSnapshot = options.wiring.writePullRequestSnapshot;
   let context;
-  let transport;
+  let transport: ReturnType<typeof createPreflightTransport>;
   try {
     transport = createPreflightTransport({
       memoryBaseUrl: wiring.wiring.memory.baseUrl,
@@ -262,6 +265,7 @@ export async function runTsPreflight(options: TsPreflightOptions): Promise<WorkP
       instanceId: wiring.wiring.instanceId,
       agentId: cacheAgentId,
       memory: { ...wiring.wiring.memory, fetch: transport.memoryFetch },
+      ...(writeSnapshot ? { writePullRequestSnapshot: (snapshot) => transport.runScoped((signal) => writeSnapshot(snapshot, signal)) } : {}),
       ...(proxy ? { jira: { baseUrl: proxy, fetch: transport.gatewayFetch }, proxy: { baseUrl: proxy, fetch: transport.gatewayFetch } } : {}),
       ...(options.wiring.repos ? { repos: options.wiring.repos } : {}),
       ...(options.wiring.stateDir ? { persistentState: { dir: options.wiring.stateDir } } : {}),
