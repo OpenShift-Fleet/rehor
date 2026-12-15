@@ -10,6 +10,7 @@ import { createMemoryPolicy } from "./memory-policy.js";
 import { withProfileEgress, withPublicEgress } from "./egress-policy.js";
 import { resolveProfileGatewayUrl } from "./profile-gateway.js";
 import { connectRpcStatus, sessionErrorMessageLogValue } from "./logging.js";
+import { withProfileBinaries } from "./profile-binaries-policy.js";
 import { withProfileFilesystem } from "./profile-filesystem-policy.js";
 import { isNormalizedAbsolutePath, pathsOverlap, type RuntimeLayout } from "./runtime-layout.js";
 
@@ -64,6 +65,8 @@ export type SandboxRunOptions = {
   profileGateway?: string;
   /** Untrusted sandbox.filesystem.read_write requests, revalidated before allocation. */
   profileReadWrite?: unknown;
+  /** Untrusted sandbox.binaries requests, revalidated before allocation. */
+  profileBinaries?: unknown;
 };
 type ResourceState = "not-attempted" | "unknown" | "created" | "deleted";
 type SessionStage = "input" | "policy" | "workspace" | "provider" | "sandbox" | "readiness" | "write" | "runner" | "complete";
@@ -353,7 +356,8 @@ export class SandboxSession {
       const egressPolicy = withProfileEgress(basePolicy, this.publicEgress, options?.profileEgress);
       // The policy builder preserves the original object when it adds no profile rule.
       const hasProfileEgress = egressPolicy !== basePolicy;
-      const { policy, readWrite: profileReadWrite } = withProfileFilesystem(egressPolicy, options?.profileReadWrite);
+      const { policy: mergedPolicy, readWrite: profileReadWrite } = withProfileFilesystem(egressPolicy, options?.profileReadWrite);
+      const policy = withProfileBinaries(mergedPolicy, options?.profileBinaries);
       record.stage = "workspace";
       workspace.state = "unknown";
       const createdWorkspace = (await this.raw.createWorkspace({ name: workspace.name, labels, requestId: workspace.requestId }, callOptions(signal))).workspace;

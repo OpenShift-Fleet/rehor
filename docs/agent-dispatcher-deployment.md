@@ -110,6 +110,14 @@ Path syntax and known read-only conflicts are checked before OpenShell resources
 
 For example, a profile may request `/dev/shm` when its workload needs it. The request does not create a shared-memory mount or guarantee symlink, mount, or IPC isolation; those boundaries depend on the deployed sandbox.
 
+### Profile-requested network client binaries
+
+An instance profile may request additional network client executables through `sandbox.binaries`; see [Instance Configuration](presets/instance-config.md#additional-network-client-binaries) for the profile syntax. The field is optional, and an absent or empty list leaves the sandbox policy unchanged. Each entry must be a canonical absolute literal path other than `/`; globs, traversal components, control characters, and duplicates are invalid.
+
+Validation is fail-closed at two points before any sandbox exists: a malformed declaration fails the whole repository's profile discovery, and the session revalidates the request at sandbox policy construction — before any OpenShell workspace, sandbox, provider profile, or sandbox-provider credential is created — failing with an `invalid_argument`-class error. Declared paths are appended to every network policy rule's `binaries` list, with no per-rule targeting and no curated list.
+
+The supervisor matches the kernel-resolved executable path, so profiles declare exact installed paths; symlinks are resolved at match time. Binary selection is profile-owned; there is no central per-binary approval list. Session readiness verifies the merged rules against the gateway-reported effective policy exactly as before.
+
 ## Deployment semantics
 
 - **Fail-closed startup**: partial, empty, or malformed auth/Gateway/config-repo configuration exits the process at startup. The Deployment restart policy (`Always`) surfaces misconfiguration as CrashLoopBackOff.

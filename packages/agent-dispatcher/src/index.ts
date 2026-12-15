@@ -320,6 +320,7 @@ async function start(): Promise<void> {
             ...(profileGateway !== undefined ? { profileGateway: profileGateway.origin } : {}),
             ...(profile.sandboxEgress !== undefined ? { profileEgress: profile.sandboxEgress } : {}),
             ...(profile.sandboxReadWrite !== undefined ? { profileReadWrite: profile.sandboxReadWrite } : {}),
+            ...(profile.sandboxBinaries !== undefined ? { profileBinaries: profile.sandboxBinaries } : {}),
           };
           // The run ID is minted here so the registry record can exist before
           // the session starts; the session reuses it for names and labels.

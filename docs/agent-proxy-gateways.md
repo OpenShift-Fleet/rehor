@@ -110,6 +110,8 @@ with a separately configured gateway if any need the original behavior.
 
 Session and vendor rules: the session bearer must never reach a vendor or destination; long-lived vendor keys stay inside the existing Secret/Vault boundary in the proxy pod; a real bearer token must never be placed in workload env vars, files, specs, or URLs.
 
+A profile that needs `/usr/bin/curl` for authenticated reads through the services gateway declares it under `sandbox.binaries` (see [Instance Configuration](presets/instance-config.md#additional-network-client-binaries)); the declared path is appended to every sandbox network policy rule, including the `service_gateway_*` rules. The curl client sends the `EXECUTOR_TOKEN` OpenShell placeholder as `Authorization: Bearer`; OpenShell resolves the placeholder to the dispatcher-minted short-lived bearer at egress, and the placeholder and credential-boundary rules above are unchanged.
+
 What may cross into a spoke sandbox:
 
 - **Placeholders only**: the workload holds provider placeholders that OpenShell resolves to the dispatcher-minted short-lived token at egress. An actual per-run minted bearer must never be written into a workload file, env var, or spec. No client certificates, no long-lived secrets are ever shipped to a sandbox.
