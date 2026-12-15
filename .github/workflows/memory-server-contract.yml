@@ -10,6 +10,7 @@ on:
       - 'package-lock.json'
       - 'package.json'
       - 'nx.json'
+      - '.npmrc'
       - '.github/workflows/memory-server-contract.yml'
   push:
     branches:
@@ -20,6 +21,7 @@ on:
       - 'package-lock.json'
       - 'package.json'
       - 'nx.json'
+      - '.npmrc'
       - '.github/workflows/memory-server-contract.yml'
   workflow_dispatch:
 
