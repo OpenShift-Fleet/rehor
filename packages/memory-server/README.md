@@ -53,8 +53,8 @@ needed. Parity skips locally if the directory is absent; CI requires it.
 The embedding map uses a small, dependency-free PCA approximation; coordinates may differ from NumPy, and rank-deficient axes stay zero instead of amplifying noise.
 
 To regenerate the Python reference vectors, run
-`packages/memory-server/scripts/generate-embedding-golden.py` in an environment
-with `sentence-transformers` installed.
+`python packages/memory-server/scripts/generate-embedding-golden.py` in an
+environment with `sentence-transformers` installed.
 
 ## Contract tests
 

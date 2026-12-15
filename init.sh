@@ -63,7 +63,7 @@ cd "$SCRIPT_DIR"
 $CONTAINER_RT compose up -d --build postgres memory-server
 log "Waiting for memory server health check..."
 for i in $(seq 1 60); do
-  if curl -sf http://localhost:8080/health > /dev/null 2>&1; then
+  if curl -sf --max-time 2 http://localhost:8080/health > /dev/null 2>&1; then
     log "Memory server is healthy."
     break
   fi

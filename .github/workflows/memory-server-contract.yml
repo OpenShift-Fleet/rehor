@@ -8,6 +8,8 @@ on:
       - 'packages/memory-server/**'
       - 'shared/openapi.yaml'
       - 'package-lock.json'
+      - 'package.json'
+      - 'nx.json'
       - '.github/workflows/memory-server-contract.yml'
   push:
     branches:
@@ -16,6 +18,8 @@ on:
       - 'packages/memory-server/**'
       - 'shared/openapi.yaml'
       - 'package-lock.json'
+      - 'package.json'
+      - 'nx.json'
       - '.github/workflows/memory-server-contract.yml'
   workflow_dispatch:
 

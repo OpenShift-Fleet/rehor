@@ -201,18 +201,22 @@ memory-server-stop: ## Stop memory server + postgres
 	$(CONTAINER_RT) compose stop memory-server postgres
 
 memory-dump: ## Dump memory DB to data/memory-dump.sql
-	@$(CONTAINER_RT) compose exec -T postgres pg_dump -U bot --data-only --inserts --on-conflict-do-nothing bot_memory > data/memory-dump.sql
+	@$(CONTAINER_RT) compose exec -T postgres pg_dump -U bot --data-only --inserts --on-conflict-do-nothing bot_memory > data/memory-dump.sql.tmp \
+	  && mv data/memory-dump.sql.tmp data/memory-dump.sql \
+	  || { rm -f data/memory-dump.sql.tmp; exit 1; }
 	@echo "Dumped to data/memory-dump.sql"
 
-memory-import: ## Import data from data/memory-dump.sql (additive, skips duplicates)
-	@$(CONTAINER_RT) compose exec -T postgres psql -U bot -d bot_memory -v ON_ERROR_STOP=1 < data/memory-dump.sql
+memory-import: ## Import data from data/memory-dump.sql (additive, skips duplicates; atomic)
+	@if [ ! -s data/memory-dump.sql ]; then echo "data/memory-dump.sql is missing or empty"; exit 1; fi
+	@python3 scripts/memory-restore.py --mode import < data/memory-dump.sql | $(CONTAINER_RT) compose exec -T postgres psql -U bot -d bot_memory -v ON_ERROR_STOP=1 --single-transaction -c "SET session_replication_role = replica;" -f -
 	@echo "Imported from data/memory-dump.sql"
 
 memory-reset: ## Wipe and reimport memory DB from data/memory-dump.sql (atomic; FK triggers off during the restore session)
-	@$(CONTAINER_RT) compose exec -T postgres psql -U bot -d bot_memory -v ON_ERROR_STOP=1 --single-transaction \
+	@if [ ! -s data/memory-dump.sql ]; then echo "data/memory-dump.sql is missing or empty; refusing to wipe"; exit 1; fi
+	@python3 scripts/memory-restore.py --mode reset < data/memory-dump.sql | $(CONTAINER_RT) compose exec -T postgres psql -U bot -d bot_memory -v ON_ERROR_STOP=1 --single-transaction \
 	  -c "SET session_replication_role = replica;" \
-	  -c "DELETE FROM task_outcome_reports; DELETE FROM task_documents; DELETE FROM bot_status; DELETE FROM cycles; DELETE FROM memories; DELETE FROM slack_notifications; DELETE FROM slack_digest_queue; DELETE FROM org_members; DELETE FROM bot_instances; DELETE FROM cycle_runs; DELETE FROM session_locks; DELETE FROM session_registry; DELETE FROM tasks;" \
-	  -f - < data/memory-dump.sql
+	  -c "TRUNCATE task_outcome_reports, task_documents, bot_status, cycles, memories, slack_notifications, slack_digest_queue, org_members, bot_instances, cycle_runs, session_locks, session_registry, tasks;" \
+	  -f -
 	@echo "Reset and imported from data/memory-dump.sql"
 
 docker-up: ## Start full stack (postgres + memory server + bot)

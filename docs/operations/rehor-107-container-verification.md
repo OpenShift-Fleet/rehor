@@ -43,7 +43,7 @@ The current `verify-bot` job checks tooling presence. Add a separate integration
 
 ## Non-blocking behavior for unrelated PRs
 
-`container-verify.yml` is path-filtered like every other GitHub Actions workflow in this repo (see the trigger `paths:` list in the workflow file). GitHub does not render a "skipped" status for a workflow that never triggered — it simply doesn't appear on the PR's checks list at all. "Non-blocking for unrelated PRs" means exactly that: a PR that doesn't touch any container-relevant path never sees this check, the same way `format`/`lint`/`typecheck`/`test` don't appear on a PR that only touches Go code.
+`container-verify.yml` is path-filtered like the other path-filtered GitHub Actions workflows in this repo (see the trigger `paths:` list in the workflow file; the always-on Biome lint check is the one workflow that runs unfiltered). GitHub does not render a "skipped" status for a workflow that never triggered — it simply doesn't appear on the PR's checks list at all. "Non-blocking for unrelated PRs" means exactly that: a PR that doesn't touch any container-relevant path never sees this check, the same way `format`/`lint`/`typecheck`/`test` don't appear on a PR that only touches Go code.
 
 ## Required-checks status
 
