@@ -26,7 +26,7 @@ permissions:
 
 env:
   # Python tag deployed before cutover; update it if Python is redeployed before the cutover.
-  PYTHON_ROLLBACK_IMAGE: quay.io/redhat-services-prod/hcc-platex-services/rehor-memory-server:16dd8eca95a4b22c14ad8860b64440bc25b7fc90
+  PYTHON_ROLLBACK_IMAGE: quay.io/redhat-services-prod/hcc-platex-services/rehor-memory-server:f879e971550fe611fb8d3bae8d1a1eb1ecb486d2
   UPLOAD_MEMORY_PASSWORD: contract-upload-password
   INSTANCE_NAVIGATION: '[{"instance_id":"Řehoř Hrubý z Jelení","handle":"devbot-framework","jira_label":"hcc-ai-bot"},{"instance_id":"navigation-only","handle":"later"}]'
 
