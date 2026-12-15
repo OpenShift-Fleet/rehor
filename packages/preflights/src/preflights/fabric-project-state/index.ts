@@ -2,6 +2,7 @@ import { z } from "zod";
 import { definePreflight } from "../../core/registry.js";
 import { thrownMessage } from "../../core/results.js";
 import { createBlockedRetry } from "../../shared/blocked-retry.js";
+import { isPausedTask } from "../../shared/memory-server.js";
 import type { PreflightRunContext } from "../../shared/run-context.js";
 import { pyTruthy } from "../jira-common/shapes.js";
 import {
@@ -387,12 +388,12 @@ export const fabricProjectState = definePreflight({
         ["key"],
       );
       let botId: string | undefined;
-      // Read every candidate's lightweight Jira control and comments first.
-      // This lets a planner command on a later control preempt coordination
-      // before any Bot Memory task/document reads or repository assessment.
+      // Check Bot Memory before routing any command. Planner requests still
+      // take precedence over coordination and planner document reads.
       const scannedControls: {
         control: RecordData;
         comments: CommentRecord[];
+        task: Awaited<ReturnType<typeof ctx.memory.getTaskByKey>>;
       }[] = [];
       for (const candidate of candidates) {
         const controlKey = issueKey(candidate);
@@ -410,13 +411,21 @@ export const fabricProjectState = definePreflight({
           COMPLETE.has(statusName(control).toLowerCase())
         )
           continue;
+        operation = `read coordinator task for ${controlKey}`;
+        const task = await ctx.memory.getTaskByKey(controlKey, {
+          scopeByInstance: true,
+          sourceType: "jira",
+        });
+        if (task && task.instance_id !== ctx.instanceId)
+          throw new Error("Memory returned a task outside this instance");
+        if (task?.status === "archived" || isPausedTask(task)) continue;
         if (!botId) {
           operation = "verify Jira bot account";
           botId = await reads.botAccountId();
         }
         operation = `read Jira comments for ${controlKey}`;
         const comments = issueComments(await reads.comments(controlKey), botId);
-        scannedControls.push({ control, comments });
+        scannedControls.push({ control, comments, task });
       }
 
       // Most controls can route immediately from comments. If bot comments
@@ -425,7 +434,7 @@ export const fabricProjectState = definePreflight({
       // Controls whose request the blocked-retry gate paces here must not be
       // re-offered by that later route, so their keys are remembered.
       const pacedPlannerControls = new Set<string>();
-      for (const { control, comments } of scannedControls) {
+      for (const { control, comments, task } of scannedControls) {
         const commentPlanActivity = comments.some(isPlannerActivity);
         if (commentPlanActivity) continue;
         operation = `route planner request for ${issueKey(control)}`;
@@ -448,13 +457,6 @@ export const fabricProjectState = definePreflight({
           );
           let paced = waiting;
           if ("planner" in route && blockedRetry) {
-            operation = `read coordinator task for ${issueKey(control)}`;
-            const task = await ctx.memory.getTaskByKey(issueKey(control), {
-              scopeByInstance: true,
-              sourceType: "jira",
-            });
-            if (task && task.instance_id !== ctx.instanceId)
-              throw new Error("Memory returned a task outside this instance");
             paced =
               task !== undefined &&
               blockedRetry.check(
@@ -489,15 +491,8 @@ export const fabricProjectState = definePreflight({
         task: Awaited<ReturnType<typeof ctx.memory.getTaskByKey>>;
         plannerDocument: Awaited<ReturnType<typeof ctx.memory.getTaskDocument>>;
       }[] = [];
-      for (const { control, comments } of scannedControls) {
+      for (const { control, comments, task } of scannedControls) {
         const controlKey = issueKey(control);
-        operation = `read coordinator task for ${controlKey}`;
-        const task = await ctx.memory.getTaskByKey(controlKey, {
-          scopeByInstance: true,
-          sourceType: "jira",
-        });
-        if (task && task.instance_id !== ctx.instanceId)
-          throw new Error("Memory returned a task outside this instance");
         operation = `read planner task document for ${controlKey}`;
         const plannerDocument = task
           ? await ctx.memory.getTaskDocument(controlKey, "planner-plan-v1", {

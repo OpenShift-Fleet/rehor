@@ -518,7 +518,7 @@ const task = (snapshot_hash, options = {}) => ({
   external_key: control.key,
   source_type: "jira",
   instance_id: instanceId,
-  status: "archived",
+  status: "active",
   metadata: { snapshot_hash, processed_comment_ids: [approval.id] },
   ...options,
 });
@@ -942,16 +942,13 @@ test("routed coordinator feedback trusts Jira authorship instead of copied bot m
   );
 });
 
-test("planner requests preempt coordination before any task or repository read", async () => {
-  // A planner command on a LATER control preempts an actionable earlier
-  // control: the planner-first pass covers every sorted control before any
-  // coordination, task, or repository read, exactly like the Fabric Python.
+test("planner requests preempt coordination after task state checks", async () => {
   const { result, memoryReads, unexpected } = await plannerRun({});
   assert.equal(result.status, "start", result.content);
   assert.deepEqual(JSON.parse(result.content), {
     planner: { control_key: "RHCLOUD-8", comment_id: "12", parent_key: "RHCLOUD-1" },
   });
-  assert.equal(memoryReads, 0);
+  assert.equal(memoryReads, 1);
   assert.deepEqual(unexpected, []);
 
   // A label-lagged candidate is skipped before its comments are read, so a
@@ -2101,6 +2098,22 @@ const placementControl = ticket(2, {
 });
 const runPlacement = (comments, options = {}) =>
   run({ params: { placement_required: true }, control: placementControl, comments, ...options });
+
+test("paused and archived controls skip Jira feedback, planning, and placement", async () => {
+  const request = placementUser("100", "/coord plan");
+  const proposal = placementReceipt("101", "placement-proposal-100");
+  const command = placementUser("102", "/coord placement approve");
+  for (const state of [
+    { status: "paused" },
+    { status: "archived" },
+    { status: "active", paused_reason: "Paused from the dashboard" },
+  ]) {
+    const options = { tasks: [task("stale-snapshot", state)], myselfFailure: true };
+    assert.equal((await run(options)).status, "skip");
+    assert.equal((await run({ ...options, comments: [request] })).status, "skip");
+    assert.equal((await runPlacement([request, proposal, command], options)).status, "skip");
+  }
+});
 
 test("placement gates the planner and uses the latest verified receipt for the latest command", async () => {
   const request = placementUser("100", "/coord plan Focus on rollout");
