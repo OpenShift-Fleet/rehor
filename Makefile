@@ -200,8 +200,8 @@ memory-server: ## Start memory server + postgres via the root compose file
 memory-server-stop: ## Stop memory server + postgres
 	$(CONTAINER_RT) compose stop memory-server postgres
 
-memory-dump: ## Dump memory DB to data/memory-dump.sql (debug tool)
-	@$(CONTAINER_RT) compose exec -T postgres pg_dump -U bot --data-only --inserts --on-conflict-do-nothing bot_memory > data/memory-dump.sql
+memory-dump: ## Dump memory DB to data/memory-dump.sql (debug tool; --column-inserts survives column-order drift)
+	@$(CONTAINER_RT) compose exec -T postgres pg_dump -U bot --data-only --column-inserts --on-conflict-do-nothing bot_memory > data/memory-dump.sql
 	@echo "Dumped to data/memory-dump.sql"
 
 memory-import: ## Import data from data/memory-dump.sql (additive, skips duplicates; debug tool)

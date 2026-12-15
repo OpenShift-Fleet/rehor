@@ -171,7 +171,6 @@ services:
 
 volumes:
   pgdata:
-    name: memory-server_pgdata
   executor-sock:
     driver: local
     driver_opts:
