@@ -26,6 +26,7 @@ services:
         required: false
     environment:
       DATABASE_URL: postgresql://bot:bot@postgres:5432/bot_memory
+      JIRA_URL: "${JIRA_URL:-https://redhat.atlassian.net}"
       TRUSTED_BOT_ACCOUNTS: "${TRUSTED_BOT_ACCOUNTS:-}"
       KUBEARCHIVE_TOKEN: "${KUBEARCHIVE_TOKEN:-}"
       # Registry credentials from .env belong only to the proxy.

@@ -47,4 +47,4 @@ The current `verify-bot` job checks tooling presence. Add a separate integration
 
 ## Required-checks status
 
-None of these three jobs run unconditionally on every PR (they're all path-filtered), so per the existing branch-protection policy documented in `.github/branch-protection/required-checks.json` and `.github/branch-protection/README.md`, they stay advisory rather than hard-required. This mirrors every other GitHub Actions check in this repo — only the two Konflux checks that fire on every PR with no path filter are hard-required in branch protection.
+None of these three jobs run unconditionally on every PR (they're all path-filtered), so per the existing branch-protection policy documented in `.github/branch-protection/required-checks.json` and `.github/branch-protection/README.md`, they stay advisory rather than hard-required. This mirrors every other GitHub Actions check in this repo — only the two Konflux checks and the always-on Biome check are hard-required in branch protection.

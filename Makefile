@@ -205,12 +205,13 @@ memory-dump: ## Dump memory DB to data/memory-dump.sql
 	@echo "Dumped to data/memory-dump.sql"
 
 memory-import: ## Import data from data/memory-dump.sql (additive, skips duplicates)
-	@$(CONTAINER_RT) compose exec -T postgres psql -U bot -d bot_memory < data/memory-dump.sql
+	@$(CONTAINER_RT) compose exec -T postgres psql -U bot -d bot_memory -v ON_ERROR_STOP=1 < data/memory-dump.sql
 	@echo "Imported from data/memory-dump.sql"
 
-memory-reset: ## Wipe and reimport memory DB from data/memory-dump.sql (atomic: deletes and restore in one transaction)
+memory-reset: ## Wipe and reimport memory DB from data/memory-dump.sql (atomic; FK triggers off during the restore session)
 	@$(CONTAINER_RT) compose exec -T postgres psql -U bot -d bot_memory -v ON_ERROR_STOP=1 --single-transaction \
-	  -c "DELETE FROM task_outcome_reports; DELETE FROM task_documents; DELETE FROM bot_status; DELETE FROM cycles; DELETE FROM memories; DELETE FROM tasks;" \
+	  -c "SET session_replication_role = replica;" \
+	  -c "DELETE FROM task_outcome_reports; DELETE FROM task_documents; DELETE FROM bot_status; DELETE FROM cycles; DELETE FROM memories; DELETE FROM slack_notifications; DELETE FROM slack_digest_queue; DELETE FROM org_members; DELETE FROM bot_instances; DELETE FROM cycle_runs; DELETE FROM session_locks; DELETE FROM session_registry; DELETE FROM tasks;" \
 	  -f - < data/memory-dump.sql
 	@echo "Reset and imported from data/memory-dump.sql"
 

@@ -62,13 +62,14 @@ log "Starting memory server..."
 cd "$SCRIPT_DIR"
 $CONTAINER_RT compose up -d --build postgres memory-server
 log "Waiting for memory server health check..."
-for i in $(seq 1 30); do
+for i in $(seq 1 60); do
   if curl -sf http://localhost:8080/health > /dev/null 2>&1; then
     log "Memory server is healthy."
     break
   fi
-  if [ "$i" -eq 30 ]; then
-    log "WARNING: Memory server failed to start within 30s. Check $CONTAINER_RT compose logs."
+  if [ "$i" -eq 60 ]; then
+    log "ERROR: Memory server failed to start within 60s. Check $CONTAINER_RT compose logs memory-server."
+    exit 1
   fi
   sleep 1
 done

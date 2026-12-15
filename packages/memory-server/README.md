@@ -167,7 +167,7 @@ sizes are uncompressed, as reported by Podman.
 
 | Resources | CPU request | CPU limit | Memory request | Memory limit |
 | --- | ---: | ---: | ---: | ---: |
-| Current Python deployment | 100m | 500m | 2Gi | 4Gi |
+| Python deployment at port time | 100m | 500m | 2Gi | 4Gi |
 | Proposed TypeScript starting point for stage | 500m | 1 CPU | 512Mi | 1Gi |
 
 The proposed request leaves room above the measured 393m CPU and 357 MiB
@@ -188,7 +188,8 @@ rather than preserving Python's integer and float spellings.
 
 ## Costs and analytics parity
 
-Python remains the deployed server. `/api/costs`, `/api/analytics`, and
+The TypeScript server is the deployed implementation; this section records
+parity with the Python original. `/api/costs`, `/api/analytics`, and
 `/api/stats` are main-port routes. A successful cost POST emits `cycle_recorded`
 with the entire response. Grafana's six `devbot_db_*` gauges are lifetime sums by
 `model,label`, refreshed at startup and every 60 seconds.
