@@ -9,6 +9,10 @@
 
 The [dispatcher](agent-dispatcher-deployment.md) mints short-lived credentials for platform services. These platform credentials are not delivered as ordinary sandbox environment values.
 
+## PR/MR label snapshot credential
+
+`PR_SNAPSHOT_WRITE_TOKEN` is a Tier 1, deployment-owned credential. It allows writes to the shared search cache, not general memory uploads. Provision the same distinct token only to the dispatcher and TypeScript memory server. Set `AGENT_DISPATCHER_PR_SNAPSHOT_MEMORY_ORIGIN` only on the dispatcher, to the private memory-server origin. Do not use the Tier 2 profile secret mechanism or put either setting in sandbox configuration. See [snapshot ingestion](global-search.md#snapshot-ingestion-configuration).
+
 ## Configure a Tier 2 sandbox secret
 
 `sandbox.env` secret references need two deployed pieces: a dispatcher image with rendering support, and the named tier-2 Kubernetes Secret the reference points to. The Secret is provisioned once through private platform configuration; instance repositories then reference it by name only.

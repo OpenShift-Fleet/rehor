@@ -19,6 +19,15 @@ export function decodePath(url: string): string {
   return unescapePath(url.split("?", 1)[0]);
 }
 
+export class QueryError extends Error {}
+
+export function positiveId(value: string, error: string): number {
+  const text = value.trim();
+  const id = Number(text);
+  if (!/^\+?\d+$/.test(text) || id < 1 || id > 2147483647) throw new QueryError(error);
+  return id;
+}
+
 export function json(reply: FastifyReply, body: unknown) {
   // Unlike Fastify's object replies, Starlette's JSONResponse has no charset parameter.
   return reply.type("application/json").send(Buffer.from(JSON.stringify(body)));

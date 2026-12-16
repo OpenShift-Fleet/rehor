@@ -15,6 +15,10 @@ import { createGitHubClient } from "../../shared/github.js";
 import { httpExecutionDiagnostic } from "../../shared/http.js";
 import type { MemoryServerClient, MemoryTask } from "../../shared/memory-server.js";
 import { ACTIVE_TASK_STATUSES } from "../../shared/memory-server.js";
+import {
+  type PullRequestSnapshotWriter,
+  refreshPullRequestSnapshot,
+} from "../../shared/pull-request-snapshot.js";
 import type { ProjectReposMap } from "../../shared/repos.js";
 import { upstreamRepo } from "../../shared/repos.js";
 import type { PreflightRunContext, PreflightRunState } from "../../shared/run-context.js";
@@ -149,6 +153,7 @@ export interface GhPrStatusDeps {
   readonly memory: MemoryServerClient;
   readonly state: PreflightRunState;
   readonly github: GitHubClient;
+  readonly writePullRequestSnapshot?: PullRequestSnapshotWriter;
   /** Instance repo map for bare repo-name resolution; defaults to empty. */
   readonly repos?: ProjectReposMap;
 }
@@ -179,12 +184,7 @@ export interface GhPrStatusOptions {
    * suppression) supply their own enricher; the shared failure-policy
    * trackers and formatting stay in this flow.
    */
-  readonly enrichTask?: (
-    task: MemoryTask,
-    github: GitHubClient,
-    repos: ProjectReposMap,
-    trackers: GhFetchTrackers,
-  ) => Promise<EnrichedGhTask | null>;
+  readonly enrichTask?: typeof enrichGh;
   /**
    * Override the addressed-CI rule for the CI-FAILING bucket. Unset keeps
    * the default {@link ciFailureNeedsSession}; a workflow that always
@@ -237,7 +237,13 @@ export async function enrichGh(
   github: GitHubClient,
   repos: ProjectReposMap,
   trackers: GhFetchTrackers,
-  blockedRetry?: BlockedRetry,
+  {
+    blockedRetry,
+    writePullRequestSnapshot,
+  }: {
+    blockedRetry?: BlockedRetry | undefined;
+    writePullRequestSnapshot?: PullRequestSnapshotWriter | undefined;
+  } = {},
 ): Promise<EnrichedGhTask | null> {
   const prsInfo = getTaskPrs(task, repos);
   const ghPrs = prsInfo.filter((pr) => (pr.host ?? "github") === "github");
@@ -273,6 +279,16 @@ export async function enrichGh(
     if (data === null) {
       continue;
     }
+    await refreshPullRequestSnapshot(writePullRequestSnapshot, task, {
+      host: "github",
+      repository: upstreamPath,
+      number: prNum,
+      url: data.url,
+      labels: data.labels,
+      title: data.title,
+      state: data.state,
+      isDraft: data.isDraft,
+    });
     const lastAddressed = typeof task.last_addressed === "string" ? task.last_addressed : "";
     const { state, issues } = classifyGh(data, lastAddressed);
     prResults.push({ repo: prRepo, num: prNum, host: "github", state, issues });
@@ -549,12 +565,13 @@ export async function runGhPrStatus(
     comments: new FetchTracker(),
   };
   const enrichedTasks: EnrichedGhTask[] = [];
-  const enrichTask =
-    options.enrichTask ??
-    ((task, github, repos, trackers) =>
-      enrichGh(task, github, repos, trackers, options.blockedRetry));
+  const enrichTask = options.enrichTask ?? enrichGh;
+  const enrichment = {
+    blockedRetry: options.blockedRetry,
+    writePullRequestSnapshot: deps.writePullRequestSnapshot,
+  };
   for (const task of active) {
-    const enriched = await enrichTask(task, deps.github, repos, trackers);
+    const enriched = await enrichTask(task, deps.github, repos, trackers, enrichment);
     if (enriched !== null) {
       enrichedTasks.push(enriched);
     }
@@ -684,6 +701,9 @@ export const ghPrStatus = definePreflight({
       return await runGhPrStatus(
         {
           memory: ctx.memory,
+          ...(ctx.writePullRequestSnapshot
+            ? { writePullRequestSnapshot: ctx.writePullRequestSnapshot }
+            : {}),
           state: ctx.state,
           github: createGitHubClient(
             typeof ctx.proxy === "string" ? { baseUrl: ctx.proxy } : ctx.proxy,

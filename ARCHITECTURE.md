@@ -20,3 +20,7 @@ flowchart TD
 | [Gateway and proxy](docs/agent-proxy-gateways.md) | Authenticate requests and keep upstream vendor credentials outside the sandbox. |
 
 The dispatcher supplies only `start` results to the sandbox; it does not launch on `skip` or `error` alone. The runner consumes the input once without rerunning preflights. See the [cycle contract](docs/bot-workflow-loop.md) and [credential boundaries](docs/dispatcher-secrets.md).
+
+## Search snapshot credential boundary
+
+The dispatcher can refresh PR/MR labels while running its TypeScript status preflights, even when no agent starts. It posts to a deployment-owned private memory-server origin with a dedicated `PR_SNAPSHOT_WRITE_TOKEN` that can only write label snapshots. The token never enters preflight results, instance config, or sandbox configuration. This does not change `UPLOAD_MEMORY_PASSWORD` or expose either credential to agent runtimes.

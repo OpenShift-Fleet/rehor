@@ -53,6 +53,7 @@ export type DispatcherCycleOptions = {
   preflightStateDir?: string;
   /** Slack webhook channels; see {@link TsPreflightWiring.slackWebhooks}. */
   slackWebhooks?: SlackWebhookConfig;
+  writePullRequestSnapshot?: TsPreflightWiring["writePullRequestSnapshot"];
   /** Jenkins endpoints and idp job overrides; see {@link TsPreflightWiring.jenkins}. */
   jenkins?: { instances: JenkinsInstances; idpJobs?: readonly string[] };
   /**
@@ -324,6 +325,7 @@ export async function runDispatcherCycle(options: DispatcherCycleOptions): Promi
             ...(repos !== undefined ? { repos } : {}),
             ...(options.preflightStateDir ? { stateDir: options.preflightStateDir } : {}),
             ...(options.slackWebhooks ? { slackWebhooks: options.slackWebhooks } : {}),
+            ...(options.writePullRequestSnapshot ? { writePullRequestSnapshot: options.writePullRequestSnapshot } : {}),
             ...(options.jenkins ? { jenkins: options.jenkins } : {}),
             ...(botJiraEmail !== undefined ? { jiraEmail: botJiraEmail } : {}),
             // The profile's approved unit only — never the merged

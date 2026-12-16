@@ -1,0 +1,4 @@
+export const PR_SNAPSHOT_ENV = {
+  token: "PR_SNAPSHOT_WRITE_TOKEN",
+  origin: "AGENT_DISPATCHER_PR_SNAPSHOT_MEMORY_ORIGIN",
+} as const;

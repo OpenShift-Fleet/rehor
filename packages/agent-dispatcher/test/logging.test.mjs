@@ -9,7 +9,7 @@ import { createLifecycleLogger } from "../dist/logging.js";
 const events = [
   "startup", "configuration", "kubernetes.token_request", "memory.missing_token",
   "memory.invalid_token", "memory.token", "gateway.authentication", "gateway.oidc",
-  "preflight.cycle", "preflight.error", "preflight.run",
+  "preflight.cycle", "preflight.error", "preflight.run", "preflight.pr_snapshot",
   "sandbox.session", "sandbox.cleanup", "sandbox.env", "sandbox.retention", "ready", "shutdown",
 ];
 
@@ -29,6 +29,19 @@ function fixture() {
   const logger = createLifecycleLogger({ write: (line) => lines.push(line), now: () => time });
   return { logger, lines, advance: (ms) => { time += ms; } };
 }
+
+test("snapshot failure log allows only counts and HTTP status, not upstream detail", () => {
+  const { logger, lines } = fixture();
+  const snapshotCounts = { attempted: 3, rejected: 1, skipped: 2, detail: token };
+  logger.log("preflight.pr_snapshot", "failure", { snapshotCounts, snapshotHttpStatus: 503 });
+  logger.log("preflight.pr_snapshot", "failure", { snapshotCounts, snapshotHttpStatus: token });
+  logger.log("preflight.pr_snapshot", "failure", { snapshotCounts: { ...snapshotCounts, rejected: 4 } });
+  logger.log("preflight.run", "failure", { snapshotCounts });
+  assert.equal(lines.length, 1);
+  assert.equal(parsed(lines[0]).snapshotHttpStatus, 503);
+  assert.deepEqual(parsed(lines[0]).snapshotCounts, { attempted: 3, rejected: 1, skipped: 2 });
+  assert.doesNotMatch(lines[0], new RegExp(token));
+});
 
 test("structured preflight diagnostics reject arbitrary text, properties and accessors", () => {
   const { logger, lines } = fixture();

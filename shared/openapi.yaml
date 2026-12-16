@@ -8,11 +8,66 @@ servers:
   - url: /
 
 paths:
+  /api/search:
+    get:
+      operationId: groupedSearch
+      summary: Search tracked Jira issues, cached PR/MR labels, and bot instance IDs
+      description: Results include archived issues, use only local PostgreSQL data, and rank exact matches before prefixes and substrings within each group.
+      parameters:
+        - name: q
+          in: query
+          required: true
+          description: Trimmed case-insensitive literal match with no NUL.
+          schema: { type: string, minLength: 2, maxLength: 200 }
+        - name: type
+          in: query
+          style: form
+          explode: true
+          schema:
+            type: array
+            items: { type: string, enum: [jira_issue, pr_label, bot] }
+        - name: instance_id
+          in: query
+          description: Restrict all groups to this exact bot instance ID.
+          schema: { type: string, minLength: 1, maxLength: 500 }
+        - name: limit
+          in: query
+          description: Total result cap across groups.
+          schema: { type: integer, minimum: 1, maximum: 50, default: 30 }
+      responses:
+        '200':
+          description: Grouped search response with per-group and overall truncation indicators
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [groups, has_more]
+                properties:
+                  groups:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/GroupedSearchGroup'
+                  has_more: { type: boolean }
+        '400':
+          description: Invalid query, type, instance, or limit
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
   /api/tasks:
     get:
       operationId: listTasks
       summary: List tasks with optional filters
       parameters:
+        - name: q
+          in: query
+          description: Trimmed case-insensitive literal task text, assigned bot identity or associated cached PR/MR label search. Combined with status and instance filters before counting/pagination; no 50-result cap. Archived tasks are included unless explicitly filtered out.
+          schema: { type: string, minLength: 2, maxLength: 200 }
+        - name: task_id
+          in: query
+          description: Resolve one dashboard task independently of its position in the listing.
+          schema: { type: integer, minimum: 1, maximum: 2147483647 }
         - name: status
           in: query
           schema: { type: string }
@@ -42,6 +97,15 @@ paths:
                         type: array
                         items:
                           $ref: '#/components/schemas/TaskItem'
+        '400':
+          description: Invalid query, task identity, status or pagination
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                properties:
+                  error: { type: string }
 
   /api/task-outcomes/summary:
     get:
@@ -591,8 +655,18 @@ paths:
       operationId: listCycleRuns
       summary: List cycle runs with optional filters
       parameters:
+        - name: run_id
+          in: query
+          description: Exact cycle run identity, independent of pagination; combined with all other filters.
+          schema: { type: integer, minimum: 1, maximum: 2147483647 }
+        - name: external_key
+          in: query
+          description: Exact progress external key. An empty value selects runs with no external key.
+          allowEmptyValue: true
+          schema: { type: string }
         - name: task_id
           in: query
+          description: Positive task identity (includes legacy progress-key associations for Jira tasks), or none for unassigned runs.
           schema: { type: string }
         - name: instance_id
           in: query
@@ -620,6 +694,15 @@ paths:
                         type: array
                         items:
                           $ref: '#/components/schemas/CycleRunItem'
+        '400':
+          description: Invalid task or cycle run identity
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                properties:
+                  error: { type: string }
     post:
       operationId: addCycleRun
       summary: Record a new cycle run
@@ -658,7 +741,7 @@ paths:
                     type: array
                     items:
                       $ref: '#/components/schemas/TaskCycleGroup'
-                  total: { type: integer }
+                  total: { type: integer, minimum: 0 }
 
   /api/cycle-runs/{id}/transcript:
     get:
@@ -1004,6 +1087,32 @@ components:
       scheme: bearer
 
   schemas:
+    GroupedSearchGroup:
+      type: object
+      required: [type, items, has_more]
+      properties:
+        type: { type: string, enum: [jira_issue, pr_label, bot] }
+        items:
+          type: array
+          maxItems: 50
+          items:
+            type: object
+            required: [id, title, context, instance_id, url, updated_at, matched_fields]
+            properties:
+              id: { type: string }
+              title: { type: string }
+              context: { type: string }
+              instance_id: { type: string, nullable: true }
+              url: { type: string }
+              updated_at: { type: string, format: date-time }
+              matched_fields:
+                type: array
+                items: { type: string }
+              labels:
+                type: array
+                items: { type: string }
+        has_more: { type: boolean }
+
     PaginatedResponse:
       type: object
       required: [items, total, limit, offset]
@@ -1654,6 +1763,7 @@ components:
       required: [task_id, external_key, title, task_status, repo, cycle_count, transcript_count, total_tool_calls, total_tokens, first_cycle, last_cycle]
       properties:
         task_id: { type: integer }
+        source_type: { type: string, nullable: true }
         external_key: { type: string }
         title: { type: string }
         task_status: { type: string }

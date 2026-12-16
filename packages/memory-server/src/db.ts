@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import pg from "pg";
 import { registerTypes } from "pgvector/pg";
 import { createLogger } from "./log.js";
+import { backfillPullRequests } from "./pull-request-backfill.js";
 import { isoFraction } from "./time.js";
 
 const schemaPath = new URL("../schema.sql", import.meta.url);
@@ -113,7 +114,7 @@ export async function initPool(connectionString: string): Promise<pg.Pool> {
   });
   pool.on("error", (error) => logger.error("Idle database connection failed", error));
   try {
-    (await pool.connect()).release();
+    await inTransaction(pool, backfillPullRequests);
     return pool;
   } catch (error) {
     await pool.end();

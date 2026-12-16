@@ -121,6 +121,8 @@ export interface GhStatusCheckEntry {
 
 /** PR details — the fields `gh pr view --json` returned that the port reads. */
 export interface GhPrData {
+  /** Undefined if the upstream label set is missing or incomplete. */
+  readonly labels?: readonly string[];
   readonly state?: string | null;
   readonly mergeable?: string | null;
   readonly reviewDecision?: string | null;
@@ -299,6 +301,10 @@ const PR_STATUS_QUERY = `query PrStatus($owner: String!, $repo: String!, $number
       headRepository {
         name
       }
+      labels(first: 100) {
+        totalCount
+        nodes { name }
+      }
       reviews(first: 100) {
         nodes {
           state
@@ -355,6 +361,10 @@ interface PrStatusResponse {
       readonly baseRefOid?: string | null;
       readonly headRepositoryOwner?: { readonly login?: string | null } | null;
       readonly headRepository?: { readonly name?: string | null } | null;
+      readonly labels?: {
+        readonly totalCount?: number;
+        readonly nodes?: readonly ({ readonly name?: string | null } | null)[] | null;
+      } | null;
       readonly reviews?: { readonly nodes?: readonly GhPrReview[] | null } | null;
       readonly statusCheckRollup?: {
         readonly contexts?: { readonly nodes?: readonly RollupNode[] | null } | null;
@@ -761,7 +771,15 @@ export function createGitHubClient(config: GitHubClientConfig): GitHubClient {
     );
     const pr = response?.repository?.pullRequest;
     if (!pr) return null;
+    const nodes = pr.labels?.nodes;
+    const names = Array.isArray(nodes) ? nodes.map((node) => node?.name) : undefined;
+    const labels =
+      names?.length === pr.labels?.totalCount &&
+      names?.every((name): name is string => typeof name === "string")
+        ? names
+        : undefined;
     return {
+      ...(labels !== undefined ? { labels } : {}),
       state: pr.state ?? null,
       mergeable: pr.mergeable ?? null,
       reviewDecision: pr.reviewDecision ?? null,
@@ -1461,6 +1479,7 @@ async function describeGitHubHttpStatus(
 
 /** What `defineGitHubPreflight` wires into a preflight's run flow. */
 export interface GitHubPreflightDeps {
+  readonly writePullRequestSnapshot?: PreflightRunContext["writePullRequestSnapshot"];
   readonly memory: MemoryServerClient;
   readonly github: GitHubClient;
   readonly repos: ProjectReposMap;
@@ -1506,6 +1525,9 @@ export function defineGitHubPreflight<S extends z.ZodObject>(options: {
             ),
             repos: ctx.repos ?? {},
             state: ctx.state,
+            ...(ctx.writePullRequestSnapshot
+              ? { writePullRequestSnapshot: ctx.writePullRequestSnapshot }
+              : {}),
           },
           params,
         );

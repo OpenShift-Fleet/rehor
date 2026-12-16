@@ -4,7 +4,7 @@ import { z } from "zod";
 import { constraintError, databaseTypes } from "./db.js";
 import type { EventBus } from "./events.js";
 import { createLogger } from "./log.js";
-import { configureRawBodyRoutes, json, queryOf } from "./rest-routes.js";
+import { configureRawBodyRoutes, json, positiveId, QueryError, queryOf } from "./rest-routes.js";
 import { nullableString as nullableText } from "./schemas.js";
 import { parseDecimalInteger } from "./text.js";
 import { parseTaskTimestamp } from "./time.js";
@@ -73,12 +73,24 @@ async function listRuns(pool: pg.Pool, request: FastifyRequest) {
   const limit = integer(query("limit") ?? "50");
   const offset = integer(query("offset") ?? "0");
   const task = query("task_id");
+  const run = query("run_id");
+  const externalKey = query("external_key");
+  const idError = "task_id and run_id must be positive integers (task_id also accepts none)";
   const instance = query("instance_id");
   const type = query("cycle_type");
   const args: (number | string)[] = [];
   const conditions: string[] = [];
   if (task === "none") conditions.push("task_id IS NULL");
-  else if (task) conditions.push(`task_id = $${args.push(parseId(task))}`);
+  else if (task !== undefined) {
+    const id = args.push(positiveId(task, idError));
+    conditions.push(
+      `(task_id = $${id} OR (task_id IS NULL AND progress->>'external_key' =
+         (SELECT external_key FROM tasks WHERE id = $${id} AND source_type = 'jira')))`,
+    );
+  }
+  if (run !== undefined) conditions.push(`id = $${args.push(positiveId(run, idError))}`);
+  if (externalKey !== undefined)
+    conditions.push(`COALESCE(progress->>'external_key', '') = $${args.push(externalKey)}`);
   if (instance) conditions.push(`instance_id = $${args.push(instance)}`);
   if (type) conditions.push(`cycle_type = $${args.push(type)}`);
   const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
@@ -91,7 +103,7 @@ async function listRuns(pool: pg.Pool, request: FastifyRequest) {
     text: `
       SELECT ${columns}
       FROM cycle_runs ${where}
-      ORDER BY created_at DESC
+      ORDER BY created_at DESC, id DESC
       LIMIT $${limitIndex} OFFSET $${offsetIndex}
     `,
     values: args,
@@ -283,7 +295,7 @@ async function groupRuns(pool: pg.Pool, request: FastifyRequest) {
           MIN(started_at) AS first_cycle,
           MAX(started_at) AS last_cycle
       FROM resolved
-      GROUP BY resolved_key
+      GROUP BY resolved_task_id, resolved_key
       ORDER BY MAX(started_at) DESC
     `,
     instance ? [instance] : [],
@@ -294,7 +306,14 @@ async function groupRuns(pool: pg.Pool, request: FastifyRequest) {
 export function mountCycleRunRoutes(app: FastifyInstance, pool: pg.Pool, bus: EventBus): void {
   app.register(async (routes) => {
     configureRawBodyRoutes(routes, (error) => logger.error("Cycle run request failed", error));
-    routes.get(path, async (request, reply) => json(reply, await listRuns(pool, request)));
+    routes.get(path, async (request, reply) => {
+      try {
+        return json(reply, await listRuns(pool, request));
+      } catch (error) {
+        if (error instanceof QueryError) return json(reply.code(400), { error: error.message });
+        throw error;
+      }
+    });
     routes.get(`${path}/by-task`, async (request, reply) =>
       json(reply, await groupRuns(pool, request)),
     );

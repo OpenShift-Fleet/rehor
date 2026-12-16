@@ -29,7 +29,9 @@ docker run --rm --network <pgvector-network> --user 12345:0 --read-only --tmpfs 
 Set `DATABASE_URL` or `PGSQL_USER`, `PGSQL_PASSWORD`, `PGSQL_DATABASE`, and
 optionally `PGSQL_HOSTNAME`, `PGSQL_PORT`, `PGSQL_SSLMODE`. The server applies the
 bundled `schema.sql` at startup; use a disposable database for CI and load tests.
-Set `UPLOAD_MEMORY_PASSWORD` to enable bulk upload. Optional integration
+Set `UPLOAD_MEMORY_PASSWORD` to enable bulk upload. Set a separate
+`PR_SNAPSHOT_WRITE_TOKEN` to accept label snapshots from the dispatcher on the
+[internal route](openapi.internal.yaml). Optional integration
 settings include `JIRA_URL`, `INSTANCE_NAVIGATION`, `TRUSTED_BOT_ACCOUNTS`,
 `SLACK_WEBHOOK_URL`, `KUBEARCHIVE_TOKEN`, and `KONFLUX_ALLOWED_CLUSTERS`.
 `STATIC_DIR` and `MODEL_DIR` override the bundled dashboard and model directories.

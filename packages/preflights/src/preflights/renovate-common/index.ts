@@ -477,8 +477,9 @@ export async function enrichRenovateTask(
   github: GitHubClient,
   repos: ProjectReposMap,
   trackers: GhFetchTrackers,
+  options?: Parameters<typeof enrichGh>[4],
 ): Promise<EnrichedGhTask | null> {
-  const enriched = await enrichGh(task, github, repos, trackers);
+  const enriched = await enrichGh(task, github, repos, trackers, options);
   const handedOff = await applyFixPrHandoff(enriched, github, repos);
   return suppressRenovateOnlyConflict(handedOff, task);
 }
