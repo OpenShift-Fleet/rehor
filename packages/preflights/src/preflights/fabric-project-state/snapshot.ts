@@ -40,6 +40,15 @@ export const labels = (issue: RecordData): string[] => {
 };
 
 export const COMPLETE = new Set(["done", "closed", "resolved", "release pending"]);
+const REVIEW = new Set(["code review", "in review", "review"]);
+export const isPlanningTicket = (issue: RecordData): boolean => {
+  const status = statusName(issue).trim().toLowerCase();
+  return (
+    !COMPLETE.has(status) &&
+    !REVIEW.has(status) &&
+    !(status === "in progress" && isAssigned(field(issue, "assignee")))
+  );
+};
 export const HUMAN_ONLY = "dev-bot-human-only";
 export const requiresPlacement = (issue: RecordData): boolean =>
   !COMPLETE.has(statusName(issue).toLowerCase()) && !labels(issue).includes(HUMAN_ONLY);
@@ -320,7 +329,8 @@ export function isOwnComment(comment: CommentRecord): boolean {
 
 // PLANNER_COMMAND mirrors Python's re.IGNORECASE; the character classes stay
 // literal space/tab so other whitespace cannot smuggle in a route.
-const PLANNER_COMMAND = /^(?:planner:[ \t]*)?\/coord[ \t]+plan(?:[ \t]+(.+))?$/i;
+const PLANNER_COMMAND =
+  /^(?:planner:[ \t]*)?\/coord[ \t]+plan(?![ \t]+(?:approve|continue)(?:[ \t]|$))(?:[ \t]+(.+))?$/i;
 const PLANNER_RECEIPT_HEADING = "planner: planner update -";
 // Python's receipt marker is case-sensitive (no re.IGNORECASE on this one).
 const PLANNER_RECEIPT_LINE = /^Planner request comment: ([1-9][0-9]*)$/;
@@ -366,7 +376,45 @@ export function isPlacementCommand(comment: CommentRecord): boolean {
     .trim()
     .replace(/^coordinator:/i, "")
     .trim();
-  return /^\/coord[ \t]+placement[ \t]+(?:approve|check)$/i.test(command);
+  return /^\/coord[ \t]+placement[ \t]+(?:approve|status|check)$/i.test(command);
+}
+
+/** A verified reset receipt retires the earlier Jira command history. */
+export function resetControlComments(comments: readonly CommentRecord[]) {
+  const number = (id: string) => (/^[1-9][0-9]*$/.test(id) ? BigInt(id) : 0n);
+  let cutoff = 0n;
+  for (const comment of comments) {
+    if (comment.botAuthor !== true) continue;
+    const lines = pySplitlines(comment.body.trim());
+    if (lines[0] !== "COORDINATOR: Coordinator update - Reset") continue;
+    const receipt = /^Coordinator reset completed: ([1-9][0-9]*)$/.exec(lines.at(-1)?.trim() ?? "");
+    if (receipt) {
+      const resetId = number(receipt[1]);
+      if (resetId > cutoff && resetId < number(comment.id)) cutoff = resetId;
+    }
+  }
+  const current =
+    cutoff === 0n
+      ? [...comments]
+      : comments.filter((comment) => {
+          if (number(comment.id) <= cutoff) return false;
+          const receipt = plannerReceipt(comment);
+          return receipt === null || number(receipt) > cutoff;
+        });
+  let reset: CommentRecord | undefined;
+  for (const comment of current) {
+    const [line, ...rest] = pySplitlines(comment.body.trim());
+    if (
+      rest.length === 0 &&
+      comment.botAuthor === false &&
+      comment.authorId &&
+      /^\/coord[ \t]+reset$/i.test(line?.replace(/^coordinator:/i, "").trim() ?? "") &&
+      number(comment.id) > (reset ? number(reset.id) : cutoff)
+    ) {
+      reset = comment;
+    }
+  }
+  return { comments: current, reset };
 }
 
 /** Placement receipts are the last line of a verified Coordinator comment. */
