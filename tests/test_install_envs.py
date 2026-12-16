@@ -130,6 +130,19 @@ class TestGeneratedProfileSelection:
 
 
 class TestHandWrittenFormats:
+    def test_slack_skill_only_preset_builds_with_other_presets(self, tmp_path):
+        work, markers = make_workspace(tmp_path)
+        slack = work / "presets" / "envs" / "slack"
+        shutil.rmtree(slack)
+        shutil.copytree(ROOT / "presets" / "envs" / "slack", slack)
+        write_profile(work, "cfg", "workflow: jira-sprint\nenvs:\n  - node\n  - slack\n")
+
+        result = run_installer(work)
+
+        assert result.returncode == 0, result.stderr
+        assert installed(markers) == ["node"]
+        assert "Installing: slack" in result.stdout
+
     def test_legacy_two_space_indent_still_selected(self, tmp_path):
         # Pre-dispatcher-profile generator output and the e2e fixture format.
         work, markers = make_workspace(tmp_path)
@@ -222,7 +235,8 @@ class TestVisibleFailures:
 
     def test_unknown_env_preset_fails_build(self, tmp_path):
         work, markers = make_workspace(tmp_path)
-        write_profile(work, "cfg", "workflow: jira-sprint\nenvs:\n- browesr\n")
+        (work / "presets" / "envs" / "browesr").mkdir()
+        write_profile(work, "cfg", "workflow: jira-sprint\nenvs:\n- node\n- browesr\n")
         result = run_installer(work)
         assert result.returncode != 0
         assert "unknown env preset(s): browesr" in result.stderr
