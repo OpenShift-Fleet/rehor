@@ -81,7 +81,7 @@ artifacts and install tools from the hash-pinned requirements.
 | Former network step | Now |
 | --- | --- |
 | `dnf upgrade` (both stages) | **Skipped under hermetic** (kept for non-hermetic builds). Not expressible in a lockfile. Hermetic base RPM updates come from Mintmaker digest bumps of the pinned `FROM` images; `deprecated-base-image-check` flags stale bases. |
-| `dnf install …` | Resolved offline from `rpms.lock.yaml`; hermeto's local repos keep the `ubi-*` repo ids so the existing `--enablerepo='ubi-*'` flags work unchanged. |
+| `dnf install …` | Resolved offline from `rpms.lock.yaml`; hermeto's local repos keep the `ubi-*` repo ids so the existing `--enablerepo='ubi-*'` flags work unchanged. The lockfile uses architecture-specific UBI9 ids (`ubi-9-for-$basearch-{appstream,baseos}-rpms`, expanded per arch by rpm-lockfile) recognized by the Enterprise Contract `rpm_repos.ids_known` policy. |
 | `pip install meson ninja` (bubblewrap build) | `requirements-build.txt`, hash-pinned, prefetched via the pip entry. |
 | `git clone bubblewrap` | Source tarball from `artifacts.lock.yaml` (fallback: clone). |
 | `curl tini` | Checksummed binary from `artifacts.lock.yaml` (fallback: curl). |
