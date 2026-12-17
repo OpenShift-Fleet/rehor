@@ -13,10 +13,13 @@ run_checks() {
     cd "$root"
 
     echo "=== Installing base deps (mirrors Dockerfile.runner) ==="
-    dnf --disableplugin=subscription-manager --disablerepo='*' --enablerepo='ubi-*' install -y --nodocs python3.12 python3.12-pip python3.12-devel git gcc make sqlite-devel
+    dnf --disableplugin=subscription-manager --disablerepo='*' --enablerepo='ubi-*' install -y --nodocs \
+        python3.12 python3.12-pip python3.12-devel git gcc make sqlite-devel \
+        patch zlib-devel bzip2-devel openssl-devel libffi-devel ncurses-devel xz-devel xz
     ln -sf /usr/bin/python3.12 /usr/bin/python3
     ln -sf /usr/bin/python3.12 /usr/bin/python
     pip3.12 install uv
+    cp "$REPO_ROOT/presets/envs/python/requirements-python-tools.txt" /tmp/requirements-python-tools.txt
     SYSTEM_PY=$(readlink -f /usr/bin/python3.12)
     echo "System python: $SYSTEM_PY"
 
@@ -28,12 +31,24 @@ run_checks() {
     . /etc/profile.d/pyenv.sh
     command -v pyenv
     pyenv --version
+    command -v python
     command -v ruff
     ruff --version
     command -v mypy
     mypy --version
     test -f /etc/profile.d/pyenv.sh
     pyenv versions --bare | grep -q "^3.12.8$"
+
+    echo "=== Runtime version switching ==="
+    version_test=$(mktemp -d)
+    (
+        cd "$version_test"
+        pyenv local system
+        python -c "import sys; assert sys.version_info[:2] == (3, 12)"
+        pyenv local 3.12.8
+        python -c "import sys; assert sys.version_info[:3] == (3, 12, 8)"
+    )
+    rm -rf "$version_test"
 
     echo "=== System python unchanged ==="
     test "$(readlink -f /usr/bin/python3.12)" = "$SYSTEM_PY"

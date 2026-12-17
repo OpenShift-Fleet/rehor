@@ -6,6 +6,8 @@ on:
       - 'pyproject.toml'
       - 'uv.lock'
       - 'requirements.txt'
+      - 'requirements-python-tools.in'
+      - 'presets/envs/python/**'
       - 'proxy/executor/go.mod'
       - 'proxy/executor/go.sum'
       - 'dashboard/package-lock.json'
@@ -13,6 +15,10 @@ on:
       - 'coordinator/package-lock.json'
       - 'package.json'
       - 'package-lock.json'
+      - 'rpms.in.yaml'
+      - 'rpms.lock.yaml'
+      - 'Dockerfile.runner'
+      - 'Makefile'
       - '.github/workflows/dependency-audit.yml'
   push:
     branches:
@@ -21,6 +27,8 @@ on:
       - 'pyproject.toml'
       - 'uv.lock'
       - 'requirements.txt'
+      - 'requirements-python-tools.in'
+      - 'presets/envs/python/**'
       - 'proxy/executor/go.mod'
       - 'proxy/executor/go.sum'
       - 'dashboard/package-lock.json'
@@ -28,6 +36,10 @@ on:
       - 'coordinator/package-lock.json'
       - 'package.json'
       - 'package-lock.json'
+      - 'rpms.in.yaml'
+      - 'rpms.lock.yaml'
+      - 'Dockerfile.runner'
+      - 'Makefile'
       - '.github/workflows/dependency-audit.yml'
   schedule:
     - cron: '30 7 * * 1' # every monday 7:30 UTC
@@ -58,9 +70,10 @@ jobs:
         run: uv lock --check
 
       - name: Check requirements.txt export drift
-        run: |
-          uv export --frozen --no-dev --no-emit-project -o requirements.txt
-          git diff --exit-code HEAD -- requirements.txt
+        run: make requirements-check
+
+      - name: Check Python preset tools lockfile drift
+        run: make requirements-python-tools-check
 
       - name: Run pip-audit
         run: |
@@ -191,3 +204,17 @@ jobs:
 
       - name: Run npm audit
         run: npm audit --audit-level high
+
+  # The UBI CDN keeps no old package versions, so rpms.lock.yaml URLs go 404
+  # once the repos move even with no change in this repository — that would
+  # surface as hermetic prefetch failures in instance repos. Regenerate and
+  # fail on drift here instead, so the fix lands close to the cause.
+  rpm-lockfile-drift:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Regenerate rpms.lock.yaml and fail on drift
+        run: make rpm-lockfile-check
