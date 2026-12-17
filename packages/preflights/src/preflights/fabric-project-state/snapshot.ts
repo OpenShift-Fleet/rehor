@@ -466,7 +466,6 @@ export function fingerprint(
         key: keyOf(child),
         summary: field(child, "summary"),
         description: field(child, "description"),
-        updated: field(child, "updated"),
         status: statusName(child),
         team: teamId(child, teamFieldId),
         priority: field(child, "priority"),

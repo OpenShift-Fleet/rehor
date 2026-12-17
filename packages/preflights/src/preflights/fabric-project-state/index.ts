@@ -735,7 +735,6 @@ export const fabricProjectState = definePreflight({
           "labels",
           "issuelinks",
           "assignee",
-          "updated",
           "priority",
           "issuetype",
           teamFieldId,
@@ -764,22 +763,8 @@ export const fabricProjectState = definePreflight({
           ? epicChildren.filter((issue) => teamId(issue, teamFieldId) !== scopeTeam)
           : [];
         for (const child of children) {
-          requireFields(child, [
-            "summary",
-            "status",
-            "updated",
-            "description",
-            "priority",
-            "issuetype",
-          ]);
-          for (const name of [
-            "summary",
-            "description",
-            "updated",
-            "priority",
-            "issuetype",
-            "issuelinks",
-          ])
+          requireFields(child, ["summary", "status", "description", "priority", "issuetype"]);
+          for (const name of ["summary", "description", "priority", "issuetype", "issuelinks"])
             assertSnapshotField(child, name);
         }
         const planner_plan = currentPlannerPlan(

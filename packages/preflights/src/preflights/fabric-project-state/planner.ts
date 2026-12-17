@@ -115,6 +115,7 @@ export function currentPlannerPlan(
     return empty();
   const validationManifest = record(state.validation_manifest);
   const placementRequired = placementEnabled && validationManifest?.placement_required === true;
+  const splitRecommendations = record(validationManifest?.split_recommendations) ?? {};
   const plan = record(state.plan);
   const sourceSnapshot = ticketSnapshot(state.ticket_snapshot);
   if (
@@ -337,7 +338,21 @@ export function currentPlannerPlan(
     if (placementRequired && !excluded.has(key)) {
       const issue = originalByKey.get(key);
       const assignment = record(assignments[key]);
-      if (issue && requiresPlacement(issue)) {
+      const split = record(splitRecommendations[key]);
+      if (issue && split) {
+        const assigned = record(split.assignment)?.repos;
+        const liveRepos = labels(issue)
+          .filter(isPlanRepoLabel)
+          .map((label) => label.slice(5))
+          .sort();
+        if (
+          !Array.isArray(assigned) ||
+          JSON.stringify([...assigned].sort()) !== JSON.stringify(liveRepos) ||
+          assignment?.lane !== "human" ||
+          assignment.repository !== ""
+        )
+          valid = false;
+      } else if (issue && requiresPlacement(issue)) {
         const repos = labels(issue).filter(isPlanRepoLabel);
         if (repos.length !== 1 || repos[0] !== `repo:${assignment?.repository}`) valid = false;
       } else if (issue && labels(issue).includes(HUMAN_ONLY) && assignment?.lane !== "human") {
@@ -372,7 +387,7 @@ export function currentPlannerPlan(
     const noRepository =
       placementRequired &&
       original &&
-      !requiresPlacement(original) &&
+      (Object.hasOwn(splitRecommendations, ticketId) || !requiresPlacement(original)) &&
       item?.lane === "human" &&
       item.repository === "";
     if (
