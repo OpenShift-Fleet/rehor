@@ -247,13 +247,17 @@ def test_prepare_bridge_reuses_runner_config_sequence(
         assert "does not support LSP" not in caplog.text
 
 
-def test_runtime_allowlist_only_omits_known_unsupported_tool(monkeypatch):
+def test_runtime_allowlist_only_omits_known_unsupported_tool(monkeypatch, caplog):
     import bot.config as config
-    from bot.coordinator_bridge import _allowed_tools_for_runtime
+    from bot import coordinator_bridge
 
     monkeypatch.setattr(config, "ALLOWED_TOOLS", ["Read", "LSP", "UnknownFutureTool"])
-    assert _allowed_tools_for_runtime("opencode") == ["Read", "UnknownFutureTool"]
-    assert _allowed_tools_for_runtime("claude") == ["Read", "LSP", "UnknownFutureTool"]
+    monkeypatch.setattr(coordinator_bridge, "__name__", "__main__")
+    assert coordinator_bridge._allowed_tools_for_runtime("opencode") == ["Read", "UnknownFutureTool"]
+    assert coordinator_bridge._allowed_tools_for_runtime("claude") == ["Read", "LSP", "UnknownFutureTool"]
+    [warning] = caplog.records
+    assert warning.name == "bot.coordinator_bridge"
+    assert "does not support LSP" in warning.getMessage()
 
 
 def test_prepare_bridge_reports_resolved_cycle_model(tmp_path, monkeypatch):
