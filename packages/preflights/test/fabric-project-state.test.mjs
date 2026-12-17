@@ -749,18 +749,23 @@ test("Code Review fallback isolates unsupported and failed repositories", async 
   );
   assert.equal(released.open_pull_requests["RHCLOUD-4"][0].number, 4);
   assert.deepEqual(released.github_pr_errors, result.github_pr_errors);
+});
 
-  const required = await run({
-    ...status,
+test("a missing upstream for handed-off work does not block other PR lookups", async () => {
+  const githubReads = [];
+  const result = project(await run({
     children: [
-      ticket(4, {
-        status: { name: "Code Review" },
-        labels: ["phase:01", implementationLabel, "repo:broken"],
-      }),
+      ticket(4, { labels: ["phase:01", implementationLabel, "repo:entitlements-config"] }),
+      ticket(5, { labels: ["phase:01", implementationLabel, "repo:demo"] }),
     ],
+    pulls: [pr(5, "[RHCLOUD-5] Review")],
+    githubReads,
+  }));
+  assert.deepEqual(result.github_pr_errors, {
+    "entitlements-config": "Missing or unsupported upstream for handed-off repo entitlements-config",
   });
-  assert.equal(required.status, "error");
-  assert.match(required.content, /unsupported upstream for handed-off repo broken/);
+  assert.equal(result.open_pull_requests["RHCLOUD-5"][0].number, 5);
+  assert.deepEqual(githubReads, ["/service/github/repos/org/demo/pulls"]);
 });
 
 test("a Code Review child with any explicit out-of-scope repo gets no PR lookup", async () => {

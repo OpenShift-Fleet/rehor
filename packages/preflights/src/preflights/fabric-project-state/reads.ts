@@ -228,14 +228,15 @@ export function createProjectReads(proxy: ProxyWiring) {
       const match = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?$/.exec(
         upstream,
       );
+      if (!match || match.slice(1).some((part) => part === "." || part === "..")) {
+        errors.set(
+          name,
+          `Missing or unsupported upstream for ${required ? "handed-off " : ""}repo ${name || "(empty label)"}`,
+        );
+        continue;
+      }
       let prs: PullRequest[];
       try {
-        if (!match)
-          throw new Error(
-            `Missing or unsupported upstream for ${required ? "handed-off " : ""}repo ${name || "(empty label)"}`,
-          );
-        if (match.slice(1).some((part) => part === "." || part === ".."))
-          throw new Error("Invalid GitHub upstream path");
         const repo = `${match[1]}/${match[2]}`;
         let pending = prCache.get(repo);
         if (!pending) {
