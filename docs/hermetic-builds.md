@@ -81,7 +81,7 @@ artifacts and install tools from the hash-pinned requirements.
 | `go install kustomize@v5.7.1` | Still built from source with the patched toolchain; the module is pinned in `proxy/executor/tools.go` so the gomod prefetch includes it in the local module cache. |
 | `npm install --global @opencode/cli` | `dev-bot/opencode` npm root installs the arch-specific `@opencode/cli-linux-{x64,arm64}` packages with `--ignore-scripts`; the runtime stage selects its own arch and still verifies the exact version. |
 | `pip install uv` + `uv sync` | uv stays (image contract: e2e tool checks, entrypoint fallback) but is now pinned+hashed in `requirements-tools.txt`. The venv itself is built with `python3.12 -m venv` and installed from the hashed `requirements.txt` plus `pip install --no-deps .` — cachi2 has no uv support, and `uv sync` would resolve over the network. |
-| Python preset | pyenv and CPython 3.12.8 come from checksummed generic artifacts; pyenv builds from its local source cache. Pinned ruff/mypy and dependencies are prefetched from `requirements-python-tools.txt`. |
+| Python preset | pyenv, CPython 3.12.8, and the pip bootstrap are checksummed generic artifacts; pyenv builds from its local source cache. Pinned ruff/mypy and dependencies are prefetched from `requirements-python-tools.txt`. |
 | `presets/envs/{node,go,container-scan}` downloads | Prefetched via `artifacts.lock.yaml` (see `presets/lib/hermetic.sh`). |
 | `presets/envs/dev-proxy` Caddy build | Modules prefetched via the opt-in `gomod dev-bot/dev-proxy` entry; `GOTOOLCHAIN=local` keeps the goenv toolchain from downloading. |
 | `presets/install-buildah.sh` | Unchanged — `dnf` resolves from `rpms.lock.yaml`. |

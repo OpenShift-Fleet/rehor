@@ -8,8 +8,8 @@
 # the downloads, and updates the matching pins in the consuming scripts and
 # Dockerfile.runner. The weekly dependency-refresh workflow does the same and
 # opens a PR. tests/test_image_security.py verifies lock/consumer sync.
-# Manual by design: goenv's commit pin and the pyenv/CPython pins consumed by
-# the Python preset are updated with their version declarations.
+# Manual by design: goenv's commit pin, pyenv/CPython versions, and the
+# get-pip.py bootstrap are updated with their consumer declarations.
 ---
 metadata:
   version: "1.0"
@@ -52,6 +52,9 @@ artifacts:
   - download_url: https://www.python.org/ftp/python/3.12.8/Python-3.12.8.tar.xz
     checksum: sha256:c909157bb25ec114e5869124cc2a9c4a4d4c1e957ca4ff553f1edc692101154e
     filename: Python-3.12.8.tar.xz
+  - download_url: https://bootstrap.pypa.io/get-pip.py
+    checksum: sha256:5e94c07a6edd97b0253953e677990add4f01a9ae5a56ee3ff00fbfa17156985f
+    filename: get-pip.py
   - download_url: https://dl.google.com/go/go1.26.10.linux-amd64.tar.gz
     checksum: sha256:ccfe7ae822d2c2f41f4fe7c956199967a4dac22d0ee0d2b2bfdb440aab3b20c5
     filename: go1.26.10.linux-amd64.tar.gz

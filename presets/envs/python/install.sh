@@ -67,8 +67,10 @@ PROFILE
 PYENV_PYTHON="$(pyenv prefix)/bin/python"
 if ! "$PYENV_PYTHON" -m pip --version &>/dev/null; then
     if is_hermetic; then
-        # ensurepip ships with CPython source and does not require network.
-        "$PYENV_PYTHON" -m ensurepip --upgrade --default-pip
+        # get-pip embeds bootstrap pip; Cachi2 exposes the pinned pip wheel from
+        # the local file index. Install the remaining tools with hash checking.
+        "$PYENV_PYTHON" "$(hermetic_artifact get-pip.py)" \
+            --no-index --no-deps pip==26.3.1
     else
         "$PYENV_PYTHON" -c "import urllib.request; urllib.request.urlretrieve('https://bootstrap.pypa.io/get-pip.py', '/tmp/get-pip.py')"
         "$PYENV_PYTHON" /tmp/get-pip.py

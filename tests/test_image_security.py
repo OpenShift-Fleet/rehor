@@ -51,6 +51,7 @@ def test_python_preset_tools_are_pinned_and_prefetched():
     source_pins = dict(
         re.findall(r"^([A-Za-z0-9_.-]+)==([^\s]+)$", (ROOT / "requirements-python-tools.in").read_text(), re.M)
     )
+    assert source_pins.pop("pip") == "26.3.1"
     assert source_pins == {name: locked_packages[name] for name in source_pins}
     assert {"mypy", "ruff"} <= source_pins.keys()
 
@@ -98,10 +99,12 @@ def test_hermetic_artifact_pins_match_artifacts_lock():
     for url, filename in entries:
         version = update_artifacts.url_version(url)
         if version is None:
-            # goenv-style pinned commit: the pin is the hash in the filename
-            pin = re.match(r"goenv-(\w+)\.tar\.gz", filename)
-            assert pin, f"versioned-looking artifact without a pin: {filename}"
-            assert pin.group(1) in (ROOT / "presets/envs/go/install.sh").read_text()
+            # Pinned sources/bootstrap artifacts have no version in their URL;
+            # require an explicit consumer reference to the locked filename.
+            consumers = update_artifacts.consumers_for(filename)
+            assert consumers, f"no consumer pin mapped for {filename} — update CONSUMERS"
+            for path in consumers:
+                assert filename in path.read_text(), f"{filename} missing from {path.relative_to(ROOT)}"
             continue
         consumers = update_artifacts.consumers_for(filename)
         assert consumers, f"no consumer pin mapped for {filename} — update CONSUMERS in scripts/update-artifacts.py"

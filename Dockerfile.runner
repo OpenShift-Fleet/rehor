@@ -22,7 +22,7 @@
 #   requirements-build.txt  — image-build-time Python tools, hashed
 #   requirements-python-tools.txt — Python preset tools, hashed
 #   artifacts.lock.yaml     — hermeto generic fetcher: tini/bubblewrap/Go/Node/
-#                             pyenv/CPython/golangci-lint/grype archives, checksummed
+#                             pyenv/CPython/get-pip/golangci-lint/grype archives, checksummed
 #   rpms.in.yaml/.lock.yaml — dnf packages resolved for the UBI9 runtime stage
 # Instance repositories enable this with a prefetch-input of:
 #   [{"type":"gomod","path":"dev-bot/proxy/executor"},
