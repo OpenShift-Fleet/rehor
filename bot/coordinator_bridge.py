@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 PROTOCOL_VERSION = 1
+logger = logging.getLogger("bot.coordinator_bridge")
 
 
 class BridgeError(ValueError):
@@ -236,7 +237,7 @@ def _allowed_tools_for_runtime(runtime: str) -> list[str]:
     tools = []
     for tool in ALLOWED_TOOLS:
         if tool == "LSP":
-            logging.getLogger(__name__).warning(
+            logger.warning(
                 "OpenCode V2.1.2 does not support LSP; omitting shared ALLOWED_TOOLS grant "
                 "(no language servers, LSP tools, or diagnostics; use lint/typecheck commands)",
             )
@@ -364,10 +365,10 @@ def main() -> int:
         sys.stdout.write("\n")
         return 0
     except (BridgeError, json.JSONDecodeError, OSError) as exc:
-        logging.getLogger("bot.coordinator_bridge").error("coordinator bridge failed: %s", exc)
+        logger.error("coordinator bridge failed: %s", exc)
         return 2
     except Exception as exc:  # pragma: no cover - defensive process boundary
-        logging.getLogger("bot.coordinator_bridge").error("coordinator bridge crashed: %s", exc)
+        logger.error("coordinator bridge crashed: %s", exc)
         return 1
 
 
