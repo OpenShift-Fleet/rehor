@@ -7,7 +7,7 @@ require github.com/caddyserver/caddy/v2 v2.11.5
 require (
 	github.com/RedHatInsights/frontend-development-proxy/rh_identity_transform v0.0.0-20260812145503-44d40fbce00e
 	github.com/caddyserver/cache-handler v0.17.0
-	github.com/caddyserver/transform-encoder v0.0.0-20260423033309-ba4124974830
+	github.com/caddyserver/transform-encoder v0.0.0-20261214190648-aa38ba9fac31
 )
 
 require (
@@ -31,7 +31,7 @@ require (
 	github.com/aryann/difflib v0.0.0-20210328193216-ff5ff6dc229b // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/bits-and-blooms/bitset v1.25.0 // indirect
-	github.com/buger/jsonparser v1.6.1 // indirect
+	github.com/buger/jsonparser v1.7.0 // indirect
 	github.com/caddyserver/certmagic v0.25.6 // indirect
 	github.com/caddyserver/zerossl v0.1.6 // indirect
 	github.com/ccoveille/go-safecast/v2 v2.0.1 // indirect
