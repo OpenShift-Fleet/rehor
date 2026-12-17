@@ -401,7 +401,8 @@ export function currentPlannerPlan(
       break;
     }
     const source = record(sourceSnapshot[ticketId]);
-    const delegation = delegatedImplementation(repos, item.repository);
+    const route = delegatedImplementation(repos, item.repository);
+    const delegation = route?.team_id === source?.team_id ? route : undefined;
     if (item.lane === "agent" && (delegation || (placementRequired && item.agent !== undefined))) {
       const savedRoutes = record(validationManifest?.delegated_implementations);
       const saved =
@@ -410,8 +411,7 @@ export function currentPlannerPlan(
           : undefined;
       if (
         !delegation ||
-        source?.team_id !== delegation.team_id ||
-        source.assignee ||
+        source?.assignee ||
         item.agent !== delegation.agent ||
         saved?.agent !== delegation.agent ||
         saved.team_id !== delegation.team_id ||
