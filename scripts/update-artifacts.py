@@ -9,7 +9,8 @@ Version sources, chosen by the artifact URL:
   github.com/<owner>/<repo>/releases/...  GitHub releases/latest API
   nodejs.org/dist/vMAJOR/...              nodejs.org/dist/index.json (stays on MAJOR)
   dl.google.com/go/goMAJOR.MINOR...       go.dev/dl JSON (stays on MAJOR.MINOR)
-  codeload.github.com/... (goenv)         skipped: pinned commit, bump by hand
+  codeload.github.com/... (goenv, pyenv)  skipped: pinned source, bump by hand
+  python.org/ftp/python/...               skipped: pin CPython source by hand
 
 Consumer pins — files that must contain the same version literal as the lock
 entry — are listed in CONSUMERS below. tests/test_image_security.py verifies
@@ -40,6 +41,8 @@ CONSUMERS = {
     "nvm-": ["presets/envs/node/install.sh"],
     "node-v": ["presets/envs/node/install.sh"],
     "go1.": ["Dockerfile.runner", "presets/envs/go/install.sh"],
+    "pyenv-": ["presets/envs/python/install.sh"],
+    "Python-": ["presets/envs/python/install.sh"],
     "golangci-lint-": ["presets/envs/go/install.sh"],
     "grype_": ["presets/envs/container-scan/install.sh"],
 }

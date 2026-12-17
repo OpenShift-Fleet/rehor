@@ -13,6 +13,14 @@ packages:
   - make
   - sqlite-devel
   - libcap-devel
+  - patch
+  - zlib-devel
+  - bzip2-devel
+  - openssl-devel
+  - libffi-devel
+  - ncurses-devel
+  - xz-devel
+  - xz
   - buildah
   - fuse-overlayfs
 contentOrigin:

@@ -8,7 +8,8 @@
 # the downloads, and updates the matching pins in the consuming scripts and
 # Dockerfile.runner. The weekly dependency-refresh workflow does the same and
 # opens a PR. tests/test_image_security.py verifies lock/consumer sync.
-# Manual by design: the goenv commit pin (rolling master is not a release).
+# Manual by design: goenv's commit pin and the pyenv/CPython pins consumed by
+# the Python preset are updated with their version declarations.
 ---
 metadata:
   version: "1.0"
@@ -43,6 +44,14 @@ artifacts:
   - download_url: https://codeload.github.com/go-nv/goenv/tar.gz/951fa395e28a3d536ec3a48f3acedf7691000064
     checksum: sha256:c641d5462d8314f7fa65e3b155d3596236a7109e63121151cf679385f3f64eb6
     filename: goenv-951fa39.tar.gz
+  # pyenv and CPython source (presets/envs/python). Versions are prebuilt into
+  # the image so sandbox users can switch among bundled interpreters at runtime.
+  - download_url: https://codeload.github.com/pyenv/pyenv/tar.gz/refs/tags/v2.9.1
+    checksum: sha256:aaf864123fb94b64913a71cf79e9e0e3a9cdd26a349ab1cbb5b6b0c4e5716e15
+    filename: pyenv-2.9.1.tar.gz
+  - download_url: https://www.python.org/ftp/python/3.12.8/Python-3.12.8.tar.xz
+    checksum: sha256:c909157bb25ec114e5869124cc2a9c4a4d4c1e957ca4ff553f1edc692101154e
+    filename: Python-3.12.8.tar.xz
   - download_url: https://dl.google.com/go/go1.26.10.linux-amd64.tar.gz
     checksum: sha256:ccfe7ae822d2c2f41f4fe7c956199967a4dac22d0ee0d2b2bfdb440aab3b20c5
     filename: go1.26.10.linux-amd64.tar.gz

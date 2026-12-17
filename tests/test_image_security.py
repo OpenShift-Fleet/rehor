@@ -52,6 +52,37 @@ def test_frozen_image_dependencies_have_security_fixes(lockfile):
         assert Version(packages[name]) >= Version(floor), f"{lockfile}: {name} must be >= {floor}"
 
 
+def test_python_preset_tools_are_pinned_and_prefetched():
+    lock = tomllib.loads((ROOT / "uv.lock").read_text())
+    locked_packages = {package["name"]: package["version"] for package in lock["package"]}
+    source_pins = dict(
+        re.findall(r"^([A-Za-z0-9_.-]+)==([^\s]+)$", (ROOT / "requirements-python-tools.in").read_text(), re.M)
+    )
+    assert source_pins == {name: locked_packages[name] for name in source_pins}
+    assert {"mypy", "ruff"} <= source_pins.keys()
+
+    requirements = (ROOT / "requirements-python-tools.txt").read_text().splitlines()
+    package_lines = [
+        index for index, line in enumerate(requirements) if "==" in line and not line.lstrip().startswith("#")
+    ]
+    assert package_lines
+    for index in package_lines:
+        assert requirements[index].rstrip().endswith("\\"), requirements[index]
+        assert requirements[index + 1].lstrip().startswith("--hash=sha256:"), requirements[index]
+
+    installer = (ROOT / "presets/envs/python/install.sh").read_text()
+    dockerfile = (ROOT / "Dockerfile.runner").read_text()
+    prefetch_docs = (ROOT / "docs/hermetic-builds.md").read_text()
+    assert 'pyenv global "${DEFAULT}"' in installer
+    assert "PYTHON_BUILD_CACHE_PATH" in installer
+    assert "hermetic_artifact pyenv-2.9.1.tar.gz" in installer
+    assert "Python-${version}.tar.xz" in installer
+    assert '"$PYENV_PYTHON" -m pip install --require-hashes --no-deps' in installer
+    assert ". /cachi2/cachi2.env" in installer
+    assert "COPY dev-bot/requirements-python-tools.txt /tmp/requirements-python-tools.txt" in dockerfile
+    assert '"requirements-python-tools.txt"' in prefetch_docs
+
+
 def test_runner_builds_kustomize_with_current_go_toolchain():
     recipe = (ROOT / "Dockerfile.runner").read_text()
     assert "go build -o /tmp/kustomize sigs.k8s.io/kustomize/kustomize/v5" in recipe

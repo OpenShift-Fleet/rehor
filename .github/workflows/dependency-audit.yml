@@ -6,6 +6,9 @@ on:
       - 'pyproject.toml'
       - 'uv.lock'
       - 'requirements.txt'
+      - 'requirements-python-tools.in'
+      - 'requirements-python-tools.txt'
+      - 'presets/envs/python/**'
       - 'proxy/executor/go.mod'
       - 'proxy/executor/go.sum'
       - 'dashboard/package-lock.json'
@@ -25,6 +28,9 @@ on:
       - 'pyproject.toml'
       - 'uv.lock'
       - 'requirements.txt'
+      - 'requirements-python-tools.in'
+      - 'requirements-python-tools.txt'
+      - 'presets/envs/python/**'
       - 'proxy/executor/go.mod'
       - 'proxy/executor/go.sum'
       - 'dashboard/package-lock.json'
@@ -67,6 +73,9 @@ jobs:
 
       - name: Check requirements.txt export drift
         run: make requirements-check
+
+      - name: Check Python preset tools lockfile drift
+        run: make requirements-python-tools-check
 
       - name: Run pip-audit
         run: |

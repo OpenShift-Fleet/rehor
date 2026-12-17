@@ -30,7 +30,7 @@ the repository root):
     - name: prefetch-input
       value: '[ {"type":"gomod","path":"dev-bot/proxy/executor"},
                 {"type":"pip","path":"dev-bot",
-                 "requirements_files":["requirements.txt","requirements-tools.txt"],
+                 "requirements_files":["requirements.txt","requirements-tools.txt","requirements-python-tools.txt"],
                  "requirements_build_files":["requirements-build.txt"],"binary":{}},
                 {"type":"npm","path":"dev-bot/coordinator"},
                 {"type":"npm","path":"dev-bot/opencode"},
@@ -45,10 +45,10 @@ would have to compile from source inside the build.)
 | Entry | What it prefetches |
 | --- | --- |
 | `gomod dev-bot/proxy/executor` | executor client deps **and kustomize v5.7.1** (pinned in `proxy/executor/tools.go`) |
-| `pip dev-bot` (`allow_binary`) | bot runtime deps (`requirements.txt`), the uv runtime tool (`requirements-tools.txt`), and image-build-time tools (`requirements-build.txt`) |
+| `pip dev-bot` (`allow_binary`) | bot runtime deps (`requirements.txt`), uv (`requirements-tools.txt`), Python preset tools (`requirements-python-tools.txt`), and image-build-time tools (`requirements-build.txt`) |
 | `npm dev-bot/coordinator` | coordinator bundle dependencies |
 | `npm dev-bot/opencode` | OpenCode CLI native binaries, both architectures |
-| `generic dev-bot` | tini, bubblewrap source, nvm, Node.js, goenv, Go toolchains, golangci-lint, grype (`artifacts.lock.yaml`) |
+| `generic dev-bot` | tini, bubblewrap source, nvm, Node.js, goenv/Go, pyenv/CPython, golangci-lint, grype (`artifacts.lock.yaml`) |
 | `rpm dev-bot` | every `dnf install` of the runtime stage and the container-scan preset (`rpms.lock.yaml`) |
 
 Instances using the **dev-proxy** preset must additionally declare:
@@ -64,9 +64,10 @@ Use a `prefetch-dependencies` task version that supports the `rpm` backend
 (≥ 0.10.0 injects the fetched `repos.d` so the build's `/etc/yum.repos.d`
 points at the local repositories).
 
-Non-hermetic builds are unaffected: local `docker/podman build -f
-dev-bot/Dockerfile.runner .` still works exactly as before — every hermetic
-path in the Dockerfile and presets has a network fallback.
+Non-hermetic builds remain supported: local `docker/podman build -f
+dev-bot/Dockerfile.runner .` retains network fallbacks. The Python preset uses
+pyenv in both modes; hermetic builds source pyenv and CPython from prefetched
+artifacts and install tools from the hash-pinned requirements.
 
 ## How each former network step is covered
 
@@ -80,6 +81,7 @@ path in the Dockerfile and presets has a network fallback.
 | `go install kustomize@v5.7.1` | Still built from source with the patched toolchain; the module is pinned in `proxy/executor/tools.go` so the gomod prefetch includes it in the local module cache. |
 | `npm install --global @opencode/cli` | `dev-bot/opencode` npm root installs the arch-specific `@opencode/cli-linux-{x64,arm64}` packages with `--ignore-scripts`; the runtime stage selects its own arch and still verifies the exact version. |
 | `pip install uv` + `uv sync` | uv stays (image contract: e2e tool checks, entrypoint fallback) but is now pinned+hashed in `requirements-tools.txt`. The venv itself is built with `python3.12 -m venv` and installed from the hashed `requirements.txt` plus `pip install --no-deps .` — cachi2 has no uv support, and `uv sync` would resolve over the network. |
+| Python preset | pyenv and CPython 3.12.8 come from checksummed generic artifacts; pyenv builds from its local source cache. Pinned ruff/mypy and dependencies are prefetched from `requirements-python-tools.txt`. |
 | `presets/envs/{node,go,container-scan}` downloads | Prefetched via `artifacts.lock.yaml` (see `presets/lib/hermetic.sh`). |
 | `presets/envs/dev-proxy` Caddy build | Modules prefetched via the opt-in `gomod dev-bot/dev-proxy` entry; `GOTOOLCHAIN=local` keeps the goenv toolchain from downloading. |
 | `presets/install-buildah.sh` | Unchanged — `dnf` resolves from `rpms.lock.yaml`. |
@@ -93,8 +95,6 @@ migrated:
 
 - **`browser`** — Playwright downloads the Chromium build from the Playwright
   CDN and installs `chrome-devtools-mcp@latest` (unpinned).
-- **`python`** — pyenv clones from GitHub and compiles Python from source;
-  `get-pip.py` bootstrap is also a live download.
 - **`patternfly-mcp`** — `npm install -g` of an unpinned package.
 - **Instance `setup.sh` with `dnf install`** — an instance-specific package
   set is outside the shared `rpms.lock.yaml`; such instances need their own
@@ -108,7 +108,7 @@ Mostly robots:
   master after this lands) regenerates everything that can rot and opens or
   updates a single PR: `rpms.lock.yaml` against the pinned UBI9 base,
   `artifacts.lock.yaml` pins + checksums against upstream releases, and
-  `requirements-build.txt` / `requirements-tools.txt`. It runs the pin-sync
+  `requirements-build.txt` / `requirements-tools.txt` / `requirements-python-tools.txt`. It runs the pin-sync
   test before opening the PR; PRs created with the default token don't
   trigger CI, which is why the check runs in the job itself. Merge the
   refresh PR when convenient — the drift jobs below keep anything stale loud
@@ -129,6 +129,10 @@ Manual, by design:
 - **goenv** — pinned to a commit; rolling master is not a release. Bump by
   hand: update the codeload URL + checksum and the pin in
   `presets/envs/go/install.sh`.
+- **pyenv and CPython** — pinned source archives and their consumer versions
+  must be updated together. Add each prebuilt interpreter to `PYTHONVERSIONS`
+  and `artifacts.lock.yaml`; runtime switching is limited to bundled versions
+  plus system Python.
 - **OpenCode** — the version is deliberately pinned to the release the
   coordinator bundle was integration-tested against. Bump in three places
   together: `opencode/package.json`, `opencode/package-lock.json`, and
@@ -136,7 +140,7 @@ Manual, by design:
 
 Local regeneration commands: `make rpm-lockfile`, `make artifacts-update`
 (`--check` via `make artifacts-update-check`), `make requirements-build`,
-`make requirements-tools`, `make requirements`.
+`make requirements-tools`, `make requirements-python-tools`, `make requirements`.
 
 ## Local end-to-end test
 
@@ -145,7 +149,7 @@ INSTANCE repository root, with dev-bot pointing at the branch under test:
 
 ```bash
 HERMETO=quay.io/konflux-ci/hermeto:0.63.0   # match the prefetch task's image
-INPUT='[{"type":"gomod","path":"dev-bot/proxy/executor"},{"type":"pip","path":"dev-bot","requirements_files":["requirements.txt","requirements-tools.txt"],"requirements_build_files":["requirements-build.txt"],"binary":{}},{"type":"npm","path":"dev-bot/coordinator"},{"type":"npm","path":"dev-bot/opencode"},{"type":"generic","path":"dev-bot"},{"type":"rpm","path":"dev-bot"}]'
+INPUT='[{"type":"gomod","path":"dev-bot/proxy/executor"},{"type":"pip","path":"dev-bot","requirements_files":["requirements.txt","requirements-tools.txt","requirements-python-tools.txt"],"requirements_build_files":["requirements-build.txt"],"binary":{}},{"type":"npm","path":"dev-bot/coordinator"},{"type":"npm","path":"dev-bot/opencode"},{"type":"generic","path":"dev-bot"},{"type":"rpm","path":"dev-bot"}]'
 mkdir -p ../hermeto-out/deps-root ../hermeto-out/cachi2-root
 
 # 1-3: prefetch, env file, and source injection (rewrites package-lock.json

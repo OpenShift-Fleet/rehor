@@ -1,4 +1,4 @@
-.PHONY: install run run-coordinator init dashboard costs costs-today costs-week seed-costs stop logs help memory-server memory-server-stop memory-dump memory-import memory-reset verify ts-verify ts-format coordinator-install coordinator-build coordinator-verify memory-verify precommit-install precommit-run prepush-install prepush-check verify-required-checks check-branch-protection container-verify container-e2e container-e2e-browser test-unit test-integration requirements requirements-check requirements-build requirements-tools artifacts-update artifacts-update-check rpm-lockfile rpm-lockfile-check
+.PHONY: install run run-coordinator init dashboard costs costs-today costs-week seed-costs stop logs help memory-server memory-server-stop memory-dump memory-import memory-reset verify ts-verify ts-format coordinator-install coordinator-build coordinator-verify memory-verify precommit-install precommit-run prepush-install prepush-check verify-required-checks check-branch-protection container-verify container-e2e container-e2e-browser test-unit test-integration requirements requirements-check requirements-build requirements-tools requirements-python-tools requirements-python-tools-check artifacts-update artifacts-update-check rpm-lockfile rpm-lockfile-check
 
 LABEL ?= hcc-ai-framework
 BIOME_VERSION ?= 2.5.12
@@ -33,6 +33,14 @@ requirements-build: ## Export hashed build-time Python tools (see target body fo
 
 requirements-tools: ## Export hashed runtime Python tools (uv — image contract)
 	printf 'uv\n' | uv pip compile - --generate-hashes --no-annotate -o requirements-tools.txt
+
+requirements-python-tools: ## Export hashed Python preset tools
+	uv pip compile requirements-python-tools.in --generate-hashes --no-annotate -o requirements-python-tools.txt
+
+requirements-python-tools-check: ## Fail if the Python preset tool lockfile drifts
+	@$(MAKE) --no-print-directory requirements-python-tools
+	@git diff --exit-code HEAD -- requirements-python-tools.txt \
+		|| { echo "requirements-python-tools.txt is out of date; run: make requirements-python-tools"; exit 1; }
 
 artifacts-update: ## Update artifacts.lock.yaml pins + checksums from upstream releases
 	python3 scripts/update-artifacts.py

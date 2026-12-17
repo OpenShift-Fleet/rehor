@@ -1,6 +1,6 @@
 name: python
 type: env
-description: Python via pyenv (version manager) + ruff + mypy — switch versions with pyenv install/global
+description: pyenv with Python 3.12.8 + ruff and mypy
 
 install: install.sh
 
