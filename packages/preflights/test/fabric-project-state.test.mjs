@@ -8,6 +8,7 @@ import {
   plannerTicketSnapshot,
   planSnapshot,
 } from "../dist/preflights/fabric-project-state/plan.js";
+import { currentPlannerPlan } from "../dist/preflights/fabric-project-state/planner.js";
 import { createPreflightRunContext } from "../dist/shared/run-context.js";
 
 const instanceId = "coordinator";
@@ -50,6 +51,47 @@ const adf = (type, value) => ({
   type: "doc",
   version: 1,
   content: [{ type, content: [{ type: "text", text: value }] }],
+});
+
+test("an approved refinement still matches after Jira auto-links a ticket reference", () => {
+  const original = ticket(3, { description: "Original scope", labels: ["repo:demo", "phase:01"] });
+  const document = plannerTaskDocument([original]);
+  Object.assign(document.data.plan.tickets[0], {
+    action: "refine",
+    summary: "Refined scope",
+    description: "See RHCLOUD-12.",
+  });
+  const issue = ticket(3, {
+    summary: "Refined scope",
+    description: {
+      type: "doc",
+      version: 1,
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "See " },
+            {
+              type: "text",
+              text: "RHCLOUD-12",
+              marks: [{ type: "link", attrs: { href: "https://jira.example/browse/RHCLOUD-12" } }],
+            },
+            { type: "text", text: "." },
+          ],
+        },
+      ],
+    },
+    labels: ["repo:demo", "phase:01"],
+  });
+  assert.equal(
+    currentPlannerPlan(document.data, control.key, [issue], teamFieldId, repos).current,
+    true,
+  );
+  issue.fields.description.content[0].content[1].text = "RHCLOUD-13";
+  assert.equal(
+    currentPlannerPlan(document.data, control.key, [issue], teamFieldId, repos).current,
+    false,
+  );
 });
 const approval = {
   id: "10",
@@ -102,6 +144,7 @@ async function run(options = {}) {
       fetch: async (url, init) => {
         const { pathname, searchParams } = new URL(url);
         if (pathname === "/mcp") {
+          if (init.method === "DELETE") return new Response(null, { status: 204 });
           const request = JSON.parse(init.body);
           if (request.method === "initialize")
             return Response.json(
@@ -119,6 +162,10 @@ async function run(options = {}) {
           if (request.method === "notifications/initialized")
             return new Response(null, { status: 202 });
           const { name, arguments: args } = request.params;
+          assert.ok(
+            ["task_document_list", "task_document_get"].includes(name),
+            "unexpected Memory tool",
+          );
           const docs = options.taskDocuments ?? {};
           const document = docs[args.external_key];
           const result =
@@ -523,6 +570,27 @@ const task = (snapshot_hash, options = {}) => ({
   ...options,
 });
 
+test("a later phase can start while unrelated earlier work is in progress", async () => {
+  const block = (key) => ({ type: { name: "Blocks" }, inwardIssue: { key } });
+  const first = ticket(3, { status: { name: "Release Pending" } });
+  const unrelated = ticket(4, { status: { name: "In Progress" } });
+  const ready = ticket(5, { labels: ["repo:demo", "phase:02"], issuelinks: [block(first.key)] });
+  const waiting = ticket(6, {
+    labels: ["repo:demo", "phase:02"],
+    issuelinks: [block(unrelated.key)],
+  });
+  const options = { children: [first, unrelated, ready, waiting] };
+  const result = project(await run(options));
+  assert.equal(result.current_phase, "phase:01");
+  assert.deepEqual(result.ready, [{ key: ready.key, repo_candidates: ["demo"] }]);
+  assert.ok(result.waiting.includes(waiting.key));
+
+  first.fields.issuelinks = [block(unrelated.key)];
+  const reopened = project(await run(options));
+  assert.deepEqual(reopened.ready, []);
+  assert.ok(reopened.waiting.includes(ready.key));
+});
+
 test("selects direct Epic scope, waits on external blockers, and observes PR-only changes", async () => {
   const first = project(await run());
   assert.equal(first.team_id, "team-1");
@@ -795,9 +863,34 @@ test("closed controls do not route work, add gaps, or appear in plan changes", a
     control: closedControl,
     myselfFailure: true,
     truncateComments: true,
-    memoryFailure: true,
   });
   assert.equal(skipped.status, "skip");
+});
+
+test("terminal Jira controls route archival for active and paused tasks without reading comments", async () => {
+  const options = { myselfFailure: true, truncateComments: true };
+  for (const status of ["in_progress", "paused", "archived"]) {
+    const closed = { ...control, fields: { ...control.fields, status: { name: "Closed" } } };
+    const result = await runPlacement([placementUser("120", "/coord plan")], {
+      ...options,
+      control: closed,
+      tasks: [task("old", { status })],
+    });
+    if (status === "archived") {
+      assert.equal(result.status, "skip");
+      continue;
+    }
+    assert.equal(result.status, "start");
+    assert.deepEqual(JSON.parse(result.content), { archive_closed: { control_key: control.key } });
+  }
+  const releasePending = {
+    ...control,
+    fields: { ...control.fields, status: { name: "Release Pending" } },
+  };
+  assert.equal(
+    (await run({ ...options, control: releasePending, tasks: [task("old")] })).status,
+    "skip",
+  );
 });
 
 test("plan changes and pending approvals are reported against stored plan metadata", async () => {
@@ -892,6 +985,34 @@ test("no-sprint unassigned placeholders can hand off while owned/status tickets 
   ]);
   assert.equal(result.plan_snapshot["RHCLOUD-4"].assignee, "");
   assert.equal(result.plan_snapshot["RHCLOUD-5"].assignee, "real-id");
+});
+
+test("a human reset preempts Planner and only fresh commands survive the receipt", async () => {
+  const old = plannerCommand("12", "/coord plan");
+  const reset = plannerCommand("14", "/coord reset");
+  const fresh = plannerCommand("15", "/coord plan after reset");
+  const completed = {
+    id: "16",
+    body: "COORDINATOR: Coordinator update - Reset\n\nCoordinator reset completed: 14",
+    author: ownComment.author,
+  };
+  const pending = await run({ comments: [old, reset, fresh] });
+  assert.deepEqual(JSON.parse(pending.content), {
+    reset: { control_key: control.key, request_comment_id: "14" },
+  });
+  const spoof = await run({ comments: [old, reset, { ...completed, author: approval.author }] });
+  assert.deepEqual(JSON.parse(spoof.content), JSON.parse(pending.content));
+  const after = await run({
+    comments: [old, reset, fresh, completed, plannerReceiptComment("17", "12")],
+  });
+  assert.deepEqual(JSON.parse(after.content), {
+    planner: { control_key: control.key, parent_key: parentKey, comment_id: "15" },
+  });
+  const paused = await run({
+    comments: [old, reset, fresh],
+    tasks: [task("", { status: "paused" })],
+  });
+  assert.equal(paused.status, "skip");
 });
 
 test("routed coordinator feedback trusts Jira authorship instead of copied bot markers", async () => {
@@ -2115,12 +2236,94 @@ test("paused and archived controls skip Jira feedback, planning, and placement",
   }
 });
 
+test("plan approvals wake the Coordinator without starting a Planner request", async () => {
+  const work = ticket(3, { labels: ["phase:01", "repo:demo"] });
+  const document = plannerTaskDocument([work]);
+  document.data.validation_manifest = { placement_required: true, control_team_id: "team-1" };
+  document.data.plan.tickets[0].routing = { lane: "agent", repository: "demo" };
+  const options = {
+    children: [work],
+    taskDocuments: { [control.key]: document },
+    tasks: [task("previous-snapshot")],
+  };
+  for (const text of ["/coord plan approve all", "/coord plan approve D1,D2"]) {
+    const result = project(await runPlacement([placementUser("120", text)], options));
+    assert.equal(result.new_comments[0].body, text);
+  }
+});
+
+test("a published plan and Jira snapshot changes do not start a scan without new human feedback", async () => {
+  const work = ticket(3, { labels: ["phase:01", "repo:demo"] });
+  const document = plannerTaskDocument([work]);
+  document.data.validation_manifest = { placement_required: true, control_team_id: "team-1" };
+  document.data.plan.tickets[0].routing = { lane: "agent", repository: "demo" };
+  const request = placementUser("12", "/coord plan");
+  document.data.publication_input = "a".repeat(64);
+  const publication = plannerReceiptComment("20", request.id);
+  publication.body = publication.body.replace(
+    "Planner request comment:",
+    `Planner publication input: ${document.data.publication_input}\nPlanner request comment:`,
+  );
+  const githubReads = [];
+  const stored = task(undefined, { metadata: { last_step: "plan_published" } });
+  const options = {
+    children: [work],
+    taskDocuments: { [control.key]: document },
+    tasks: [stored],
+    githubReads,
+  };
+  assert.equal((await runPlacement([request, publication], options)).status, "skip");
+  const changed = ticket(3, {
+    labels: work.fields.labels,
+    summary: "Changed implementation scope",
+  });
+  assert.equal(
+    (await runPlacement([request, publication], { ...options, children: [changed] })).status,
+    "skip",
+  );
+  assert.deepEqual(githubReads, []);
+
+  const command = placementUser("120", "/coord plan approve all");
+  const comments = [request, publication, command];
+  const scan = project(await runPlacement(comments, options));
+  assert.equal(scan.new_comments[0].id, command.id);
+
+  // Merely recording a snapshot does not acknowledge a pending human request.
+  stored.metadata.snapshot_hash = scan.snapshot_hash;
+  assert.equal(project(await runPlacement(comments, options)).new_comments[0].id, command.id);
+  stored.metadata.processed_comment_ids = [command.id];
+  assert.equal((await runPlacement(comments, options)).status, "skip");
+});
+
+test("verified automatic placement resumes the original planner request", async () => {
+  const request = placementUser("100", "/coord plan");
+  const ready = placementReceipt("101", "placement-ready-100-100");
+  const requestPayload = { control_key: control.key, plan_comment_id: "100" };
+  assert.deepEqual(JSON.parse((await runPlacement([request])).content), {
+    placement: requestPayload,
+  });
+  const forged = { ...ready, author: approval.author };
+  assert.deepEqual(JSON.parse((await runPlacement([request, forged])).content), {
+    placement: requestPayload,
+  });
+  assert.deepEqual(JSON.parse((await runPlacement([request, ready])).content), {
+    planner: { control_key: control.key, comment_id: "100", parent_key: parentKey },
+  });
+
+  const stale = placementReceipt("102", "placement-result-100-100");
+  assert.equal((await runPlacement([request, ready, stale])).status, "skip");
+  const check = placementUser("103", "/coord placement status");
+  assert.deepEqual(JSON.parse((await runPlacement([request, ready, stale, check])).content), {
+    placement: { ...requestPayload, request_comment_id: "103" },
+  });
+});
+
 test("placement gates the planner and uses the latest verified receipt for the latest command", async () => {
   const request = placementUser("100", "/coord plan Focus on rollout");
   const proposal = placementReceipt("101", "placement-proposal-100");
   const approve = placementUser("102", "/coord placement approve");
   const rejected = placementReceipt("103", "placement-result-100-102");
-  const check = placementUser("104", "Coordinator: /coord placement check\nThanks.");
+  const check = placementUser("104", "Coordinator: /coord placement status\nThanks.");
   const ready = placementReceipt("105", "placement-ready-100-104");
   const stale = placementReceipt("106", "placement-result-100-104");
   const plan = { control_key: control.key, plan_comment_id: "100" };
@@ -2128,7 +2331,7 @@ test("placement gates the planner and uses the latest verified receipt for the l
   assert.deepEqual(JSON.parse((await runPlacement([request, proposal, approve])).content), {
     placement: { ...plan, request_comment_id: "102" },
   });
-  project(await runPlacement([request, proposal, approve, rejected]));
+  assert.equal((await runPlacement([request, proposal, approve, rejected])).status, "skip");
   assert.deepEqual(
     JSON.parse((await runPlacement([request, proposal, approve, rejected, check])).content),
     {
@@ -2156,7 +2359,10 @@ test("placement gates the planner and uses the latest verified receipt for the l
       planner: { control_key: control.key, comment_id: "100", parent_key: parentKey },
     },
   );
-  project(await runPlacement([request, proposal, approve, rejected, check, ready, stale]));
+  assert.equal(
+    (await runPlacement([request, proposal, approve, rejected, check, ready, stale])).status,
+    "skip",
+  );
   const newCheck = placementUser("107", "/coord placement check");
   assert.deepEqual(
     JSON.parse(
@@ -2190,22 +2396,26 @@ test("placement ignores commands before the proposal, bot commands, and trailing
   project(await runPlacement([request, early, proposal, bot, invalid]));
 });
 
-test("waiting placement still assesses status and skips an unchanged control", async () => {
+test("waiting placement skips idle controls and wakes only for unanswered feedback", async () => {
   const request = placementUser("100", "/coord plan");
   const proposal = placementReceipt("101", "placement-proposal-100");
   const history = [request, proposal];
-  const waiting = project(await runPlacement(history));
-  assert.match(waiting.gaps.join("\n"), /no Coordinator Jira Team ID/);
-  assert.deepEqual(waiting.ready, []);
-  assert.deepEqual(waiting.new_comments, []);
-  const options = { tasks: [task(waiting.snapshot_hash)] };
-  assert.equal((await runPlacement(history, options)).status, "skip");
+  assert.equal((await runPlacement(history)).status, "skip");
   const status = placementUser("102", "/coord status");
-  const updated = project(await runPlacement([...history, status], options));
+  const resume = placementUser("103", "/coord plan continue");
+  const updated = project(await runPlacement([...history, status, resume]));
+  assert.match(updated.gaps.join("\n"), /no Coordinator Jira Team ID/);
+  assert.deepEqual(updated.ready, []);
   assert.deepEqual(
     updated.new_comments.map(({ id }) => id),
-    ["102"],
+    ["102", "103"],
   );
+  const reply = {
+    ...ownComment,
+    id: "103",
+    body: adf("paragraph", "Coordinator action: reply-102"),
+  };
+  assert.equal((await runPlacement([...history, status, reply])).status, "skip");
 });
 
 test("placement assesses child repositories and the saved Team without control labels", async () => {
@@ -2223,7 +2433,7 @@ test("placement assesses child repositories and the saved Team without control l
   document.data.validation_manifest = { placement_required: true, control_team_id: "team-1" };
   document.data.plan.tickets[1].routing.repository = "secondary";
   options.taskDocuments = { [control.key]: document };
-  const result = project(await runPlacement([], options));
+  const result = project(await runPlacement([placementUser("120", "/coord status")], options));
   assert.deepEqual(result.allowed_repos, ["demo", "secondary"]);
   assert.deepEqual(result.gaps, []);
   assert.equal(result.team_id, "team-1");
@@ -2231,9 +2441,25 @@ test("placement assesses child repositories and the saved Team without control l
   assert.deepEqual(result.ready, [{ key: primary.key, repo_candidates: ["demo"] }]);
   assert.match(result.blocked_tickets[0].reasons.join("\n"), /another Jira Team/);
 
+  for (const label of ["dev-bot-coordinator-test", "dev-bot-coordinator:needs-plan"]) {
+    const otherControl = ticket(6, { labels: [label] });
+    const filtered = project(
+      await runPlacement([placementUser("120", "/coord status")], {
+        ...options,
+        children: [...options.children, otherControl],
+      }),
+    );
+    assert.deepEqual(filtered.tickets, result.tickets);
+    assert.equal(filtered.planner_plan_current, true);
+    assert.deepEqual(filtered.gaps, []);
+  }
+
   const sibling = ticket(5, { labels: [controlLabel], [teamFieldId]: { id: "other-team" } });
   const duplicate = project(
-    await runPlacement([], { ...options, children: [...options.children, sibling] }),
+    await runPlacement([placementUser("120", "/coord status")], {
+      ...options,
+      children: [...options.children, sibling],
+    }),
   );
   assert.match(duplicate.gaps.join("\n"), /multiple same-Team control tickets/);
   assert.deepEqual(duplicate.ready, []);
@@ -2248,14 +2474,17 @@ test("placement assesses child repositories and the saved Team without control l
   ]) {
     const relabeled = { ...primary, fields: { ...primary.fields, labels } };
     const changed = project(
-      await runPlacement([], { ...options, children: [relabeled, external] }),
+      await runPlacement([placementUser("120", "/coord status")], {
+        ...options,
+        children: [relabeled, external],
+      }),
     );
     assert.equal(changed.planner_plan_current, false);
   }
 
   document.data.validation_manifest.control_team_id = "";
   const fallback = project(
-    await runPlacement([], {
+    await runPlacement([placementUser("120", "/coord status")], {
       ...options,
       control: ticket(2, {
         labels: [controlLabel],
@@ -2295,6 +2524,39 @@ test("placement retries an unreceipted operation after the window and offers a n
   assert.equal((await offered([...comments, { ...check, id: "813" }])).request_comment_id, "813");
 });
 
+test("retained administrative tickets stay outside readiness and phase checks", async () => {
+  const work = ticket(3, { labels: ["phase:01", "repo:demo"] });
+  const retained = ticket(4, { labels: ["dev-bot-needs-info"], [teamFieldId]: null });
+  const children = [work, retained];
+  const document = plannerTaskDocument(children);
+  document.data.validation_manifest = { placement_required: true, control_team_id: "team-1" };
+  document.data.plan.tickets[0].routing = { lane: "agent", repository: "demo" };
+  document.data.plan.tickets[1].action = "keep";
+  document.data.plan.tickets[1].routing = { lane: "excluded", reason: "Retained for reference." };
+  const options = {
+    children,
+    taskDocuments: { [control.key]: document },
+    tasks: [task("previous-snapshot")],
+  };
+  const result = project(await runPlacement([placementUser("120", "/coord status")], options));
+  assert.equal(result.planner_plan.current, true);
+  assert.deepEqual(result.planner_plan.excluded_ticket_keys, [retained.key]);
+  assert.deepEqual(result.gaps, []);
+  assert.deepEqual(result.ready, [{ key: work.key, repo_candidates: ["demo"] }]);
+  assert.deepEqual(
+    result.tickets.map(({ key }) => key),
+    [work.key],
+  );
+  assert.equal(result.planner_plan.assignments[retained.key], undefined);
+
+  document.data.plan.tickets[0].dependencies = [retained.key];
+  assert.equal(
+    project(await runPlacement([placementUser("120", "/coord status")], options)).planner_plan
+      .current,
+    false,
+  );
+});
+
 test("confirmed placement keeps completed and human-only children in a runnable plan", async () => {
   const completed = ticket(3, { status: { name: "Closed" }, labels: [], [teamFieldId]: null });
   const manual = ticket(4, { labels: ["phase:02", "dev-bot-human-only"], [teamFieldId]: null });
@@ -2312,7 +2574,7 @@ test("confirmed placement keeps completed and human-only children in a runnable 
     taskDocuments: { [control.key]: document },
     tasks: [task("previous-snapshot")],
   };
-  const result = project(await runPlacement([], options));
+  const result = project(await runPlacement([placementUser("120", "/coord status")], options));
   assert.equal(result.planner_plan.current, true);
   assert.deepEqual(result.gaps, []);
   assert.deepEqual(result.ready, [{ key: primary.key, repo_candidates: ["demo"] }]);
@@ -2322,6 +2584,180 @@ test("confirmed placement keeps completed and human-only children in a runnable 
   );
 
   manual.fields.labels.pop();
-  const stale = project(await runPlacement([], options));
+  const stale = project(await runPlacement([placementUser("120", "/coord status")], options));
   assert.equal(stale.planner_plan.current, false);
+});
+
+test("an open-only plan stays current with completed siblings, including old proposal labels", () => {
+  const open = ticket(3);
+  const closed = ticket(4, { status: { name: "Closed" }, labels: [] });
+  const released = ticket(5, {
+    status: { name: "Release Pending" },
+    labels: ["plan-ticket:P-1"],
+    description: "Coordinator proposal: RHCLOUD-2#19 P-1",
+  });
+  const document = plannerTaskDocument([open]);
+  document.data.plan.tickets.push({ id: "P-1", routing: { lane: "human", repository: "demo" } });
+  const live = [open, closed, released];
+
+  const current = () => currentPlannerPlan(document.data, control.key, live, teamFieldId, repos);
+  assert.equal(current().current, true);
+  assert.equal(Object.hasOwn(current().assignments, released.key), false);
+
+  released.fields.description = `Coordinator proposal: ${control.key}#20 P-1`;
+  assert.equal(current().current, true);
+  assert.equal(Object.hasOwn(current().assignments, released.key), true);
+
+  closed.fields.status.name = "New";
+  assert.equal(current().current, false);
+});
+
+test("work in review or assigned and in progress can block handoff without entering the plan", async () => {
+  const review = ticket(3, { status: { name: "Code Review" }, labels: [] });
+  const active = ticket(4, {
+    status: { name: "In Progress" },
+    assignee: { accountId: "implementer", displayName: "Implementer" },
+    labels: [],
+  });
+  const dependent = ticket(5, {
+    labels: ["phase:01", "repo:demo"],
+    issuelinks: [
+      { type: { name: "Blocks", inward: "is blocked by" }, inwardIssue: { key: active.key } },
+    ],
+  });
+  const children = [review, active, dependent];
+  const document = plannerTaskDocument([dependent]);
+  document.data.validation_manifest = { placement_required: true, control_team_id: "team-1" };
+  const options = {
+    children,
+    taskDocuments: { [control.key]: document },
+    tasks: [task("previous-snapshot")],
+  };
+
+  const result = project(await runPlacement([placementUser("120", "/coord status")], options));
+  assert.equal(result.planner_plan.current, true);
+  assert.deepEqual(result.gaps, []);
+  assert.deepEqual(result.waiting, [dependent.key]);
+  assert.deepEqual(result.ready, []);
+
+  active.fields.assignee = { displayName: "Unassigned" };
+  const unassigned = project(await runPlacement([placementUser("120", "/coord status")], options));
+  assert.equal(unassigned.planner_plan.current, true);
+  assert.deepEqual(unassigned.planner_plan.deferred_placement_keys, [active.key]);
+});
+
+test("partial placement ignores deferred tickets in the approval hash and continues handoff", async () => {
+  const verified = ticket(3, { labels: ["phase:01", "repo:demo", "dev-bot-agent-ready"] });
+  const deferred = ticket(4, { labels: [], [teamFieldId]: null });
+  const document = plannerTaskDocument([verified]);
+  document.data.validation_manifest = {
+    placement_required: true,
+    control_team_id: "team-1",
+    placement_teams: { demo: { "team-1": "Demo" } },
+    deferred_placement_keys: [deferred.key],
+  };
+  document.data.plan.tickets[0].routing.lane = "agent";
+  const options = {
+    children: [verified, deferred],
+    taskDocuments: { [control.key]: document },
+    tasks: [task("previous-snapshot")],
+  };
+  const status = [placementUser("120", "/coord plan continue")];
+  const partial = project(await runPlacement(status, options));
+  assert.equal(partial.planner_plan.current, true);
+  assert.deepEqual(partial.gaps, []);
+  assert.deepEqual(partial.ready, [{ key: verified.key, repo_candidates: ["demo"] }]);
+  assert.deepEqual(Object.keys(partial.plan_snapshot), [verified.key]);
+
+  deferred.fields[teamFieldId] = { id: "team-1" };
+  deferred.fields.labels = ["repo:demo"];
+  const newlyPlaced = project(await runPlacement(status, options));
+  assert.equal(newlyPlaced.planner_plan.current, true);
+  assert.equal(newlyPlaced.plan_snapshot_hash, partial.plan_snapshot_hash);
+  assert.deepEqual(newlyPlaced.ready, partial.ready);
+});
+
+test("a selected control Team scopes the plan and still checks other Teams' Jira blockers", async () => {
+  const scopedControl = {
+    ...placementControl,
+    fields: { ...placementControl.fields, [teamFieldId]: { id: "team-1" } },
+  };
+  const otherTeam = ticket(4, {
+    status: { name: "Release Pending" },
+    [teamFieldId]: { id: "team-2" },
+  });
+  const dependent = ticket(3, {
+    labels: ["phase:01", "repo:demo"],
+    issuelinks: [
+      { type: { name: "Blocks", inward: "is blocked by" }, inwardIssue: { key: otherTeam.key } },
+    ],
+  });
+  const unowned = ticket(5, { [teamFieldId]: null });
+  const document = plannerTaskDocument([dependent]);
+  document.data.validation_manifest = { placement_required: true, control_team_id: "team-1" };
+  const options = {
+    control: scopedControl,
+    children: [dependent, otherTeam, unowned],
+    taskDocuments: { [control.key]: document },
+    tasks: [task("previous-snapshot")],
+  };
+
+  const status = [placementUser("120", "/coord plan continue")];
+  const ready = project(await runPlacement(status, options));
+  assert.equal(ready.planner_plan.current, true);
+  assert.deepEqual(Object.keys(ready.plan_snapshot), [dependent.key]);
+  assert.deepEqual(ready.ready, [{ key: dependent.key, repo_candidates: ["demo"] }]);
+
+  otherTeam.fields.status.name = "In Progress";
+  const waiting = project(await runPlacement(status, options));
+  assert.deepEqual(waiting.waiting, [dependent.key]);
+  assert.deepEqual(waiting.ready, []);
+});
+
+test("an applied plan tolerates completed ticket edits while checking unfinished work", () => {
+  const finished = ticket(3);
+  const pending = ticket(4);
+  const children = [finished, pending];
+  const { data } = plannerTaskDocument(children);
+  const digest = planDigest({
+    input_snapshot_hash: data.input_snapshot_hash,
+    input_ticket_snapshot: data.ticket_snapshot,
+    ticket_assignments: Object.fromEntries(
+      children.map(({ key }) => [
+        key,
+        {
+          phase: "phase:01",
+          repository: "demo",
+          lane: "human",
+          dependencies: [],
+          criterion_ids: [],
+          definition_of_done: [],
+          touched_modules: [],
+        },
+      ]),
+    ),
+    plan_version: 1,
+    diff: [],
+    questions: [],
+    question_resolutions: [],
+    assumptions: [],
+    tickets: data.plan.tickets,
+  });
+  const receipts = [
+    { id: "21", botAuthor: true, body: `Coordinator plan application: 20 ${digest}` },
+    { id: "22", botAuthor: true, body: `Coordinator plan applied: ${digest} ${"a".repeat(64)}` },
+  ];
+  const current = (comments) =>
+    currentPlannerPlan(data, control.key, children, teamFieldId, repos, "", false, comments)
+      .current;
+
+  finished.fields.status.name = "Release Pending";
+  finished.fields.assignee = { accountId: "implementation-bot" };
+  finished.fields.summary = "Title updated after implementation";
+  assert.equal(current(receipts), true);
+  assert.equal(current(receipts.map((receipt) => ({ ...receipt, botAuthor: false }))), false);
+  assert.equal(current(receipts.slice(0, 1)), false);
+
+  pending.fields.summary = "Unapproved scope change";
+  assert.equal(current(receipts), false);
 });
