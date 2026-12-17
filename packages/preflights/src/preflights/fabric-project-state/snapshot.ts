@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { pyTruthy } from "../jira-common/shapes.js";
+import { stripCoordinatorUpdatesFromDescription } from "./coordinator-updates.js";
 import { mcpCustomField } from "./mcp.js";
 import {
   assertNumber,
@@ -465,7 +466,7 @@ export function fingerprint(
       .map((child) => ({
         key: keyOf(child),
         summary: field(child, "summary"),
-        description: field(child, "description"),
+        description: stripCoordinatorUpdatesFromDescription(field(child, "description")),
         status: statusName(child),
         team: teamId(child, teamFieldId),
         priority: field(child, "priority"),
