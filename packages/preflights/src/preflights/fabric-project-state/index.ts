@@ -40,6 +40,7 @@ import {
   parentKey,
   placementMarker,
   plannerReceipt,
+  REVIEW,
   type RecordData,
   record,
   requiresPlacement,
@@ -115,6 +116,7 @@ function planRoute(
   planner: PlannerRequest,
   comments: readonly CommentRecord[],
   placementRequired: boolean,
+  recoverAutomatic = false,
 ): PlanRoute | undefined {
   if (!placementRequired) return { planner };
   const requestId = planner.comment_id;
@@ -142,9 +144,33 @@ function planRoute(
     .reverse()
     .map(placementMarker)
     .find((marker) => marker === ready || marker === rejected);
-  if (result === ready) return { planner };
+  if (result === ready || (recoverAutomatic && !command && autoReady !== -1)) return { planner };
   if (result === rejected || !command) return undefined;
   return { placement: { ...placement, request_comment_id: command.id } };
+}
+
+async function routePlan(
+  ctx: PreflightRunContext,
+  planner: PlannerRequest,
+  comments: readonly CommentRecord[],
+  placementRequired: boolean,
+  hasTask: boolean,
+): Promise<PlanRoute | undefined> {
+  const route = planRoute(planner, comments, placementRequired);
+  if (route || !hasTask) return route;
+  const recovery = planRoute(planner, comments, placementRequired, true);
+  if (!recovery) return;
+  const document = await ctx.memory.getTaskDocument(
+    planner.control_key,
+    "coordinator-placement-v1",
+    {
+      scopeByInstance: true,
+      sourceType: "jira",
+    },
+  );
+  const draft = record(document?.data);
+  if (draft?.request === planner.comment_id && draft.accepted === false && draft.command === null)
+    return recovery;
 }
 
 // A run can fail before Jira or Bot Memory records its outcome.
@@ -438,6 +464,46 @@ function assess(
   };
 }
 
+function continuationProgress(
+  plan: PlannerPlan,
+  assessment: ReturnType<typeof assess>,
+  epicChildren: readonly RecordData[],
+): string | undefined {
+  if (!plan.current || !plan.applied || plan.questions?.length || assessment.gaps.length) return;
+  if (assessment.state !== "dev-bot-coordinator:active") return;
+  const issues = new Map(epicChildren.map((issue) => [issueKey(issue), issue]));
+  const ready = assessment.ready.filter(({ key }) => {
+    const issue = issues.get(key);
+    if (!issue || record(plan.assignments[key])?.lane !== "agent") return false;
+    const items = labels(issue);
+    return items.includes("dev-bot-agent-ready") && !items.includes("dev-bot-needs-info");
+  });
+  if (!ready.length) return;
+  const repos = new Set(ready.map(({ key }) => record(plan.assignments[key])?.repository));
+  const pending = ready.flatMap(({ key }) => linkedIssues(issues.get(key) ?? {}).blockers);
+  const prerequisites = new Set<string>();
+  for (let i = 0; i < pending.length; i++) {
+    const key = pending[i];
+    if (prerequisites.has(key)) continue;
+    prerequisites.add(key);
+    const issue = issues.get(key);
+    if (issue) pending.push(...linkedIssues(issue).blockers);
+  }
+  const milestones: Record<string, string> = {};
+  for (const [key, issue] of issues) {
+    const assignment = record(plan.assignments[key]);
+    if (
+      !prerequisites.has(key) &&
+      !(assignment?.lane === "agent" && repos.has(assignment.repository))
+    )
+      continue;
+    const status = statusName(issue).trim().toLowerCase();
+    if (COMPLETE.has(status)) milestones[key] = "complete";
+    else if (REVIEW.has(status)) milestones[key] = "review";
+  }
+  if (Object.keys(milestones).length) return planDigest({ plan: plan.comment_id, milestones });
+}
+
 export const fabricProjectState = definePreflight({
   id,
   input,
@@ -540,7 +606,8 @@ export const fabricProjectState = definePreflight({
         if (commentPlanActivity) continue;
         operation = `route planner request for ${issueKey(control)}`;
         const planner = pendingPlannerRequest(control, comments, controlLabel);
-        const route = planner && planRoute(planner, comments, params.placement_required);
+        const route =
+          planner && (await routePlan(ctx, planner, comments, params.placement_required, !!task));
         if (planner && route) {
           // Deliberate divergence from the legacy Python project_coordinator,
           // which routes a planner request before any memory read: when the
@@ -649,7 +716,7 @@ export const fabricProjectState = definePreflight({
               plannerDocument?.data,
             );
         if (planner) {
-          const route = planRoute(planner, comments, params.placement_required);
+          const route = await routePlan(ctx, planner, comments, params.placement_required, !!task);
           if (route) {
             const { waiting, onSandboxProvisioned } = requestRetry(
               ctx.instanceId,
@@ -693,14 +760,18 @@ export const fabricProjectState = definePreflight({
         });
       }
       const projects: RecordData[] = [];
+      const hasNewFeedback = controls.some(({ newComments }) => newComments.length > 0);
       for (const { control, comments, task, plannerDocument, newComments } of controls) {
         const controlKey = issueKey(control);
         operation = `assess Jira control ${controlKey}`;
         requireFields(control, ["summary", "description", "status", "parent", teamFieldId]);
         for (const name of ["summary", "description"]) assertSnapshotField(control, name);
-        // Placement and Planner requests were routed above. A Planner publication
-        // or a changed Jira/GitHub snapshot alone does not start a Coordinator run.
-        if (params.placement_required && newComments.length === 0) continue;
+        const automaticOnly = params.placement_required && newComments.length === 0;
+        if (
+          automaticOnly &&
+          (hasNewFeedback || !labels(control).includes("dev-bot-coordinator:active"))
+        )
+          continue;
 
         const jiraTeam = teamId(control, teamFieldId);
         const scopeTeam = params.placement_required ? jiraTeam : "";
@@ -720,6 +791,7 @@ export const fabricProjectState = definePreflight({
           throw new Error("Invalid coordinator task snapshot hash");
         const identity = { control_key: controlKey, team_id: team, team_field_id: teamFieldId };
         if (!parent) {
+          if (automaticOnly) continue;
           const snapshot_hash = fingerprint({}, control, [], teamFieldId, comments);
           if (previous !== snapshot_hash)
             projects.push({
@@ -739,9 +811,6 @@ export const fabricProjectState = definePreflight({
         if (!Object.keys(repoMap).length) throw new Error("Project repository map is unavailable");
         operation = `read Jira parent and children for ${controlKey}`;
         issueKey(parent);
-        const parentIssue = await reads.issue(parent, baseFields);
-        requireFields(parentIssue, baseFields);
-        for (const name of ["summary", "description"]) assertSnapshotField(parentIssue, name);
         const siblings = await reads.search(`parent = "${parent}" ORDER BY key ASC`, [
           ...baseFields,
           "parent",
@@ -827,6 +896,28 @@ export const fabricProjectState = definePreflight({
           assessment.gaps.push("Parent has multiple same-Team control tickets");
           assessment.ready = [];
         }
+        if (automaticOnly) {
+          const progressId = continuationProgress(planner_plan, assessment, epicChildren);
+          if (progressId && metadata?.auto_continue_progress !== progressId) {
+            return {
+              status: "start",
+              content: JSON.stringify({
+                auto_continue: {
+                  action: "auto-continue",
+                  control_key: controlKey,
+                  plan_comment_id: planner_plan.comment_id,
+                  progress_id: progressId,
+                },
+              }),
+              ...(botId ? { runnerContext: { verifiedJiraAccountId: botId } } : {}),
+            };
+          }
+          continue;
+        }
+        operation = `read Jira parent for ${controlKey}`;
+        const parentIssue = await reads.issue(parent, baseFields);
+        requireFields(parentIssue, baseFields);
+        for (const name of ["summary", "description"]) assertSnapshotField(parentIssue, name);
         operation = `read GitHub PR snapshot for ${controlKey}`;
         const pullRequests = await reads.prSnapshot(
           assessment.allowed_repos,

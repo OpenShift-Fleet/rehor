@@ -41,7 +41,18 @@ export const labels = (issue: RecordData): string[] => {
 };
 
 export const COMPLETE = new Set(["done", "closed", "resolved", "release pending"]);
-const REVIEW = new Set(["code review", "in review", "review"]);
+export const REVIEW = new Set(["code review", "in review", "review"]);
+export function isStartedAgentWork(issue: RecordData, assignment: RecordData | undefined): boolean {
+  const status = statusName(issue).trim().toLowerCase();
+  const items = labels(issue);
+  return (
+    assignment?.lane === "agent" &&
+    typeof assignment.phase === "string" &&
+    items.includes(assignment.phase) &&
+    items.includes("dev-bot-agent-ready") &&
+    (status === "in progress" || REVIEW.has(status))
+  );
+}
 export const isPlanningTicket = (issue: RecordData): boolean => {
   const status = statusName(issue).trim().toLowerCase();
   return (

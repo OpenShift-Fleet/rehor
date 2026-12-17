@@ -171,19 +171,19 @@ async function run(options = {}) {
             ["task_document_list", "task_document_get"].includes(name),
             "unexpected Memory tool",
           );
-          const docs = options.taskDocuments ?? {};
-          const document = docs[args.external_key];
+          const documents = [
+            options.taskDocuments?.[args.external_key],
+            options.placementDocuments?.[args.external_key],
+          ].filter(Boolean);
           const result =
             name === "task_document_list"
-              ? document
-                ? [{ id: 1, name: "planner-plan-v1", revision: 1 }]
-                : []
-              : document;
+              ? documents.map(({ id, name, revision }) => ({ id, name, revision }))
+              : documents.find((doc) => doc.name === args.name);
           // The real FastMCP wire shape for an empty list carries no text
           // content at all — only the wrapped structuredContent — so these
           // fixtures exercise the production path a task without documents
           // actually takes instead of masking client regressions.
-          const isEmptyList = name === "task_document_list" && !document;
+          const isEmptyList = name === "task_document_list" && !documents.length;
           return Response.json({
             jsonrpc: "2.0",
             id: request.id,
@@ -2344,6 +2344,113 @@ const placementControl = ticket(2, {
 });
 const runPlacement = (comments, options = {}) =>
   run({ params: { placement_required: true }, control: placementControl, comments, ...options });
+
+test("the Planner can recheck an automatic placement receipt after a blocked attempt", async () => {
+  const comments = [
+    placementUser("100", "/coord plan"),
+    placementReceipt("101", "placement-ready-100-100"),
+    placementReceipt("102", "placement-result-100-100"),
+  ];
+  const result = await runPlacement(comments, {
+    tasks: [task("previous-snapshot")],
+    placementDocuments: {
+      [control.key]: {
+        id: 5,
+        revision: 1,
+        name: "coordinator-placement-v1",
+        external_key: control.key,
+        source_type: "jira",
+        data: { request: "100", accepted: false, command: null },
+      },
+    },
+  });
+  assert.equal(result.status, "start", result.content);
+  assert.deepEqual(JSON.parse(result.content).planner, {
+    control_key: control.key,
+    parent_key: parentKey,
+    comment_id: "100",
+  });
+});
+
+test("approved work resumes after review or completion, once per progress signal", async () => {
+  const readyLabels = ["phase:01", "repo:demo", "dev-bot-agent-ready"];
+  const first = ticket(3, { labels: [...readyLabels, implementationLabel] });
+  const independent = ticket(4, { labels: readyLabels });
+  const dependent = ticket(5, {
+    labels: ["phase:02", "repo:demo", "dev-bot-agent-ready"],
+    issuelinks: [{ type: { inward: "is blocked by" }, inwardIssue: { key: first.key } }],
+  });
+  const children = [first, independent, dependent];
+  const document = plannerTaskDocument(children);
+  const data = document.data;
+  data.validation_manifest = { placement_required: true, control_team_id: "team-1" };
+  for (const item of data.plan.tickets) item.routing.lane = "agent";
+  data.plan.tickets[2].dependencies = [first.key];
+  const assignments = Object.fromEntries(
+    data.plan.tickets.map((item) => [
+      item.id,
+      {
+        phase: item.id === dependent.key ? "phase:02" : "phase:01",
+        repository: "demo",
+        lane: "agent",
+        dependencies: item.dependencies,
+        criterion_ids: item.criterion_ids ?? [],
+        definition_of_done: item.definition_of_done ?? [],
+        touched_modules: item.touched_modules ?? [],
+      },
+    ]),
+  );
+  const digest = planDigest({
+    input_snapshot_hash: data.input_snapshot_hash,
+    input_ticket_snapshot: data.ticket_snapshot,
+    ticket_assignments: assignments,
+    plan_version: data.plan_version,
+    diff: data.plan.diff ?? [],
+    questions: [],
+    question_resolutions: [],
+    assumptions: [],
+    tickets: data.plan.tickets,
+  });
+  const receipts = [
+    {
+      id: "21",
+      author: ownComment.author,
+      body: adf("paragraph", `Coordinator plan application: 20 ${digest}`),
+    },
+    {
+      id: "22",
+      author: ownComment.author,
+      body: adf("paragraph", `Coordinator plan applied: ${digest} ${"a".repeat(64)}`),
+    },
+  ];
+  const savedTask = task("previous-snapshot", { metadata: {} });
+  const githubReads = [];
+  const options = {
+    children,
+    taskDocuments: { [control.key]: document },
+    tasks: [savedTask],
+    githubReads,
+  };
+  first.fields.status = { name: "In Progress" };
+  first.fields.assignee = { accountId: "implementer" };
+  assert.equal((await runPlacement(receipts, options)).status, "skip");
+
+  first.fields.status = { name: "Code Review" };
+  assert.equal((await runPlacement(receipts.slice(0, 1), options)).status, "skip");
+  const review = await runPlacement(receipts, options);
+  assert.equal(review.status, "start", review.content);
+  const { auto_continue: continuation } = JSON.parse(review.content);
+  assert.equal(continuation.control_key, control.key);
+  assert.equal(continuation.plan_comment_id, "20");
+  savedTask.metadata.auto_continue_progress = continuation.progress_id;
+  assert.equal((await runPlacement(receipts, options)).status, "skip");
+
+  first.fields.status = { name: "Release Pending" };
+  const release = await runPlacement(receipts, options);
+  assert.equal(release.status, "start", release.content);
+  assert.notEqual(JSON.parse(release.content).auto_continue.progress_id, continuation.progress_id);
+  assert.deepEqual(githubReads, []);
+});
 
 test("paused and archived controls skip Jira feedback, planning, and placement", async () => {
   const request = placementUser("100", "/coord plan");
