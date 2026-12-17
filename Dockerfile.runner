@@ -20,15 +20,18 @@
 # the instance repository they live under dev-bot/):
 #   requirements.txt        — bot runtime Python deps, hashed (uv export)
 #   requirements-build.txt  — image-build-time Python tools, hashed
-#   requirements-python-tools.txt — Python preset tools, hashed
+#   presets/envs/python/requirements-python-tools.txt — Python preset tools, hashed
 #   artifacts.lock.yaml     — hermeto generic fetcher: tini/bubblewrap/Go/Node/
 #                             pyenv/CPython/get-pip/golangci-lint/grype archives, checksummed
 #   rpms.in.yaml/.lock.yaml — dnf packages resolved for the UBI9 runtime stage
 # Instance repositories enable this with a prefetch-input of:
 #   [{"type":"gomod","path":"dev-bot/proxy/executor"},
 #    {"type":"pip","path":"dev-bot",
-#     "requirements_files":["requirements.txt","requirements-tools.txt","requirements-python-tools.txt"],
-#     "requirements_build_files":["requirements-build.txt"],"binary":{}},
+#     "requirements_files":["requirements.txt","requirements-tools.txt"],
+#     "requirements_build_files":["requirements-build.txt"],"binary":{"arch":"x86_64,aarch64"}},
+#    {"type":"pip","path":"dev-bot/presets/envs/python",
+#     "requirements_files":["requirements-python-tools.txt"],"requirements_build_files":[],
+#     "binary":{"packages":"pip,ruff,mypy,ast-serialize,librt,mypy-extensions,pathspec,typing-extensions","arch":"x86_64,aarch64"}},
 #    {"type":"npm","path":"dev-bot/coordinator"},
 #    {"type":"npm","path":"dev-bot/opencode"},
 #    {"type":"generic","path":"dev-bot"},
@@ -237,7 +240,7 @@ COPY instance/ /home/botuser/app/instance/
 
 # Env presets — selective install based on instance.yaml envs list
 COPY dev-bot/presets/ presets/
-COPY dev-bot/requirements-python-tools.txt /tmp/requirements-python-tools.txt
+COPY dev-bot/presets/envs/python/requirements-python-tools.txt /tmp/requirements-python-tools.txt
 ARG GOVERSIONS="1.26.10 1.27.3"
 ENV GOVERSIONS="${GOVERSIONS}"
 ARG PYTHONVERSIONS="3.12.8"

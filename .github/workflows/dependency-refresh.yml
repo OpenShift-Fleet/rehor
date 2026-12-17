@@ -51,7 +51,7 @@ jobs:
 
             - rpms.lock.yaml regenerated against the pinned UBI9 base image
             - artifacts.lock.yaml pins + checksums moved to upstream releases
-            - requirements-build.txt / requirements-tools.txt / requirements-python-tools.txt re-resolved
+            - requirements-build.txt / requirements-tools.txt / presets/envs/python/requirements-python-tools.txt re-resolved
           body: |
             Weekly automated refresh of the hermetic-build lockfiles — see
             `docs/hermetic-builds.md` (Maintenance).

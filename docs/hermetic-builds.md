@@ -30,22 +30,29 @@ the repository root):
     - name: prefetch-input
       value: '[ {"type":"gomod","path":"dev-bot/proxy/executor"},
                 {"type":"pip","path":"dev-bot",
-                 "requirements_files":["requirements.txt","requirements-tools.txt","requirements-python-tools.txt"],
-                 "requirements_build_files":["requirements-build.txt"],"binary":{}},
+                 "requirements_files":["requirements.txt","requirements-tools.txt"],
+                 "requirements_build_files":["requirements-build.txt"],"binary":{"arch":"x86_64,aarch64"}},
+                {"type":"pip","path":"dev-bot/presets/envs/python",
+                 "requirements_files":["requirements-python-tools.txt"],"requirements_build_files":[],
+                 "binary":{"packages":"pip,ruff,mypy,ast-serialize,librt,mypy-extensions,pathspec,typing-extensions","arch":"x86_64,aarch64"}},
                 {"type":"npm","path":"dev-bot/coordinator"},
                 {"type":"npm","path":"dev-bot/opencode"},
                 {"type":"generic","path":"dev-bot"},
                 {"type":"rpm","path":"dev-bot"} ]'
 ```
 
-(`binary: {}` fetches wheels alongside sdists; the equivalent deprecated
-spelling is `"allow_binary": "true"`. Without it, packages like pydantic-core
-would have to compile from source inside the build.)
+Hermeto 0.63 fetches sdists alongside wheels when `binary.packages` is omitted.
+Ruff's sdist has an inconsistent Cargo lockfile, so the separate Python preset
+entry requests wheels only for every package in its lockfile. Keep its
+`packages` list in sync with that lockfile. Both entries request wheels for
+Linux x86_64 and aarch64; Hermeto's default is x86_64 only. Wheels remain
+hash-verified, but their compiled contents are not built from source.
 
 | Entry | What it prefetches |
 | --- | --- |
 | `gomod dev-bot/proxy/executor` | executor client deps **and kustomize v5.7.1** (pinned in `proxy/executor/tools.go`) |
-| `pip dev-bot` (`allow_binary`) | bot runtime deps (`requirements.txt`), uv (`requirements-tools.txt`), Python preset tools (`requirements-python-tools.txt`), and image-build-time tools (`requirements-build.txt`) |
+| `pip dev-bot` | bot runtime deps (`requirements.txt`), uv (`requirements-tools.txt`), and image-build-time tools (`requirements-build.txt`) |
+| `pip dev-bot/presets/envs/python` | Python preset tools (`requirements-python-tools.txt`), wheels only |
 | `npm dev-bot/coordinator` | coordinator bundle dependencies |
 | `npm dev-bot/opencode` | OpenCode CLI native binaries, both architectures |
 | `generic dev-bot` | tini, bubblewrap source, nvm, Node.js, goenv/Go, pyenv/CPython, golangci-lint, grype (`artifacts.lock.yaml`) |
@@ -108,7 +115,7 @@ Mostly robots:
   master after this lands) regenerates everything that can rot and opens or
   updates a single PR: `rpms.lock.yaml` against the pinned UBI9 base,
   `artifacts.lock.yaml` pins + checksums against upstream releases, and
-  `requirements-build.txt` / `requirements-tools.txt` / `requirements-python-tools.txt`. It runs the pin-sync
+  `requirements-build.txt` / `requirements-tools.txt` / `presets/envs/python/requirements-python-tools.txt`. It runs the pin-sync
   test before opening the PR; PRs created with the default token don't
   trigger CI, which is why the check runs in the job itself. Merge the
   refresh PR when convenient — the drift jobs below keep anything stale loud
@@ -149,7 +156,7 @@ INSTANCE repository root, with dev-bot pointing at the branch under test:
 
 ```bash
 HERMETO=quay.io/konflux-ci/hermeto:0.63.0   # match the prefetch task's image
-INPUT='[{"type":"gomod","path":"dev-bot/proxy/executor"},{"type":"pip","path":"dev-bot","requirements_files":["requirements.txt","requirements-tools.txt","requirements-python-tools.txt"],"requirements_build_files":["requirements-build.txt"],"binary":{}},{"type":"npm","path":"dev-bot/coordinator"},{"type":"npm","path":"dev-bot/opencode"},{"type":"generic","path":"dev-bot"},{"type":"rpm","path":"dev-bot"}]'
+INPUT='[{"type":"gomod","path":"dev-bot/proxy/executor"},{"type":"pip","path":"dev-bot","requirements_files":["requirements.txt","requirements-tools.txt"],"requirements_build_files":["requirements-build.txt"],"binary":{"arch":"x86_64,aarch64"}},{"type":"pip","path":"dev-bot/presets/envs/python","requirements_files":["requirements-python-tools.txt"],"requirements_build_files":[],"binary":{"packages":"pip,ruff,mypy,ast-serialize,librt,mypy-extensions,pathspec,typing-extensions","arch":"x86_64,aarch64"}},{"type":"npm","path":"dev-bot/coordinator"},{"type":"npm","path":"dev-bot/opencode"},{"type":"generic","path":"dev-bot"},{"type":"rpm","path":"dev-bot"}]'
 mkdir -p ../hermeto-out/deps-root ../hermeto-out/cachi2-root
 
 # 1-3: prefetch, env file, and source injection (rewrites package-lock.json
@@ -195,5 +202,5 @@ Notes:
   single-file mount of `cachi2.env` next to a differently-labeled directory
   fails with a confusing `Permission denied`. Mounting a directory containing
   `cachi2.env` at `/cachi2` (as above) avoids the whole class of problem.
-- hermeto ≥ 0.63 must accept the pip `binary` option; the equivalent
-  deprecated spelling is `allow_binary: true`.
+- Hermeto 0.63's pip `binary` filters are required. Do not replace the
+  preset entry with `allow_binary: true`: it also fetches the Ruff sdist.

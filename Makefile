@@ -35,12 +35,12 @@ requirements-tools: ## Export hashed runtime Python tools (uv — image contract
 	printf 'uv\n' | uv pip compile - --generate-hashes --no-annotate -o requirements-tools.txt
 
 requirements-python-tools: ## Export hashed Python preset tools
-	uv pip compile requirements-python-tools.in --generate-hashes --no-annotate -o requirements-python-tools.txt
+	uv pip compile requirements-python-tools.in --generate-hashes --no-annotate -o presets/envs/python/requirements-python-tools.txt
 
 requirements-python-tools-check: ## Fail if the Python preset tool lockfile drifts
 	@$(MAKE) --no-print-directory requirements-python-tools
-	@git diff --exit-code HEAD -- requirements-python-tools.txt \
-		|| { echo "requirements-python-tools.txt is out of date; run: make requirements-python-tools"; exit 1; }
+	@git diff --exit-code HEAD -- presets/envs/python/requirements-python-tools.txt \
+		|| { echo "Python preset requirements are out of date; run: make requirements-python-tools"; exit 1; }
 
 artifacts-update: ## Update artifacts.lock.yaml pins + checksums from upstream releases
 	python3 scripts/update-artifacts.py

@@ -6,11 +6,13 @@ TypeScript memory-server image is audited via npm audit and Trivy in
 """
 
 import importlib.util
+import json
 import re
 import tomllib
 from pathlib import Path
 
 import pytest
+from packaging.utils import canonicalize_name
 from packaging.version import Version
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -55,7 +57,7 @@ def test_python_preset_tools_are_pinned_and_prefetched():
     assert source_pins == {name: locked_packages[name] for name in source_pins}
     assert {"mypy", "ruff"} <= source_pins.keys()
 
-    requirements = (ROOT / "requirements-python-tools.txt").read_text().splitlines()
+    requirements = (ROOT / "presets/envs/python/requirements-python-tools.txt").read_text().splitlines()
     package_lines = [
         index for index, line in enumerate(requirements) if "==" in line and not line.lstrip().startswith("#")
     ]
@@ -73,8 +75,23 @@ def test_python_preset_tools_are_pinned_and_prefetched():
     assert "Python-${version}.tar.xz" in installer
     assert '"$PYENV_PYTHON" -m pip install --require-hashes --no-deps' in installer
     assert ". /cachi2/cachi2.env" in installer
-    assert "COPY dev-bot/requirements-python-tools.txt /tmp/requirements-python-tools.txt" in dockerfile
-    assert '"requirements-python-tools.txt"' in prefetch_docs
+    assert (
+        "COPY dev-bot/presets/envs/python/requirements-python-tools.txt /tmp/requirements-python-tools.txt"
+        in dockerfile
+    )
+    prefetch_input = json.loads(re.search(r"^INPUT='(.*)'$", prefetch_docs, re.M).group(1))
+    assert json.loads(re.search(r"value: '(\[.*?\])'", prefetch_docs, re.S).group(1)) == prefetch_input
+    pip_entries = {entry["path"]: entry for entry in prefetch_input if entry["type"] == "pip"}
+    main = pip_entries["dev-bot"]
+    assert main["requirements_files"] == ["requirements.txt", "requirements-tools.txt"]
+    assert main["requirements_build_files"] == ["requirements-build.txt"]
+    preset = pip_entries["dev-bot/presets/envs/python"]
+    assert preset["requirements_files"] == ["requirements-python-tools.txt"]
+    assert preset["requirements_build_files"] == []
+    assert {canonicalize_name(name) for name in preset["binary"]["packages"].split(",")} == {
+        canonicalize_name(requirements[index].split("==", 1)[0]) for index in package_lines
+    }
+    assert all(entry["binary"]["arch"] == "x86_64,aarch64" for entry in pip_entries.values())
 
 
 def test_runner_builds_kustomize_with_current_go_toolchain():

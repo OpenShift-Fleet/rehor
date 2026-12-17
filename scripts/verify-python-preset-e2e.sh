@@ -19,7 +19,7 @@ run_checks() {
     ln -sf /usr/bin/python3.12 /usr/bin/python3
     ln -sf /usr/bin/python3.12 /usr/bin/python
     pip3.12 install uv
-    cp "$REPO_ROOT/requirements-python-tools.txt" /tmp/requirements-python-tools.txt
+    cp "$REPO_ROOT/presets/envs/python/requirements-python-tools.txt" /tmp/requirements-python-tools.txt
     SYSTEM_PY=$(readlink -f /usr/bin/python3.12)
     echo "System python: $SYSTEM_PY"
 
