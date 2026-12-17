@@ -3,8 +3,10 @@ import { definePreflight } from "../../core/registry.js";
 import { thrownMessage } from "../../core/results.js";
 import { createBlockedRetry } from "../../shared/blocked-retry.js";
 import { isPausedTask } from "../../shared/memory-server.js";
+import type { ProjectReposMap } from "../../shared/repos.js";
 import type { PreflightRunContext } from "../../shared/run-context.js";
 import { pyTruthy } from "../jira-common/shapes.js";
+import { catalogLocation, readCatalogRepositories } from "./catalog.js";
 import {
   type IssueDelegations,
   implementationReleased,
@@ -59,6 +61,12 @@ const input = z.strictObject({
   /** Reoffer an unanswered planner request with recorded blockers after this interval. */
   blocked_retry_minutes: z.number().int().positive().optional(),
   placement_required: z.boolean().default(false),
+  repository_catalog: z
+    .string()
+    .refine((url) => catalogLocation(url) !== null, {
+      message: "Expected a GitLab shared agent catalog file URL",
+    })
+    .optional(),
 });
 
 const PHASE = /^phase:\d{2}$/;
@@ -439,6 +447,7 @@ export const fabricProjectState = definePreflight({
     let operation = "initialize gateway reads";
     try {
       const reads = createProjectReads(ctx.proxy);
+      let catalogRepos: ProjectReposMap | undefined;
       const { project, controlLabel, implementationLabel, teamFieldId } = params;
       const blockedRetry = createBlockedRetry(ctx.instanceId, id, params.blocked_retry_minutes);
       operation = "search Jira controls";
@@ -722,9 +731,13 @@ export const fabricProjectState = definePreflight({
           continue;
         }
 
+        if (params.repository_catalog && !catalogRepos) {
+          operation = "read shared repository catalog";
+          catalogRepos = await readCatalogRepositories(ctx.proxy, params.repository_catalog);
+        }
+        const repoMap = catalogRepos ?? ctx.repos;
+        if (!Object.keys(repoMap).length) throw new Error("Project repository map is unavailable");
         operation = `read Jira parent and children for ${controlKey}`;
-        if (!Object.keys(ctx.repos).length)
-          throw new Error("Project repository map is unavailable");
         issueKey(parent);
         const parentIssue = await reads.issue(parent, baseFields);
         requireFields(parentIssue, baseFields);
@@ -772,16 +785,13 @@ export const fabricProjectState = definePreflight({
           controlKey,
           children,
           teamFieldId,
-          ctx.repos,
+          repoMap,
           team,
           params.placement_required,
           comments,
         );
         const delegated = new Map(
-          children.map((issue) => [
-            issueKey(issue),
-            issueDelegation(issue, teamFieldId, ctx.repos),
-          ]),
+          children.map((issue) => [issueKey(issue), issueDelegation(issue, teamFieldId, repoMap)]),
         );
         const excluded = new Set(
           planner_plan.current && !planner_plan.questions?.length
@@ -792,7 +802,7 @@ export const fabricProjectState = definePreflight({
         const assessment = assess(
           control,
           executingChildren,
-          ctx.repos,
+          repoMap,
           params,
           team,
           teamFieldId,
@@ -822,7 +832,7 @@ export const fabricProjectState = definePreflight({
           assessment.allowed_repos,
           executingChildren,
           implementationLabel,
-          ctx.repos,
+          repoMap,
           delegated,
         );
         const snapshot_hash = fingerprint(
