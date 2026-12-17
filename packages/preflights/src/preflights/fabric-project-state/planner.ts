@@ -5,11 +5,15 @@
 
 import type { ProjectReposMap } from "../../shared/repos.js";
 import { delegatedImplementation } from "./delegated-implementation.js";
-import { planDigest, plannerTicketSnapshot } from "./plan.js";
+import { mcpDescription } from "./mcp.js";
+import { descriptionText, planDigest, plannerTicketSnapshot } from "./plan.js";
 import { issueKey } from "./reads.js";
 import {
+  COMPLETE,
   type CommentRecord,
+  field,
   HUMAN_ONLY,
+  isPlanningTicket,
   isPlanRepoLabel,
   keyOf,
   labels,
@@ -19,6 +23,8 @@ import {
   type RecordData,
   record,
   requiresPlacement,
+  statusName,
+  teamId,
 } from "./snapshot.js";
 
 const PHASE = /^phase:\d{2}$/;
@@ -27,6 +33,15 @@ const REMOVED_ID = /^[A-Z][A-Z0-9_]*-[1-9][0-9]*$/;
 const PLAN_TICKET_LABEL = "plan-ticket:";
 const COMMENT_ID = /^[1-9][0-9]*$/;
 const CONTROL_KEY = /^[A-Z][A-Z0-9_]*-[1-9][0-9]*$/;
+const JIRA_REFERENCE = /(?<![A-Za-z0-9_/-])([A-Z][A-Z0-9_]+-\d+(?:-\d+)*)(?![A-Za-z0-9_/-])/;
+
+function refinementSearchText(description: string): string {
+  // The Jira Markdown converter splits automatic issue links into their own
+  // nodes, and the MCP search response flattens them with line separators.
+  if (["\n", "`", "[", "*", "_", "<"].some((mark) => description.includes(mark)))
+    return description;
+  return description.split(JIRA_REFERENCE).filter(Boolean).join("\n").trim();
+}
 
 function ticketSnapshot(value: unknown): Record<string, RecordData> | undefined {
   const candidate = record(value);
@@ -52,6 +67,8 @@ export type PlannerPlan = {
   questions?: unknown[];
   assumptions?: unknown[];
   tickets?: RecordData[];
+  excluded_ticket_keys?: string[];
+  deferred_placement_keys?: string[];
   state_missing?: boolean;
   reinitialization_required?: boolean;
   reinitialization_action_id?: string;
@@ -69,6 +86,7 @@ export function currentPlannerPlan(
   repos: ProjectReposMap,
   controlTeamId = "",
   placementEnabled = false,
+  comments: readonly CommentRecord[] = [],
 ): PlannerPlan {
   const expected = new Set(children.map((issue) => issueKey(issue)));
   let currentHash = planDigest(plannerTicketSnapshot(children, teamFieldId));
@@ -97,6 +115,7 @@ export function currentPlannerPlan(
     return empty();
   const validationManifest = record(state.validation_manifest);
   const placementRequired = placementEnabled && validationManifest?.placement_required === true;
+  const splitRecommendations = record(validationManifest?.split_recommendations) ?? {};
   const plan = record(state.plan);
   const sourceSnapshot = ticketSnapshot(state.ticket_snapshot);
   if (
@@ -134,13 +153,32 @@ export function currentPlannerPlan(
     return phase;
   };
   const assignments: RecordData = {};
+  const excluded = new Set<string>();
   for (const ticket of planTickets) {
     const id = String(ticket.id ?? "");
     const routing = record(ticket.routing);
     if (!id || !routing) continue;
+    if (routing.lane === "excluded") {
+      if (
+        !expected.has(id) ||
+        ticket.action !== "keep" ||
+        !Array.isArray(ticket.criterion_ids) ||
+        ticket.criterion_ids.length !== 0 ||
+        !Array.isArray(ticket.dependencies) ||
+        ticket.dependencies.length !== 0 ||
+        ticket.parent_id ||
+        routing.repository != null ||
+        routing.agent != null ||
+        typeof routing.reason !== "string" ||
+        !routing.reason.trim()
+      )
+        return empty();
+      excluded.add(id);
+      continue;
+    }
     assignments[id] = {
       phase: `phase:${String(phaseOf(id)).padStart(2, "0")}`,
-      repository: placementRequired ? (routing.repository ?? "") : routing.repository,
+      repository: routing.repository ?? "",
       lane: routing.lane,
       ...(routing.lane === "agent" && routing.agent ? { agent: routing.agent } : {}),
       dependencies: Array.isArray(ticket.dependencies) ? ticket.dependencies.map(String) : [],
@@ -149,6 +187,26 @@ export function currentPlannerPlan(
       touched_modules: Array.isArray(ticket.touched_modules) ? ticket.touched_modules : [],
     };
   }
+  const appliedPlanDigest = planDigest({
+    input_snapshot_hash: state.input_snapshot_hash,
+    input_ticket_snapshot: sourceSnapshot,
+    ticket_assignments: assignments,
+    plan_version: state.plan_version,
+    diff: plan.diff ?? [],
+    questions: plan.questions ?? [],
+    question_resolutions: plan.question_resolutions ?? [],
+    assumptions: plan.assumptions ?? [],
+    tickets: planTickets,
+  });
+  const applicationMarker = `Coordinator plan application: ${state.published_comment_id} ${appliedPlanDigest}`;
+  const appliedMarker = new RegExp(`^Coordinator plan applied: ${appliedPlanDigest} [0-9a-f]{64}$`);
+  const botLines = new Set(
+    comments
+      .filter((comment) => comment.botAuthor === true)
+      .flatMap((comment) => comment.body.split(/\r?\n/)),
+  );
+  const applied =
+    botLines.has(applicationMarker) && [...botLines].some((line) => appliedMarker.test(line));
   const proposals = new Set(
     planTickets.map((ticket) => String(ticket.id ?? "")).filter((id) => PROPOSAL_ID.test(id)),
   );
@@ -158,23 +216,68 @@ export function currentPlannerPlan(
       .map((ticket) => String(ticket.id ?? ""))
       .filter((id) => REMOVED_ID.test(id)),
   );
+  const planningKeys = new Set(children.filter(isPlanningTicket).map(issueKey));
+  const placementTeams = record(validationManifest?.placement_teams);
+  const deferredAtDraft = new Set(
+    Array.isArray(validationManifest?.deferred_placement_keys)
+      ? validationManifest.deferred_placement_keys
+      : [],
+  );
+  const deferred = new Set<string>();
+  if (placementRequired) {
+    for (const child of children) {
+      const key = issueKey(child);
+      if (Object.hasOwn(sourceSnapshot, key)) continue;
+      if (deferredAtDraft.has(key)) {
+        deferred.add(key);
+        continue;
+      }
+      if (!planningKeys.has(key) || !requiresPlacement(child)) continue;
+      const repositories = labels(child).filter(isPlanRepoLabel);
+      const team = teamId(child, teamFieldId);
+      const repository = repositories[0]?.slice(5) ?? "";
+      if (
+        !team ||
+        repositories.length !== 1 ||
+        !Object.hasOwn(repos, repository) ||
+        (placementTeams && !Object.hasOwn(record(placementTeams[repository]) ?? {}, team))
+      )
+        deferred.add(key);
+    }
+  }
   const generated = new Map<string, string>();
   for (const child of children) {
+    const key = issueKey(child);
+    if (Object.hasOwn(sourceSnapshot, key) || deferred.has(key)) continue;
     for (const label of labels(child)) {
+      if (!label.startsWith(PLAN_TICKET_LABEL)) continue;
+      const proposalId = label.slice(PLAN_TICKET_LABEL.length);
+      if (!proposals.has(proposalId)) continue;
+      const marker = `Coordinator proposal: ${controlKey}#${state.published_comment_id} ${proposalId}`;
       if (
-        label.startsWith(PLAN_TICKET_LABEL) &&
-        (!placementRequired || !Object.hasOwn(sourceSnapshot, issueKey(child)))
+        planningKeys.has(key) ||
+        descriptionText(mcpDescription(field(child, "description")))
+          .split(/\r?\n/)
+          .includes(marker)
       )
-        generated.set(label.slice(PLAN_TICKET_LABEL.length), issueKey(child));
+        generated.set(proposalId, key);
     }
   }
   const generatedKeys = new Set(generated.values());
-  const originalChildren = children.filter((child) => !generatedKeys.has(issueKey(child)));
+  const originalChildren = children.filter((child) => {
+    const key = issueKey(child);
+    return (
+      !generatedKeys.has(key) &&
+      !deferred.has(key) &&
+      (Object.hasOwn(sourceSnapshot, key) || planningKeys.has(key))
+    );
+  });
   const originalByKey = new Map(originalChildren.map((issue) => [issueKey(issue), issue]));
   const originalKeys = new Set(originalByKey.keys());
   const liveSnapshot = plannerTicketSnapshot(originalChildren, teamFieldId);
   currentHash = planDigest(liveSnapshot);
   const expectedPlanIds = new Set([...originalKeys, ...proposals, ...removed]);
+  for (const key of excluded) expectedPlanIds.delete(key);
   const assignmentKeys = Object.keys(assignments);
   let valid =
     assignmentKeys.length === expectedPlanIds.size &&
@@ -195,7 +298,11 @@ export function currentPlannerPlan(
         .filter((dependency) => expected.has(dependency)),
     );
   };
+  const finishedKeys = new Set(
+    children.filter((issue) => COMPLETE.has(statusName(issue).toLowerCase())).map(issueKey),
+  );
   for (const key of originalKeys) {
+    if (applied && finishedKeys.has(key)) continue;
     const source = record(sourceSnapshot[key]);
     const live = record(liveSnapshot[key]);
     const planned = byId.get(key);
@@ -206,7 +313,11 @@ export function currentPlannerPlan(
     const normalized = { ...source };
     if (planned && (planned.action === "refine" || planned.action === "split")) {
       if (typeof planned.summary === "string") normalized.summary = planned.summary.trim();
-      if (typeof planned.description === "string") normalized.description = planned.description;
+      if (typeof planned.description === "string") {
+        const description = planned.description.trim();
+        normalized.description =
+          live.description === refinementSearchText(description) ? live.description : description;
+      }
     }
     const stableFields = [
       "summary",
@@ -224,25 +335,42 @@ export function currentPlannerPlan(
       )
     )
       valid = false;
-    if (placementRequired) {
+    if (placementRequired && !excluded.has(key)) {
       const issue = originalByKey.get(key);
       const assignment = record(assignments[key]);
-      if (issue && requiresPlacement(issue)) {
+      const split = record(splitRecommendations[key]);
+      if (issue && split) {
+        const assigned = record(split.assignment)?.repos;
+        const liveRepos = labels(issue)
+          .filter(isPlanRepoLabel)
+          .map((label) => label.slice(5))
+          .sort();
+        if (
+          !Array.isArray(assigned) ||
+          JSON.stringify([...assigned].sort()) !== JSON.stringify(liveRepos) ||
+          assignment?.lane !== "human" ||
+          assignment.repository !== ""
+        )
+          valid = false;
+      } else if (issue && requiresPlacement(issue)) {
         const repos = labels(issue).filter(isPlanRepoLabel);
         if (repos.length !== 1 || repos[0] !== `repo:${assignment?.repository}`) valid = false;
       } else if (issue && labels(issue).includes(HUMAN_ONLY) && assignment?.lane !== "human") {
         valid = false;
       }
     }
-    const setEqual = (a: Set<string>, b: Set<string>) =>
-      a.size === b.size && [...a].every((item) => b.has(item));
     const sourceBlockers = new Set(
       Array.isArray(source.blockers) ? source.blockers.map(String) : [],
     );
     const liveBlockers = new Set(Array.isArray(live.blockers) ? live.blockers.map(String) : []);
+    const allowedBlockers = new Set([...sourceBlockers, ...plannedDependencies(key)]);
     if (
-      !setEqual(liveBlockers, sourceBlockers) &&
-      !setEqual(liveBlockers, plannedDependencies(key))
+      (applied &&
+        [...plannedDependencies(key)].some(
+          (blocker) => !finishedKeys.has(blocker) && !liveBlockers.has(blocker),
+        )) ||
+      [...sourceBlockers].some((blocker) => !liveBlockers.has(blocker)) ||
+      [...liveBlockers].some((blocker) => !allowedBlockers.has(blocker))
     )
       valid = false;
   }
@@ -251,10 +379,15 @@ export function currentPlannerPlan(
   for (const [ticketId, assignment] of Object.entries(assignments)) {
     const item = record(assignment);
     const original = originalByKey.get(ticketId);
+    if (
+      Array.isArray(item?.dependencies) &&
+      item.dependencies.some((key) => excluded.has(String(key)))
+    )
+      return empty();
     const noRepository =
       placementRequired &&
       original &&
-      !requiresPlacement(original) &&
+      (Object.hasOwn(splitRecommendations, ticketId) || !requiresPlacement(original)) &&
       item?.lane === "human" &&
       item.repository === "";
     if (
@@ -322,6 +455,8 @@ export function currentPlannerPlan(
     questions: Array.isArray(plan.questions) ? plan.questions : [],
     assumptions: Array.isArray(plan.assumptions) ? plan.assumptions : [],
     tickets: planTickets,
+    ...(excluded.size ? { excluded_ticket_keys: [...excluded].sort() } : {}),
+    ...(deferred.size ? { deferred_placement_keys: [...deferred].sort() } : {}),
   };
 }
 

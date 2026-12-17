@@ -1,0 +1,137 @@
+{
+  "team_field_id": "customfield_10001",
+  "implementation_label": "implementation-bot",
+  "mcp": {
+    "key": "TEST-2",
+    "summary": "Test ticket",
+    "description": "Keep the existing route.\nAcceptance criteria remain unchanged."
+  },
+  "mcp_with_footer": "Keep the existing route.\nAcceptance criteria remain unchanged.\n---- coordinator-updates:start ----\nCoordinator updates (managed by the bot, do not edit)\n[2026-12-17 14:52 CET] Plan v4 · Q-2 · comment 123456 by Reviewer\nDecision: Use the existing API\nImpact: Document its return value.\n[ref: plan-v4/Q-2]\n---- coordinator-updates:end ----",
+  "rest": {
+    "key": "TEST-2",
+    "fields": {
+      "labels": [],
+      "summary": "Test ticket",
+      "description": {
+        "version": 1,
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Keep the existing route."
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Acceptance criteria remain unchanged."
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "rest_with_footer": {
+    "key": "TEST-2",
+    "fields": {
+      "labels": [],
+      "summary": "Test ticket",
+      "description": {
+        "version": 1,
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Keep the existing route."
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Acceptance criteria remain unchanged."
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "---- coordinator-updates:start ----"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Coordinator updates (managed by the bot, do not edit)"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "[2026-12-17 14:52 CET] Plan v4 · Q-2 · comment 123456 by Reviewer"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Decision: Use the existing API"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Impact: Document its return value."
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "[ref: plan-v4/Q-2]"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "---- coordinator-updates:end ----"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "digest": "cd3c840e1cbda9d0490f7b8f09d044817b6cf02b90984b74c75ec7db8e162eff",
+  "planner_digest": "b52c88eefb920df6c5188309285f2edc89827b56c83523a9c5a3a81faa17b265"
+}
