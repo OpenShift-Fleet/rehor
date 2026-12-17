@@ -1,6 +1,5 @@
-# Keep this resolved closure aligned with the ruff/mypy pins in uv.lock.
+# Keep this resolved closure aligned with the pinned tools in uv.lock.
 pip==26.3.1
-ruff==0.15.19
 mypy==2.3.0
 ast-serialize==0.6.0
 librt==0.13.0

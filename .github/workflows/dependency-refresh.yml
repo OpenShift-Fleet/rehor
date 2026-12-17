@@ -29,8 +29,8 @@ jobs:
 
       - name: Regenerate build and tool requirements
         run: |
-          pip install uv
-          make requirements-build requirements-tools requirements-python-tools
+          pip install uv pybuild-deps
+          make requirements-build requirements-tools requirements-python-tools requirements-python-tools-build
 
       # PRs opened with the default token do not trigger workflow runs, so
       # verify the generated state here: the pin-sync test asserts that

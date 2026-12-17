@@ -13,7 +13,7 @@ source: jira
 envs:
   - node          # nvm + Node.js
   - go            # goenv + Go
-  - python        # pyenv + Python 3.12.8 + ruff + mypy
+  - python        # pyenv + Python 3.12.8 + mypy
   - browser       # Chromium + chrome-devtools MCP
   - slack         # Slack notifications
 ```
@@ -75,13 +75,13 @@ goenv global 1.23.0     # set as default
 
 **Path**: `presets/envs/python/`
 
-Installs pyenv and Python 3.12.8, plus pinned ruff and mypy.
+Installs pyenv and Python 3.12.8, plus a pinned mypy built from source.
 
 **What gets installed**:
 - pyenv at `/usr/local/pyenv`
 - Python 3.12.8 as the default interpreter
-- ruff and mypy from `requirements-python-tools.txt`
-- `pyenv`, `ruff`, and `mypy` symlinked to `/usr/local/bin/`
+- mypy and its runtime companions (`ast-serialize`, `librt`, `mypy-extensions`, `pathspec`, `typing-extensions`) from `requirements-python-tools.txt`, built from source distributions; their build requirements come from `requirements-build.txt`
+- `pyenv` and `mypy` symlinked to `/usr/local/bin/`
 - Shell initialization via `/etc/profile.d/pyenv.sh`
 
 **When to use**: Any instance working on Python repos — backends, data pipelines, ML services, operators with Python components.

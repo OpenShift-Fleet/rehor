@@ -32,10 +32,17 @@ run_checks() {
     command -v pyenv
     pyenv --version
     command -v python
-    command -v ruff
-    ruff --version
     command -v mypy
     mypy --version
+    printf 'x: int = "not an int"\n' > /tmp/mypy-smoke.py
+    if mypy --config-file=/dev/null /tmp/mypy-smoke.py >/tmp/mypy-smoke.out 2>&1; then
+        echo "mypy smoke check failed: expected a type error" >&2
+        cat /tmp/mypy-smoke.out >&2
+        exit 1
+    fi
+    grep -q 'error.*incompatible.*int' /tmp/mypy-smoke.out || grep -q 'error: Incompatible types' /tmp/mypy-smoke.out
+    rm -f /tmp/mypy-smoke.py /tmp/mypy-smoke.out
+    ! command -v ruff >/dev/null 2>&1
     test -f /etc/profile.d/pyenv.sh
     pyenv versions --bare | grep -q "^3.12.8$"
 

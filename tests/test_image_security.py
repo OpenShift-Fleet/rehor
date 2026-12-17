@@ -55,43 +55,68 @@ def test_python_preset_tools_are_pinned_and_prefetched():
     )
     assert source_pins.pop("pip") == "26.3.1"
     assert source_pins == {name: locked_packages[name] for name in source_pins}
-    assert {"mypy", "ruff"} <= source_pins.keys()
+    assert "mypy" in source_pins
+    assert "ruff" not in source_pins
+    assert locked_packages["ruff"]  # Keep project Ruff dev/CI dependency intact.
 
     requirements = (ROOT / "presets/envs/python/requirements-python-tools.txt").read_text().splitlines()
-    package_lines = [
-        index for index, line in enumerate(requirements) if "==" in line and not line.lstrip().startswith("#")
-    ]
-    assert package_lines
-    for index in package_lines:
-        assert requirements[index].rstrip().endswith("\\"), requirements[index]
-        assert requirements[index + 1].lstrip().startswith("--hash=sha256:"), requirements[index]
+    build_requirements = (ROOT / "presets/envs/python/requirements-build.txt").read_text().splitlines()
+    for lines in (requirements, build_requirements):
+        package_lines = [
+            index for index, line in enumerate(lines) if "==" in line and not line.lstrip().startswith("#")
+        ]
+        assert package_lines
+        for index in package_lines:
+            assert lines[index].rstrip().endswith("\\"), lines[index]
+            assert lines[index + 1].lstrip().startswith("--hash=sha256:"), lines[index]
+        names = [canonicalize_name(lines[index].split("==", 1)[0]) for index in package_lines]
+        assert len(names) == len(set(names)), "requirements must pin each package only once"
+
+    tool_names = {
+        canonicalize_name(requirements[index].split("==", 1)[0])
+        for index in range(len(requirements))
+        if "==" in requirements[index] and not requirements[index].lstrip().startswith("#")
+    }
+    assert {"mypy", "pip", "ast-serialize", "librt"} <= tool_names
+    assert "ruff" not in tool_names
 
     installer = (ROOT / "presets/envs/python/install.sh").read_text()
+    manifest = (ROOT / "presets/envs/python/manifest.yaml").read_text()
+    preset_project = tomllib.loads((ROOT / "presets/envs/python/pyproject.toml").read_text())
     dockerfile = (ROOT / "Dockerfile.runner").read_text()
     prefetch_docs = (ROOT / "docs/hermetic-builds.md").read_text()
+    rpm_inputs = (ROOT / "rpms.in.yaml").read_text()
+    assert preset_project["project"]["name"] == "rehor-python-preset-tools"
     assert 'pyenv global "${DEFAULT}"' in installer
     assert "PYTHON_BUILD_CACHE_PATH" in installer
     assert "hermetic_artifact pyenv-2.9.1.tar.gz" in installer
     assert "Python-${version}.tar.xz" in installer
-    assert '"$PYENV_PYTHON" -m pip install --require-hashes --no-deps' in installer
+    assert 'PIP_NO_BINARY=:all: "$PYENV_PYTHON" -m pip install --require-hashes --no-deps' in installer
     assert ". /cachi2/cachi2.env" in installer
+    assert "rust-toolset" in installer
+    assert "command -v ruff" not in installer
+    assert 'ln -sf "$(pyenv prefix)/bin/ruff"' not in installer
+    assert "/usr/local/bin/ruff" not in installer
+    assert 'ln -sf "$(pyenv prefix)/bin/mypy" /usr/local/bin/mypy' in installer
+    assert "ruff" not in manifest
+    assert "rust-toolset" in rpm_inputs
     assert (
         "COPY dev-bot/presets/envs/python/requirements-python-tools.txt /tmp/requirements-python-tools.txt"
         in dockerfile
     )
+    assert '"requirements_build_files":["requirements-build.txt"]' in dockerfile
+    assert 'no "binary" filter' in dockerfile
     prefetch_input = json.loads(re.search(r"^INPUT='(.*)'$", prefetch_docs, re.M).group(1))
     assert json.loads(re.search(r"value: '(\[.*?\])'", prefetch_docs, re.S).group(1)) == prefetch_input
     pip_entries = {entry["path"]: entry for entry in prefetch_input if entry["type"] == "pip"}
     main = pip_entries["dev-bot"]
     assert main["requirements_files"] == ["requirements.txt", "requirements-tools.txt"]
-    assert main["requirements_build_files"] == ["requirements-build.txt"]
+    assert main["requirements_build_files"] == ["requirements-build.txt", "requirements-build-source.txt"]
     preset = pip_entries["dev-bot/presets/envs/python"]
     assert preset["requirements_files"] == ["requirements-python-tools.txt"]
-    assert preset["requirements_build_files"] == []
-    assert {canonicalize_name(name) for name in preset["binary"]["packages"].split(",")} == {
-        canonicalize_name(requirements[index].split("==", 1)[0]) for index in package_lines
-    }
-    assert all(entry["binary"]["arch"] == "x86_64,aarch64" for entry in pip_entries.values())
+    assert preset["requirements_build_files"] == ["requirements-build.txt"]
+    assert "binary" not in preset  # Hermeto must prefetch sdists only.
+    assert "binary" not in main
 
 
 def test_runner_builds_kustomize_with_current_go_toolchain():

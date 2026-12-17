@@ -2,7 +2,8 @@
 # Go env preset — goenv (go-nv) + default Go versions + golangci-lint
 set -e
 
-. "$(dirname "${BASH_SOURCE[0]}")/../../lib/hermetic.sh"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "$SCRIPT_DIR/../../lib/hermetic.sh"
 
 export GOENV_ROOT="${GOENV_ROOT:-/usr/local/goenv}"
 ARCH=$(uname -m | sed 's/x86_64/amd64/' | sed 's/aarch64/arm64/')
@@ -64,13 +65,25 @@ if [ -f "$GO_BIN" ]; then
     ln -sf "$(goenv prefix)/bin/gofmt" /usr/local/bin/gofmt
 fi
 
-# golangci-lint v2.13.2 (pinned in artifacts.lock.yaml for hermetic builds)
+# golangci-lint — built from the pinned module graph in
+# presets/envs/go/golangci-lint (go.mod), not the upstream release archive:
+# hermetic builds resolve canonical Go-registry modules from the gomod
+# prefetch, so the SBOM keeps truthful package sources (Conforma rejects
+# generic download_url sources). The version is pinned only in go.mod.
 if ! command -v golangci-lint &>/dev/null; then
     if is_hermetic; then
-        tar -xz -C /usr/local/bin --strip-components=1 --wildcards '*/golangci-lint' \
-            -f "$(hermetic_artifact "golangci-lint-2.13.2-linux-${ARCH}.tar.gz")"
-    else
-        curl -fsSL "https://github.com/golangci/golangci-lint/releases/download/v2.13.2/golangci-lint-2.13.2-linux-${ARCH}.tar.gz" \
-            | tar -xz -C /usr/local/bin --strip-components=1 --wildcards '*/golangci-lint'
+        # Modules come from the cachi2 gomod prefetch; the instance must
+        # declare {"type":"gomod","path":"dev-bot/presets/envs/go/golangci-lint"}
+        # in its prefetch-input or the build fails here with module-not-found.
+        . /cachi2/cachi2.env
+        # Never fetch a newer toolchain over the network
+        export GOTOOLCHAIN=local
     fi
+    GOLANGCI_MOD_DIR="$SCRIPT_DIR/golangci-lint"
+    GOLANGCI_VERSION="$(cd "$GOLANGCI_MOD_DIR" \
+        && go list -m -f '{{.Version}}' github.com/golangci/golangci-lint/v2 | sed 's/^v//')"
+    cd "$GOLANGCI_MOD_DIR"
+    CGO_ENABLED=0 go build -o /usr/local/bin/golangci-lint \
+        -ldflags "-X main.version=${GOLANGCI_VERSION} -X main.date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+        github.com/golangci/golangci-lint/v2/cmd/golangci-lint
 fi

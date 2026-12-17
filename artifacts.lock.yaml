@@ -67,19 +67,3 @@ artifacts:
   - download_url: https://dl.google.com/go/go1.27.3.linux-arm64.tar.gz
     checksum: sha256:a06e99309dbcbdca1a8ccd2282c3ee146e55930886e26b4f1193269587165f49
     filename: go1.27.3.linux-arm64.tar.gz
-
-  # golangci-lint (presets/envs/go)
-  - download_url: https://github.com/golangci/golangci-lint/releases/download/v2.13.2/golangci-lint-2.13.2-linux-amd64.tar.gz
-    checksum: sha256:2277d43b98ec0054280f2ac26b53268bae97682444678a59a657dd565da021d6
-    filename: golangci-lint-2.13.2-linux-amd64.tar.gz
-  - download_url: https://github.com/golangci/golangci-lint/releases/download/v2.13.2/golangci-lint-2.13.2-linux-arm64.tar.gz
-    checksum: sha256:a2a4e0065aa41be71f7c5ac90f271b61751331e5d04314e62afe4027855f0893
-    filename: golangci-lint-2.13.2-linux-arm64.tar.gz
-
-  # grype (presets/envs/container-scan)
-  - download_url: https://github.com/anchore/grype/releases/download/v0.122.1/grype_0.122.1_linux_amd64.tar.gz
-    checksum: sha256:f1ba7e2917ee1395618de20a98da0aa7c0fb1788927797651047c50502a37538
-    filename: grype_0.122.1_linux_amd64.tar.gz
-  - download_url: https://github.com/anchore/grype/releases/download/v0.122.1/grype_0.122.1_linux_arm64.tar.gz
-    checksum: sha256:819e5be3d9516432fedb7b6b56df7306c3a16607606dfc05826eefbb00e471da
-    filename: grype_0.122.1_linux_arm64.tar.gz

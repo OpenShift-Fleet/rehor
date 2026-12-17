@@ -10,7 +10,9 @@ packages:
   - socat
   - zstd
   - gcc
+  - gcc-c++
   - make
+  - rust-toolset
   - sqlite-devel
   - libcap-devel
   - patch

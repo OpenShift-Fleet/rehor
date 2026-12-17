@@ -12,7 +12,7 @@ source: jira                 # Ticket source
 envs:                        # Tools and runtimes to install (pick what you need)
   - node                     # Node.js via nvm (version switching)
   - go                       # Go via goenv (version switching)
-  - python                   # pyenv + Python 3.12.8 + pinned ruff + mypy
+  - python                   # pyenv + Python 3.12.8 + pinned mypy
   - browser                  # Chromium for visual verification
   - slack                    # Slack notifications
   - container-scan           # Grype + Buildah for CVE scanning
@@ -74,7 +74,7 @@ Unused presets waste Docker build time and image size. The `node` and `go` prese
 |------------|-----------------|------------------|
 | [`node`](envs.md#node) | nvm + Node.js 24 LTS + npm/npx | Frontend repos, any repo with `package.json` |
 | [`go`](envs.md#go) | goenv + Go 1.24/1.25 + golangci-lint | Go repos, any repo with `go.mod` |
-| [`python`](envs.md#python) | pyenv + Python 3.12.8 + pinned ruff and mypy | Python repos with `pyproject.toml`, `requirements.txt`, or `Pipfile` |
+| [`python`](envs.md#python) | pyenv + Python 3.12.8 + pinned mypy (built from source) | Python repos with `pyproject.toml`, `requirements.txt`, or `Pipfile` |
 | [`patternfly-mcp`](envs.md#patternfly-mcp) | PatternFly component guidance MCP server | Frontend repos using PatternFly (requires `node`) |
 | [`browser`](envs.md#browser) | Chromium + chrome-devtools MCP | UI repos needing visual verification/screenshots |
 | [`container-scan`](envs.md#container-scan) | Grype + Buildah | CVE scanning, container image analysis |

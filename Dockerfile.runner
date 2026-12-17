@@ -20,22 +20,30 @@
 # the instance repository they live under dev-bot/):
 #   requirements.txt        — bot runtime Python deps, hashed (uv export)
 #   requirements-build.txt  — image-build-time Python tools, hashed
+#   requirements-build-source.txt — source-build requirements for root Python deps
 #   presets/envs/python/requirements-python-tools.txt — Python preset tools, hashed
+#   presets/envs/python/requirements-build.txt — build requirements for those tools,
+#                             hashed (pybuild-deps closure, built from source offline)
 #   artifacts.lock.yaml     — hermeto generic fetcher: tini/bubblewrap/Go/Node/
-#                             pyenv/CPython/get-pip/golangci-lint/grype archives, checksummed
+#                             pyenv/CPython/get-pip archives, checksummed
 #   rpms.in.yaml/.lock.yaml — dnf packages resolved for the UBI9 runtime stage
 # Instance repositories enable this with a prefetch-input of:
 #   [{"type":"gomod","path":"dev-bot/proxy/executor"},
+#    {"type":"gomod","path":"dev-bot/presets/envs/go/golangci-lint"},
+#    {"type":"gomod","path":"dev-bot/presets/envs/container-scan/grype"},
 #    {"type":"pip","path":"dev-bot",
 #     "requirements_files":["requirements.txt","requirements-tools.txt"],
-#     "requirements_build_files":["requirements-build.txt"],"binary":{"arch":"x86_64,aarch64"}},
+#     "requirements_build_files":["requirements-build.txt","requirements-build-source.txt"]},
 #    {"type":"pip","path":"dev-bot/presets/envs/python",
-#     "requirements_files":["requirements-python-tools.txt"],"requirements_build_files":[],
-#     "binary":{"packages":"pip,ruff,mypy,ast-serialize,librt,mypy-extensions,pathspec,typing-extensions","arch":"x86_64,aarch64"}},
+#     "requirements_files":["requirements-python-tools.txt"],
+#     "requirements_build_files":["requirements-build.txt"]},
 #    {"type":"npm","path":"dev-bot/coordinator"},
 #    {"type":"npm","path":"dev-bot/opencode"},
 #    {"type":"generic","path":"dev-bot"},
 #    {"type":"rpm","path":"dev-bot"}]
+# The Python preset entry has no "binary" filter: Hermeto fetches source
+# distributions only, vendors the Rust crates of sdists built with maturin,
+# and pip builds everything offline during the image build.
 # See docs/hermetic-builds.md for the full guide and current exceptions.
 
 # Build the coordinator bundle and the pinned OpenCode executable. The runtime
@@ -99,6 +107,19 @@ RUN if [ -f /cachi2/cachi2.env ]; then . /cachi2/cachi2.env; fi \
 RUN if [ -f /cachi2/cachi2.env ]; then . /cachi2/cachi2.env; fi \
     && CGO_ENABLED=0 GOTOOLCHAIN=local go build -o /tmp/kustomize sigs.k8s.io/kustomize/kustomize/v5
 
+# Build grype from its pinned Go module graph. Hermeto's gomod entry provides
+# the canonical registry sources and provenance; the runtime container-scan
+# preset consumes this binary without requiring the Go preset.
+WORKDIR /build/grype
+COPY dev-bot/presets/envs/container-scan/grype/ ./
+RUN if [ -f /cachi2/cachi2.env ]; then . /cachi2/cachi2.env; fi \
+    && GOTOOLCHAIN=local go mod download \
+    && GRYPE_VERSION="$(GOTOOLCHAIN=local go list -mod=readonly -m -f '{{.Version}}' github.com/anchore/grype | sed 's/^v//')" \
+    && GOTOOLCHAIN=local CGO_ENABLED=0 go build -mod=readonly \
+        -tags "containers_image_openpgp,exclude_graphdriver_btrfs" \
+        -ldflags "-X main.version=${GRYPE_VERSION} -X main.gitDescription=v${GRYPE_VERSION} -X main.buildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+        -o /tmp/grype github.com/anchore/grype/cmd/grype
+
 FROM registry.access.redhat.com/ubi9/ubi:latest@sha256:6636b79fba9e5044360366f189333c30b5ce528efd92c40c68b074592b971fcd
 
 # Update installed RPMs, including ca-certificates, even with a digest-pinned
@@ -124,7 +145,11 @@ RUN if [ -f /cachi2/cachi2.env ]; then . /cachi2/cachi2.env; fi \
     socat \
     zstd \
     gcc \
+    gcc-c++ \
     make \
+    rust-toolset \
+    openssl-devel \
+    libffi-devel \
     sqlite-devel \
     && dnf clean all
 
@@ -139,15 +164,31 @@ RUN ln /usr/local/bin/executor-client /usr/local/bin/gh \
     && ln /usr/local/bin/executor-client /usr/local/bin/gpg
 
 # bubblewrap (sandbox runtime for Claude Code) v0.11.1.
-# Hermetic: meson+ninja come from the pip-prefetched requirements-build.txt and
-# the source tarball from the hermeto generic fetcher (artifacts.lock.yaml).
+# Hermetic: Meson and Ninja sources come from the pip-prefetched
+# requirements-build.txt; Ninja bootstraps without CMake or a Python backend.
+# The bubblewrap source tarball comes from the hermeto generic fetcher.
 # Non-hermetic/local: pip resolves from PyPI and the source is cloned from GitHub.
 COPY dev-bot/requirements-build.txt /tmp/requirements-build.txt
 RUN if [ -f /cachi2/cachi2.env ]; then . /cachi2/cachi2.env; fi \
     && dnf --disableplugin=subscription-manager --disablerepo='*' --enablerepo='ubi-*' install -y --nodocs libcap-devel \
     && dnf clean all
 RUN if [ -f /cachi2/cachi2.env ]; then . /cachi2/cachi2.env; fi \
-    && pip3.12 install -r /tmp/requirements-build.txt \
+    && if [ -f /cachi2/cachi2.env ]; then \
+        NINJA_VERSION="$(sed -n 's/^ninja==\([^[:space:]\\]*\).*/\1/p' /tmp/requirements-build.txt)" \
+        && test -n "$NINJA_VERSION" \
+        && NINJA_ARCHIVE="/cachi2/output/deps/pip/ninja-${NINJA_VERSION}.tar.gz" \
+        && test -f "$NINJA_ARCHIVE" \
+        && NINJA_SHA256="$(sha256sum "$NINJA_ARCHIVE" | cut -d ' ' -f 1)" \
+        && sed -n '/^ninja==/,/[^\\]$/p' /tmp/requirements-build.txt | grep -Eq -- "--hash=sha256:${NINJA_SHA256}([[:space:]\\\\]|$)" \
+        && mkdir /tmp/ninja \
+        && tar -xzf "$NINJA_ARCHIVE" -C /tmp/ninja --strip-components=2 "ninja-${NINJA_VERSION}/ninja-upstream" \
+        && (cd /tmp/ninja && python3.12 configure.py --bootstrap) \
+        && export PATH="/tmp/ninja:$PATH" \
+        && sed '/^ninja==/,/[^\\]$/d' /tmp/requirements-build.txt > /tmp/requirements-build-install.txt \
+        && pip3.12 install -r /tmp/requirements-build-install.txt; \
+    else \
+        pip3.12 install -r /tmp/requirements-build.txt; \
+    fi \
     && mkdir /tmp/bwrap \
     && if [ -f /cachi2/output/deps/generic/bubblewrap-0.11.1.tar.gz ]; then \
         tar -xzf /cachi2/output/deps/generic/bubblewrap-0.11.1.tar.gz -C /tmp/bwrap --strip-components=1; \
@@ -160,7 +201,7 @@ RUN if [ -f /cachi2/cachi2.env ]; then . /cachi2/cachi2.env; fi \
     && meson install -C _builddir \
     && cd / && rm -rf /tmp/bwrap \
     && pip3.12 uninstall -y -r /tmp/requirements-build.txt \
-    && rm /tmp/requirements-build.txt
+    && rm -rf /tmp/ninja /tmp/requirements-build-install.txt /tmp/requirements-build.txt
 
 # tini v0.19.0 — proper init process that reaps zombie children.
 # Hermetic: checksummed binary from artifacts.lock.yaml; otherwise downloaded.
@@ -176,6 +217,8 @@ RUN if [ -f /cachi2/cachi2.env ]; then . /cachi2/cachi2.env; fi \
 
 # kustomize — needed by konflux-release-data build-single.sh
 COPY --from=executor-client-builder /tmp/kustomize /usr/local/bin/kustomize
+# Grype — built from source in the trusted Go builder stage.
+COPY --from=executor-client-builder /tmp/grype /usr/local/share/rehor/grype
 
 # uv — runtime tool required by the image contract (container e2e tool checks,
 # verify-bot, and the entrypoint's local-dev fallback). Pinned and hashed;

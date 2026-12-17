@@ -45,8 +45,6 @@ CONSUMERS = {
     "pyenv-": ["presets/envs/python/install.sh"],
     "Python-": ["presets/envs/python/install.sh"],
     "get-pip.py": ["presets/envs/python/install.sh"],
-    "golangci-lint-": ["presets/envs/go/install.sh"],
-    "grype_": ["presets/envs/container-scan/install.sh"],
 }
 
 VERSION_IN_URL = re.compile(r"[/-]v?(\d+\.\d+\.\d+)(?:[/.]|$)")

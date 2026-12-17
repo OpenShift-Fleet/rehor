@@ -63,7 +63,7 @@ jobs:
 
       - name: Install uv and deps
         run: |
-          pip install uv
+          pip install uv pybuild-deps
           uv sync --frozen --extra dev
 
       - name: Check lockfile drift

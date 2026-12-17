@@ -29,33 +29,42 @@ the repository root):
 ```yaml
     - name: prefetch-input
       value: '[ {"type":"gomod","path":"dev-bot/proxy/executor"},
+                {"type":"gomod","path":"dev-bot/presets/envs/go/golangci-lint"},
+                {"type":"gomod","path":"dev-bot/presets/envs/container-scan/grype"},
                 {"type":"pip","path":"dev-bot",
                  "requirements_files":["requirements.txt","requirements-tools.txt"],
-                 "requirements_build_files":["requirements-build.txt"],"binary":{"arch":"x86_64,aarch64"}},
+                 "requirements_build_files":["requirements-build.txt","requirements-build-source.txt"]},
                 {"type":"pip","path":"dev-bot/presets/envs/python",
-                 "requirements_files":["requirements-python-tools.txt"],"requirements_build_files":[],
-                 "binary":{"packages":"pip,ruff,mypy,ast-serialize,librt,mypy-extensions,pathspec,typing-extensions","arch":"x86_64,aarch64"}},
+                 "requirements_files":["requirements-python-tools.txt"],
+                 "requirements_build_files":["requirements-build.txt"]},
                 {"type":"npm","path":"dev-bot/coordinator"},
                 {"type":"npm","path":"dev-bot/opencode"},
                 {"type":"generic","path":"dev-bot"},
                 {"type":"rpm","path":"dev-bot"} ]'
 ```
 
-Hermeto 0.63 fetches sdists alongside wheels when `binary.packages` is omitted.
-Ruff's sdist has an inconsistent Cargo lockfile, so the separate Python preset
-entry requests wheels only for every package in its lockfile. Keep its
-`packages` list in sync with that lockfile. Both entries request wheels for
-Linux x86_64 and aarch64; Hermeto's default is x86_64 only. Wheels remain
-hash-verified, but their compiled contents are not built from source.
+Both pip entries omit the `binary` filter, so Hermeto prefetches source
+distributions only. The Python preset declares its build dependencies
+offline (`requirements-build.txt`, generated with `pybuild-deps` and
+reconciled by `scripts/reconcile-build-requirements.py`). Hermeto also
+vendors the Rust crate dependencies of sdists whose build system needs
+maturin or setuptools-rust (currently `ast-serialize` and its `maturin`
+build backend) and exports a `CARGO_HOME` pointing at the vendored sources,
+so the offline image build must have `rustc`/`cargo` installed — the runtime
+stage resolves `rust-toolset` from `rpms.lock.yaml` for that. mypy is
+compiled from source with mypyc during the image build, which needs `gcc`
+and takes several minutes per architecture. The runner's runtime packages
+and uv use a separate source-build closure, `requirements-build-source.txt`.
 
 | Entry | What it prefetches |
 | --- | --- |
 | `gomod dev-bot/proxy/executor` | executor client deps **and kustomize v5.7.1** (pinned in `proxy/executor/tools.go`) |
-| `pip dev-bot` | bot runtime deps (`requirements.txt`), uv (`requirements-tools.txt`), and image-build-time tools (`requirements-build.txt`) |
-| `pip dev-bot/presets/envs/python` | Python preset tools (`requirements-python-tools.txt`), wheels only |
+| `gomod` for golangci-lint and Grype | pinned source graphs for both tools |
+| `pip dev-bot` | bot runtime deps (`requirements.txt`), uv (`requirements-tools.txt`), image-build-time tools (`requirements-build.txt`), and their source-build closure (`requirements-build-source.txt`) |
+| `pip dev-bot/presets/envs/python` | Python preset tools (`requirements-python-tools.txt`) and their build requirements (`requirements-build.txt`), source distributions only |
 | `npm dev-bot/coordinator` | coordinator bundle dependencies |
 | `npm dev-bot/opencode` | OpenCode CLI native binaries, both architectures |
-| `generic dev-bot` | tini, bubblewrap source, nvm, Node.js, goenv/Go, pyenv/CPython, golangci-lint, grype (`artifacts.lock.yaml`) |
+| `generic dev-bot` | tini, bubblewrap source, nvm, Node.js, goenv/Go, pyenv/CPython and the pip bootstrap (`artifacts.lock.yaml`) |
 | `rpm dev-bot` | every `dnf install` of the runtime stage and the container-scan preset (`rpms.lock.yaml`) |
 
 Instances using the **dev-proxy** preset must additionally declare:
@@ -82,14 +91,14 @@ artifacts and install tools from the hash-pinned requirements.
 | --- | --- |
 | `dnf upgrade` (both stages) | **Skipped under hermetic** (kept for non-hermetic builds). Not expressible in a lockfile. Hermetic base RPM updates come from Mintmaker digest bumps of the pinned `FROM` images; `deprecated-base-image-check` flags stale bases. |
 | `dnf install …` | Resolved offline from `rpms.lock.yaml`; hermeto's local repos keep the `ubi-*` repo ids so the existing `--enablerepo='ubi-*'` flags work unchanged. The lockfile uses architecture-specific UBI9 ids (`ubi-9-for-$basearch-{appstream,baseos}-rpms`, expanded per arch by rpm-lockfile) recognized by the Enterprise Contract `rpm_repos.ids_known` policy. |
-| `pip install meson ninja` (bubblewrap build) | `requirements-build.txt`, hash-pinned, prefetched via the pip entry. |
+| `pip install meson ninja` (bubblewrap build) | `requirements-build.txt`, hash-pinned and prefetched via the pip entry. Ninja bootstraps directly from its verified source archive. |
 | `git clone bubblewrap` | Source tarball from `artifacts.lock.yaml` (fallback: clone). |
 | `curl tini` | Checksummed binary from `artifacts.lock.yaml` (fallback: curl). |
 | `go install kustomize@v5.7.1` | Still built from source with the patched toolchain; the module is pinned in `proxy/executor/tools.go` so the gomod prefetch includes it in the local module cache. |
 | `npm install --global @opencode/cli` | `dev-bot/opencode` npm root installs the arch-specific `@opencode/cli-linux-{x64,arm64}` packages with `--ignore-scripts`; the runtime stage selects its own arch and still verifies the exact version. |
 | `pip install uv` + `uv sync` | uv stays (image contract: e2e tool checks, entrypoint fallback) but is now pinned+hashed in `requirements-tools.txt`. The venv itself is built with `python3.12 -m venv` and installed from the hashed `requirements.txt` plus `pip install --no-deps .` — cachi2 has no uv support, and `uv sync` would resolve over the network. |
-| Python preset | pyenv, CPython 3.12.8, and the pip bootstrap are checksummed generic artifacts; pyenv builds from its local source cache. Pinned ruff/mypy and dependencies are prefetched from `requirements-python-tools.txt`. |
-| `presets/envs/{node,go,container-scan}` downloads | Prefetched via `artifacts.lock.yaml` (see `presets/lib/hermetic.sh`). |
+| Python preset | pyenv, CPython 3.12.8, and the pip bootstrap are checksummed generic artifacts; pyenv builds from its local source cache. Pinned mypy and dependencies are prefetched as source distributions from `requirements-python-tools.txt`, with their build requirements in `requirements-build.txt`; pip builds them offline during the image build (mypy is compiled with mypyc, `ast-serialize` with maturin — `rust-toolset` comes from `rpms.lock.yaml`). |
+| Node and Go toolchain downloads | Prefetched via `artifacts.lock.yaml` (see `presets/lib/hermetic.sh`). golangci-lint and Grype are built from their prefetched Go modules. |
 | `presets/envs/dev-proxy` Caddy build | Modules prefetched via the opt-in `gomod dev-bot/dev-proxy` entry; `GOTOOLCHAIN=local` keeps the goenv toolchain from downloading. |
 | `presets/install-buildah.sh` | Unchanged — `dnf` resolves from `rpms.lock.yaml`. |
 
@@ -115,7 +124,7 @@ Mostly robots:
   master after this lands) regenerates everything that can rot and opens or
   updates a single PR: `rpms.lock.yaml` against the pinned UBI9 base,
   `artifacts.lock.yaml` pins + checksums against upstream releases, and
-  `requirements-build.txt` / `requirements-tools.txt` / `presets/envs/python/requirements-python-tools.txt`. It runs the pin-sync
+  `requirements-build.txt` / `requirements-tools.txt` / `presets/envs/python/requirements-python-tools.txt` / `presets/envs/python/requirements-build.txt`. It runs the pin-sync
   test before opening the PR; PRs created with the default token don't
   trigger CI, which is why the check runs in the job itself. Merge the
   refresh PR when convenient — the drift jobs below keep anything stale loud
@@ -147,7 +156,8 @@ Manual, by design:
 
 Local regeneration commands: `make rpm-lockfile`, `make artifacts-update`
 (`--check` via `make artifacts-update-check`), `make requirements-build`,
-`make requirements-tools`, `make requirements-python-tools`, `make requirements`.
+`make requirements-tools`, `make requirements-python-tools`,
+`make requirements-python-tools-build`, `make requirements`.
 
 ## Local end-to-end test
 
@@ -156,7 +166,7 @@ INSTANCE repository root, with dev-bot pointing at the branch under test:
 
 ```bash
 HERMETO=quay.io/konflux-ci/hermeto:0.63.0   # match the prefetch task's image
-INPUT='[{"type":"gomod","path":"dev-bot/proxy/executor"},{"type":"pip","path":"dev-bot","requirements_files":["requirements.txt","requirements-tools.txt"],"requirements_build_files":["requirements-build.txt"],"binary":{"arch":"x86_64,aarch64"}},{"type":"pip","path":"dev-bot/presets/envs/python","requirements_files":["requirements-python-tools.txt"],"requirements_build_files":[],"binary":{"packages":"pip,ruff,mypy,ast-serialize,librt,mypy-extensions,pathspec,typing-extensions","arch":"x86_64,aarch64"}},{"type":"npm","path":"dev-bot/coordinator"},{"type":"npm","path":"dev-bot/opencode"},{"type":"generic","path":"dev-bot"},{"type":"rpm","path":"dev-bot"}]'
+INPUT='[{"type":"gomod","path":"dev-bot/proxy/executor"},{"type":"gomod","path":"dev-bot/presets/envs/go/golangci-lint"},{"type":"gomod","path":"dev-bot/presets/envs/container-scan/grype"},{"type":"pip","path":"dev-bot","requirements_files":["requirements.txt","requirements-tools.txt"],"requirements_build_files":["requirements-build.txt","requirements-build-source.txt"]},{"type":"pip","path":"dev-bot/presets/envs/python","requirements_files":["requirements-python-tools.txt"],"requirements_build_files":["requirements-build.txt"]},{"type":"npm","path":"dev-bot/coordinator"},{"type":"npm","path":"dev-bot/opencode"},{"type":"generic","path":"dev-bot"},{"type":"rpm","path":"dev-bot"}]'
 mkdir -p ../hermeto-out/deps-root ../hermeto-out/cachi2-root
 
 # 1-3: prefetch, env file, and source injection (rewrites package-lock.json
@@ -202,5 +212,7 @@ Notes:
   single-file mount of `cachi2.env` next to a differently-labeled directory
   fails with a confusing `Permission denied`. Mounting a directory containing
   `cachi2.env` at `/cachi2` (as above) avoids the whole class of problem.
-- Hermeto 0.63's pip `binary` filters are required. Do not replace the
-  preset entry with `allow_binary: true`: it also fetches the Ruff sdist.
+- The Python preset entry intentionally omits Hermeto's `binary` filter:
+  source distributions are required for policy compliance. Build requirements
+  and Rust crates must therefore be fully prefetched before the offline image
+  build.

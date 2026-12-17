@@ -1,5 +1,5 @@
 #!/bin/bash
-# Python env preset — pyenv with a prebuilt default, plus pinned ruff/mypy.
+# Python env preset — pyenv with a prebuilt default, plus pinned mypy.
 set -e
 
 . "$(dirname "${BASH_SOURCE[0]}")/../../lib/hermetic.sh"
@@ -10,7 +10,7 @@ DEFAULT=$(echo $PYTHONVERSIONS | awk '{print $1}')
 REQUIREMENTS="${PYTHON_TOOLS_REQUIREMENTS:-/tmp/requirements-python-tools.txt}"
 
 if [ -d "$PYENV_ROOT" ] && [ -f /etc/profile.d/pyenv.sh ] \
-    && command -v ruff &>/dev/null && command -v mypy &>/dev/null; then
+    && command -v mypy &>/dev/null; then
     echo "python preset: already installed, skipping"
     exit 0
 fi
@@ -40,7 +40,7 @@ mkdir -p "$PYENV_ROOT/cache"
 # use without readline support. Hermetic builds resolve these RPMs from the
 # local repositories generated from rpms.lock.yaml.
 dnf --disableplugin=subscription-manager --disablerepo='*' --enablerepo='ubi-*' install -y --nodocs \
-    patch zlib-devel bzip2-devel openssl-devel libffi-devel sqlite-devel ncurses-devel xz-devel xz
+    rust-toolset patch zlib-devel bzip2-devel openssl-devel libffi-devel sqlite-devel ncurses-devel xz-devel xz
 dnf clean all
 
 export PATH="$PYENV_ROOT/bin:$PATH"
@@ -78,8 +78,7 @@ if ! "$PYENV_PYTHON" -m pip --version &>/dev/null; then
     fi
 fi
 
-"$PYENV_PYTHON" -m pip install --require-hashes --no-deps -r "$REQUIREMENTS"
+PIP_NO_BINARY=:all: "$PYENV_PYTHON" -m pip install --require-hashes --no-deps -r "$REQUIREMENTS"
 
 ln -sf "$PYENV_ROOT/bin/pyenv" /usr/local/bin/pyenv
-ln -sf "$(pyenv prefix)/bin/ruff" /usr/local/bin/ruff
 ln -sf "$(pyenv prefix)/bin/mypy" /usr/local/bin/mypy
