@@ -14,6 +14,7 @@ sys.path.insert(0, str(SKILLS_DIR))
 from jira_sprint_preflight import (
     JIRA_COMMENT_LIMIT,
     _comments_may_be_truncated,
+    _fmt_candidate,
     _has_new_jira_feedback,
     main,
 )
@@ -641,3 +642,36 @@ def test_truncated_comments_trigger_feedback(env_vars, monkeypatch, capsys):
     out = json.loads(capsys.readouterr().out.strip())
     assert out["status"] == "start"
     assert "JIRA FEEDBACK" in out["content"]
+
+
+# --- _fmt_candidate pickup label (RHCLOUD-53222/53224 wasted cycles) ---
+
+
+def _mock_candidate(labels):
+    return {
+        "key": "TEST-53222",
+        "summary": "Fix the thing",
+        "status": "New",
+        "priority": "High",
+        "type": "Task",
+        "labels": labels,
+        "repos": [],
+        "description": "",
+        "comments": [],
+        "links": [],
+    }
+
+
+def test_fmt_candidate_shows_verified_pickup_label(env_vars):
+    """Pickup label + unrelated tags: label echoed as verified, not in labels."""
+    out = _fmt_candidate(_mock_candidate(["hcc-ai-test", "Security", "team:platform"]))
+    assert "pickup_label: hcc-ai-test (verified by preflight Jira search" in out
+    assert "labels: Security,team:platform" in out
+    assert "labels: hcc-ai-test" not in out
+
+
+def test_fmt_candidate_without_pickup_label_omits_line(env_vars):
+    """Negative: candidate without BOT_LABEL gets no pickup_label line."""
+    out = _fmt_candidate(_mock_candidate(["Security"]))
+    assert "pickup_label" not in out
+    assert "labels: Security" in out

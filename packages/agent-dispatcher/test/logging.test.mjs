@@ -9,11 +9,12 @@ import { createLifecycleLogger } from "../dist/logging.js";
 const events = [
   "startup", "configuration", "kubernetes.token_request", "memory.missing_token",
   "memory.invalid_token", "memory.token", "gateway.authentication", "gateway.oidc",
-  "preflight.cycle", "preflight.error", "preflight.run",
+  "preflight.cycle", "preflight.error", "preflight.run", "preflight.pr_snapshot",
   "sandbox.session", "sandbox.cleanup", "sandbox.env", "sandbox.retention", "ready", "shutdown",
 ];
 
 const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+const token = "synthetic-secret-never-workload";
 
 /** Parse a record, requiring an ISO 8601 timestamp, and strip it for comparisons. */
 function parsed(line) {
@@ -28,6 +29,36 @@ function fixture() {
   const logger = createLifecycleLogger({ write: (line) => lines.push(line), now: () => time });
   return { logger, lines, advance: (ms) => { time += ms; } };
 }
+
+test("snapshot failure log allows only counts and HTTP status, not upstream detail", () => {
+  const { logger, lines } = fixture();
+  const snapshotCounts = { attempted: 3, rejected: 1, skipped: 2, detail: token };
+  logger.log("preflight.pr_snapshot", "failure", { snapshotCounts, snapshotHttpStatus: 503 });
+  logger.log("preflight.pr_snapshot", "failure", { snapshotCounts, snapshotHttpStatus: token });
+  logger.log("preflight.pr_snapshot", "failure", { snapshotCounts: { ...snapshotCounts, rejected: 4 } });
+  logger.log("preflight.run", "failure", { snapshotCounts });
+  assert.equal(lines.length, 1);
+  assert.equal(parsed(lines[0]).snapshotHttpStatus, 503);
+  assert.deepEqual(parsed(lines[0]).snapshotCounts, { attempted: 3, rejected: 1, skipped: 2 });
+  assert.doesNotMatch(lines[0], new RegExp(token));
+});
+
+test("structured preflight diagnostics reject arbitrary text, properties and accessors", () => {
+  const { logger, lines } = fixture();
+  logger.log("preflight.error", "failure", { logDiagnostic: { code: "upstream-http", status: 429 } });
+  for (const logDiagnostic of [
+    { code: "secret-token" },
+    { code: "upstream-http", status: "403 secret" },
+    { code: "upstream-http", status: 403, body: "secret" },
+    { code: "ledger-finding-id", index: 2, pullRequest: { repository: "org/repo", number: 1, body: "secret" } },
+    { get code() { return "secret"; } },
+    { code: "ledger-finding-id", index: 2, pullRequest: { get repository() { return "secret"; }, number: 1 } },
+  ]) logger.log("preflight.error", "failure", { logDiagnostic });
+  logger.log("preflight.run", "success", { logDiagnostic: { code: "upstream-http", status: 403 } });
+  assert.equal(lines.length, 1);
+  assert.equal(parsed(lines[0]).message, "Upstream request failed (HTTP 429)");
+  assert.doesNotMatch(JSON.stringify(lines), /secret/);
+});
 
 // pino adds its level to each record; everything else is our lifecycle schema.
 const fields = (line) => {
@@ -70,6 +101,21 @@ test("runtime rejects arbitrary event names, statuses, categories, and malformed
   assert.deepEqual(lines, []);
 });
 
+test("preflight diagnostics accept only fixed codes and never arbitrary values", () => {
+  const { logger, lines } = fixture();
+  for (const code of ["jenkins_not_configured", "jenkins_partial_unavailable", "jenkins_unavailable", "jenkins_snapshot_ambiguous"]) {
+    logger.log("preflight.run", "success", { preflightId: "obsint-jenkins-status", decision: "skip", logDiagnostic: code });
+  }
+  assert.deepEqual(lines.map((line) => JSON.parse(line).logDiagnostic), [
+    "jenkins_not_configured", "jenkins_partial_unavailable", "jenkins_unavailable", "jenkins_snapshot_ambiguous",
+  ]);
+  for (const code of ["https://secret.example/token", "jenkins_unavailable\nsecret", {}, null]) {
+    logger.log("preflight.run", "success", { logDiagnostic: code });
+  }
+  assert.equal(lines.length, 4);
+  assert.ok(lines.every((line) => !line.includes("secret")));
+});
+
 test("session diagnostics expose only fixed stage and error codes", () => {
   const { logger, lines } = fixture();
   const session = logger.start("sandbox.session");
@@ -78,6 +124,51 @@ test("session diagnostics expose only fixed stage and error codes", () => {
     { event: "sandbox.session", status: "start" },
     { event: "sandbox.session", status: "failure", durationMs: 0, category: "internal", stage: "runner", errorCode: "unavailable" },
   ]);
+});
+
+test("session failures carry the canonical RPC status and a redacted, bounded gateway message", () => {
+  const { logger, lines } = fixture();
+  const incident = "caller has reached the durable mutation admission limit; unresolved requests require reconciliation";
+  const session = logger.start("sandbox.session");
+  session.failure("internal", {
+    stage: "workspace", errorCode: "resource_exhausted", rpcStatus: "resource_exhausted", errorMessage: incident,
+  });
+  session.failure("internal", {
+    stage: "workspace", errorCode: "other", rpcStatus: "already_exists",
+    errorMessage: `upstream rejected bearer ${token} at https://user:secretpw@gateway.example.test/v1?token=${token}`,
+  });
+  assert.equal(lines.length, 3);
+  const [start, exhausted, exists] = lines.map((line) => JSON.parse(line));
+  assert.deepEqual(
+    { event: exhausted.event, status: exhausted.status, stage: exhausted.stage, errorCode: exhausted.errorCode, rpcStatus: exhausted.rpcStatus },
+    { event: "sandbox.session", status: "failure", stage: "workspace", errorCode: "resource_exhausted", rpcStatus: "resource_exhausted" },
+  );
+  assert.equal(exhausted.errorMessage, incident);
+  assert.equal(exists.rpcStatus, "already_exists");
+  assert.ok(!exists.errorMessage.includes(token), "credential value must not survive redaction");
+  assert.ok(!exists.errorMessage.includes("secretpw"), "URL userinfo must not survive redaction");
+  assert.ok(exists.errorMessage.includes("bearer [REDACTED]"));
+  // Only canonical Connect status names pass; malformed messages drop the
+  // whole record rather than partially logging untrusted text.
+  for (const options of [
+    { rpcStatus: "secret" }, { rpcStatus: "resource_exhausted " }, { rpcStatus: {} },
+    { errorMessage: `line\nbreak ${token}` }, { errorMessage: "" }, { errorMessage: {} }, { errorMessage: 7 },
+  ]) {
+    logger.log("sandbox.session", "failure", options);
+  }
+  assert.equal(lines.length, 3, "malformed status details are dropped, never logged");
+  assert.ok(lines.every((line) => !line.includes(token) && !line.includes("secretpw")));
+});
+
+test("gateway messages are bounded after redaction", () => {
+  const { logger, lines } = fixture();
+  const long = `caller has reached the durable mutation admission limit; retry after reconciliation bearer ${token} `;
+  logger.log("sandbox.session", "failure", { errorCode: "resource_exhausted", rpcStatus: "resource_exhausted", errorMessage: long.repeat(8) });
+  assert.equal(lines.length, 1);
+  const record = JSON.parse(lines[0]);
+  assert.ok(record.errorMessage.length <= 257, "message must be bounded");
+  assert.ok(record.errorMessage.endsWith("…"));
+  assert.ok(!record.errorMessage.includes(token), "credential spanning the cap is redacted whole, never in part");
 });
 
 test("retention records expose only opaque gateway names and a bounded duration", () => {
@@ -398,7 +489,7 @@ test("writer errors never escape or get logged, including rejected async writers
 
 test("production wiring preserves decision, filters runner env, and drains signal-racing sessions with mocks only", { timeout: 30000 }, async () => {
   const modules = {
-    "config.js": `export const readAuthConfig = () => ({ memoryUrl: new URL('https://memory.example') }); export const readBotMemoryUrl = () => new URL('https://memory.example/mcp'); export const readServiceGatewayUrl = () => new URL('https://services.example/'); export const readModelProxyUrl = () => undefined; export const readPublicEgressEnabled = () => false; export const readProfileGatewayEnabled = () => false; export const readSandboxRetentionMs = () => 0; export const readSessionLockTtlMs = () => 0; export const readPreflightStateDir = () => undefined; export const readSlackWebhooks = () => undefined; export const readJenkinsInstances = () => undefined; export const readJenkinsIdpJobs = () => undefined;`,
+    "config.js": `export const readAuthConfig = () => ({ memoryUrl: new URL('https://memory.example') }); export const readBotMemoryUrl = () => new URL('https://memory.example/mcp'); export const readServiceGatewayUrl = () => new URL('https://services.example/'); export const readModelProxyUrl = () => undefined; export const readPublicEgressEnabled = () => false; export const readProfileGatewayEnabled = () => false; export const readRegistryGatewayEnabled = () => false; export const readLightwellGatewayEnabled = () => false; export const readSandboxRetentionMs = () => 0; export const readSessionLockTtlMs = () => 0; export const readPreflightStateDir = () => undefined; export const readSlackWebhooks = () => undefined; export const readJenkinsInstances = () => undefined; export const readJenkinsIdpJobs = () => undefined;`,
     "preflight.js": `export const createCredentialProvider = () => ({ get: async () => {}, mint: async () => ({ token: 'mock-memory-credential', expiresAt: 123 }) }); export const preflightFailureMessage = () => 'failed';`,
     "gateway-config.js": `export const readGatewayConfig = () => ({});`,
     "gateway.js": `export const connectGateway = async () => ({ raw: {} });`,
@@ -409,7 +500,7 @@ test("production wiring preserves decision, filters runner env, and drains signa
         process.send({ event: 'host', environment: options.env });
         process.send({ event: 'minted', token: await options.memoryCredential() });
         const decision = { action: 'start', prompt: 'sensitive-prompt', scripts: [{ name: '01-work.py', status: 'start', content: 'sensitive-content' }] };
-        const profile = { name: 'fixture-profile', configPath: '/sensitive/config.yaml', image: { reference: 'registry.example/agent:runner' }, preflightEnv: { BOT_LABEL: 'profile-label', BOT_MEMORY_URL: 'https://untrusted.example/mcp' }, sandboxEnv: { SLACK_WEBHOOK_URL: 'wired-plain-value' }, sandboxEgress: [{ host: 'downloads.example.com', port: 443 }] };
+        const profile = { name: 'fixture-profile', configPath: '/sensitive/config.yaml', image: { reference: 'registry.example/agent:runner' }, preflightEnv: { BOT_LABEL: 'profile-label', BOT_MEMORY_URL: 'https://untrusted.example/mcp' }, sandboxEnv: { SLACK_WEBHOOK_URL: 'wired-plain-value' }, sandboxEgress: [{ host: 'downloads.example.com', port: 443 }], sandboxReadWrite: ['/dev/shm'] };
         const completed = options.launch(profile, 'a'.repeat(64), decision.prompt, decision, 'https://github.com/org/fixture-config.git');
         void completed.then(completion => process.send({ event: 'completion', completion }));
         await new Promise(resolve => setImmediate(resolve));
@@ -419,7 +510,7 @@ test("production wiring preserves decision, filters runner env, and drains signa
       export class SandboxSession {
         constructor({ raw, memory, runtime, memoryRuntime, serviceGatewayUrl, sandboxRetentionMs, onRetention, ...rest }) { if (!raw || !memory.credentialProvider.mint || memory.url.hostname !== 'memory.example' || runtime.kind !== 'legacy' || !memoryRuntime || serviceGatewayUrl.href !== 'https://services.example/' || sandboxRetentionMs !== 0 || typeof onRetention !== 'function' || Object.keys(rest).length) throw new Error('invalid session wiring'); }
         run(image, decision, environment, signal, options) {
-          process.send({ event: 'run', image, decision, environment, aborted: signal.aborted, sandboxEnv: options?.sandboxEnv, profileEgress: options?.profileEgress, profileGateway: options?.profileGateway });
+          process.send({ event: 'run', image, decision, environment, aborted: signal.aborted, sandboxEnv: options?.sandboxEnv, profileEgress: options?.profileEgress, profileGateway: options?.profileGateway, profileReadWrite: options?.profileReadWrite });
           process.exitCode = 7;
           process.kill(process.pid, 'SIGTERM');
           return new Promise(resolve => setTimeout(() => {
@@ -470,6 +561,7 @@ test("production wiring preserves decision, filters runner env, and drains signa
     assert.deepEqual(messages[2].profileEgress, [{ host: "downloads.example.com", port: 443 }]);
     // No reserved sandbox.env PROXY_URL in this profile: no gateway request.
     assert.equal(messages[2].profileGateway, undefined);
+    assert.deepEqual(messages[2].profileReadWrite, ["/dev/shm"]);
     assert.equal(messages[3].aborted, true);
     assert.equal(messages[4].completion, "gone");
     const records = stdout.trim().split("\n").map(JSON.parse);
@@ -490,7 +582,7 @@ test("production launch threads reserved-key PROXY_URL into run options and fail
   const origin = "https://team-gateway.example.test:8454";
   const repository = "https://github.com/org/fixture-config.git";
   const modules = {
-    "config.js": `export const readAuthConfig = () => ({ memoryUrl: new URL('https://memory.example') }); export const readBotMemoryUrl = () => new URL('https://memory.example/mcp'); export const readServiceGatewayUrl = () => new URL('https://services.example/'); export const readModelProxyUrl = () => undefined; export const readPublicEgressEnabled = () => false; export const readProfileGatewayEnabled = () => true; export const readSandboxRetentionMs = () => 0; export const readSessionLockTtlMs = () => 0; export const readPreflightStateDir = () => undefined; export const readSlackWebhooks = () => undefined; export const readJenkinsInstances = () => undefined; export const readJenkinsIdpJobs = () => undefined;`,
+    "config.js": `export const readAuthConfig = () => ({ memoryUrl: new URL('https://memory.example') }); export const readBotMemoryUrl = () => new URL('https://memory.example/mcp'); export const readServiceGatewayUrl = () => new URL('https://services.example/'); export const readModelProxyUrl = () => undefined; export const readPublicEgressEnabled = () => false; export const readProfileGatewayEnabled = () => true; export const readRegistryGatewayEnabled = () => false; export const readLightwellGatewayEnabled = () => false; export const readSandboxRetentionMs = () => 0; export const readSessionLockTtlMs = () => 0; export const readPreflightStateDir = () => undefined; export const readSlackWebhooks = () => undefined; export const readJenkinsInstances = () => undefined; export const readJenkinsIdpJobs = () => undefined;`,
     "preflight.js": `export const createCredentialProvider = () => ({ get: async () => {}, mint: async () => ({ token: 'mock-memory-credential', expiresAt: 123 }) }); export const preflightFailureMessage = () => 'failed';`,
     "gateway-config.js": `export const readGatewayConfig = () => ({});`,
     "gateway.js": `export const connectGateway = async () => ({ raw: {} });`,
@@ -739,7 +831,7 @@ test("dispatcher writes lifecycle and default cycle events to a regular stdout f
   const file = await open(path, "wx", 0o600);
   t.after(async () => { await file.close(); await rm(directory, { recursive: true, force: true }); });
   const modules = {
-    "config.js": `export const readAuthConfig = () => ({ memoryUrl: new URL('https://memory.example') }); export const readBotMemoryUrl = () => new URL('https://memory.example/mcp'); export const readServiceGatewayUrl = () => undefined; export const readModelProxyUrl = () => undefined; export const readPublicEgressEnabled = () => false; export const readProfileGatewayEnabled = () => false; export const readSandboxRetentionMs = () => 0; export const readSessionLockTtlMs = () => 0; export const readPreflightStateDir = () => undefined; export const readSlackWebhooks = () => undefined; export const readJenkinsInstances = () => undefined; export const readJenkinsIdpJobs = () => undefined;`,
+    "config.js": `export const readAuthConfig = () => ({ memoryUrl: new URL('https://memory.example') }); export const readBotMemoryUrl = () => new URL('https://memory.example/mcp'); export const readServiceGatewayUrl = () => undefined; export const readModelProxyUrl = () => undefined; export const readPublicEgressEnabled = () => false; export const readProfileGatewayEnabled = () => false; export const readRegistryGatewayEnabled = () => false; export const readLightwellGatewayEnabled = () => false; export const readSandboxRetentionMs = () => 0; export const readSessionLockTtlMs = () => 0; export const readPreflightStateDir = () => undefined; export const readSlackWebhooks = () => undefined; export const readJenkinsInstances = () => undefined; export const readJenkinsIdpJobs = () => undefined;`,
     "preflight.js": `export const createCredentialProvider = () => ({ get: async () => {}, mint: async () => ({ token: 'secret-credential', expiresAt: 123 }) }); export const preflightFailureMessage = () => 'failed';`,
     "gateway-config.js": `export const readGatewayConfig = () => ({});`,
     "gateway.js": `export const connectGateway = async () => ({ raw: {} });`,
@@ -783,7 +875,7 @@ test("dispatcher writes lifecycle and default cycle events to a regular stdout f
 
 test("SIGTERM with unresolved session cleanup logs shutdown failure and keeps nonzero exit", { timeout: 30000 }, async () => {
   const modules = {
-    "config.js": `export const readAuthConfig = () => ({ memoryUrl: new URL('https://memory.example') }); export const readBotMemoryUrl = () => new URL('https://memory.example/mcp'); export const readServiceGatewayUrl = () => undefined; export const readModelProxyUrl = () => undefined; export const readPublicEgressEnabled = () => false; export const readProfileGatewayEnabled = () => false; export const readSandboxRetentionMs = () => 0; export const readSessionLockTtlMs = () => 0; export const readPreflightStateDir = () => undefined; export const readSlackWebhooks = () => undefined; export const readJenkinsInstances = () => undefined; export const readJenkinsIdpJobs = () => undefined;`,
+    "config.js": `export const readAuthConfig = () => ({ memoryUrl: new URL('https://memory.example') }); export const readBotMemoryUrl = () => new URL('https://memory.example/mcp'); export const readServiceGatewayUrl = () => undefined; export const readModelProxyUrl = () => undefined; export const readPublicEgressEnabled = () => false; export const readProfileGatewayEnabled = () => false; export const readRegistryGatewayEnabled = () => false; export const readLightwellGatewayEnabled = () => false; export const readSandboxRetentionMs = () => 0; export const readSessionLockTtlMs = () => 0; export const readPreflightStateDir = () => undefined; export const readSlackWebhooks = () => undefined; export const readJenkinsInstances = () => undefined; export const readJenkinsIdpJobs = () => undefined;`,
     "preflight.js": `export const createCredentialProvider = () => ({ get: async () => {}, mint: async () => ({ token: 'mock-token', expiresAt: 123 }) }); export const preflightFailureMessage = () => 'failed';`,
     "gateway-config.js": `export const readGatewayConfig = () => ({});`,
     "gateway.js": `export const connectGateway = async () => ({ raw: {} });`,

@@ -299,11 +299,19 @@ fi
 # must not be fatal under set -e
 for pf in /etc/profile.d/*.sh; do [ -f "$pf" ] && . "$pf" || true; done
 
-# Run env preset entrypoint scripts — only for installed envs
+# Run env preset entrypoint scripts — only for installed envs.
+# Parsing is shared with presets/install-envs.sh (extract-envs.sh) so build-time
+# selection and runtime entrypoints always agree on which envs a profile lists.
+# Malformed envs content is fatal: guessing (or running everything) hides the
+# defect until the bot misbehaves in production.
 INSTALLED_ENVS=""
 for cfg in instance/*/agent/instance.yaml; do
     [ -f "$cfg" ] || continue
-    INSTALLED_ENVS="$INSTALLED_ENVS $(sed -n '/^envs:/,/^[^ ]/{ s/^  - //p }' "$cfg")"
+    if ! selected=$(bash presets/extract-envs.sh "$cfg"); then
+        echo "FATAL: cannot parse envs in $cfg — cannot determine installed presets" >&2
+        exit 1
+    fi
+    INSTALLED_ENVS="$INSTALLED_ENVS $selected"
 done
 INSTALLED_ENVS=$(echo "$INSTALLED_ENVS" | tr ' ' '\n' | sort -u | xargs)
 shopt -s nullglob

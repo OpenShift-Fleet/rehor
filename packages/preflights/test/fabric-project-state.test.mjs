@@ -80,7 +80,11 @@ async function run(options = {}) {
     handedOff,
     ticket(4),
     blockedByOtherTeam,
-    ticket(9, { [teamFieldId]: { id: "other-team" }, status: { name: "Done" } }),
+    ticket(9, {
+      parent: { key: "RHCLOUD-20" },
+      [teamFieldId]: { id: "other-team" },
+      status: { name: "Done" },
+    }),
     ticket(10, { parent: { key: "RHCLOUD-20" } }),
   ];
   const jiraResponse = (value) => {
@@ -90,16 +94,60 @@ async function run(options = {}) {
     return new Response(body, { headers: { "content-type": "application/json" } });
   };
   const ctx = createPreflightRunContext({
-    instanceId,
+    instanceId: options.instanceId ?? instanceId,
     instanceEnv: options.instanceEnv,
     repos: options.repos ?? repos,
     memory: {
       baseUrl: "https://memory.example",
       fetch: async (url, init) => {
         const { pathname, searchParams } = new URL(url);
+        if (pathname === "/mcp") {
+          const request = JSON.parse(init.body);
+          if (request.method === "initialize")
+            return Response.json(
+              {
+                jsonrpc: "2.0",
+                id: request.id,
+                result: {
+                  protocolVersion: "2025-03-26",
+                  capabilities: {},
+                  serverInfo: { name: "memory", version: "1" },
+                },
+              },
+              { headers: { "mcp-session-id": "test-session" } },
+            );
+          if (request.method === "notifications/initialized")
+            return new Response(null, { status: 202 });
+          const { name, arguments: args } = request.params;
+          const docs = options.taskDocuments ?? {};
+          const document = docs[args.external_key];
+          const result =
+            name === "task_document_list"
+              ? document
+                ? [{ id: 1, name: "planner-plan-v1", revision: 1 }]
+                : []
+              : document;
+          // The real FastMCP wire shape for an empty list carries no text
+          // content at all — only the wrapped structuredContent — so these
+          // fixtures exercise the production path a task without documents
+          // actually takes instead of masking client regressions.
+          const isEmptyList = name === "task_document_list" && !document;
+          return Response.json({
+            jsonrpc: "2.0",
+            id: request.id,
+            result: isEmptyList
+              ? {
+                  content: [],
+                  structuredContent: { result: [] },
+                  _meta: { fastmcp: { wrap_result: true } },
+                  isError: false,
+                }
+              : { content: [{ type: "text", text: JSON.stringify(result) }] },
+          });
+        }
         assert.equal(init.method, "GET");
         assert.equal(pathname, "/api/tasks");
-        assert.equal(searchParams.get("instance_id"), instanceId);
+        assert.equal(searchParams.get("instance_id"), options.instanceId ?? instanceId);
         assert.equal(searchParams.get("exclude_status"), null);
         if (options.memoryFailure) return Response.json({}, { status: 403 });
         const tasks = options.tasks ?? [];
@@ -138,9 +186,10 @@ async function run(options = {}) {
           return jiraResponse({ issues: children.slice(1), isLast: true });
         }
         assert.equal(init.method, "GET");
-        if (pathname.endsWith("/rest/api/2/myself")) {
-          return jiraResponse({ accountId: "authenticated-bot" });
-        }
+        if (pathname.endsWith("/rest/api/2/myself"))
+          return options.myselfFailure
+            ? new Response("forbidden", { status: 403 })
+            : jiraResponse({ accountId: "authenticated-bot" });
         if (pathname.endsWith(`/issue/${control.key}/comment`)) {
           const startAt = Number(searchParams.get("startAt"));
           return jiraResponse(
@@ -155,8 +204,15 @@ async function run(options = {}) {
         }
         if (pathname.endsWith(`/issue/${control.key}`)) return jiraResponse(controlIssue);
         if (pathname.endsWith(`/issue/${parentKey}`)) return jiraResponse(options.parent ?? parent);
-        assert.equal(pathname, "/service/github/repos/org/demo/pulls");
         assert.equal(searchParams.get("state"), "open");
+        options.githubReads?.push(pathname);
+        const upstreamStatus = options.githubStatuses?.[pathname];
+        if (upstreamStatus)
+          return Response.json(
+            { details: "should not enter diagnostics" },
+            { status: upstreamStatus },
+          );
+        assert.equal(pathname, "/service/github/repos/org/demo/pulls");
         if (options.githubFailure)
           return Response.json({ details: "should not enter diagnostics" }, { status: 403 });
         return Response.json(options.pulls ?? pulls);
@@ -175,13 +231,14 @@ async function run(options = {}) {
 
 function project(result) {
   assert.equal(result.status, "start", result.content);
+  assert.deepEqual(result.runnerContext, { verifiedJiraAccountId: "authenticated-bot" });
   const payload = JSON.parse(result.content);
   assert.equal(payload.implementation_label, implementationLabel);
   assert.equal(payload.projects.length, 1);
   return payload.projects[0];
 }
 
-const plannerCommand = (id, body = "PLANNER: /coord plan focus on rollout") => ({
+const plannerCommand = (id, body = "/coord plan focus on rollout") => ({
   id,
   body,
   created: "2026-11-23",
@@ -202,6 +259,180 @@ const coordinationBlock = (hash, tickets, omitHash = false) =>
     ticket_assignments: tickets,
   }) +
   "\n```";
+
+function plannerTaskDocument(children, { snapshotChildren = children } = {}) {
+  const ticketSnapshot = plannerTicketSnapshot(snapshotChildren, teamFieldId);
+  const inputSnapshotHash = planDigest(ticketSnapshot);
+  const planTickets = snapshotChildren.map((issue) => ({
+    id: issue.key,
+    dependencies: [],
+    criterion_ids: [],
+    definition_of_done: [],
+    touched_modules: [],
+    routing: { repository: "demo", lane: "human" },
+  }));
+  const data = {
+    schema_version: 1,
+    status: "published",
+    task_key: control.key,
+    control_key: control.key,
+    parent_key: parentKey,
+    request_comment_id: "12",
+    published_comment_id: "20",
+    plan_version: 1,
+    input_snapshot_hash: inputSnapshotHash,
+    ticket_snapshot: ticketSnapshot,
+    plan: {
+      schema_version: 1,
+      plan_version: 1,
+      epic_key: parentKey,
+      input_snapshot_hash: inputSnapshotHash,
+      tickets: planTickets,
+      diff: [],
+      questions: [],
+      assumptions: [],
+    },
+  };
+  return {
+    id: 1,
+    name: "planner-plan-v1",
+    revision: 1,
+    external_key: control.key,
+    source_type: "jira",
+    data,
+  };
+}
+
+test("preflight tracks a Framework-owned Chrome ticket through its approved delegation", async (t) => {
+  const delegation = { agent: "framework-config", team_id: "framework-team", label: "hcc-ai-bot" };
+  const chrome = ticket(3, {
+    [teamFieldId]: { id: delegation.team_id },
+    labels: ["phase:01", "repo:insights-chrome", "dev-bot-agent-ready"],
+  });
+  const delegatedControl = structuredClone(control);
+  delegatedControl.fields.labels.push("repo:insights-chrome");
+  const document = plannerTaskDocument([chrome]);
+  const delegatedRepos = {
+    ...repos,
+    "insights-chrome": { upstream: repos.demo.upstream, delegated_implementation: delegation },
+  };
+  document.data.validation_manifest = {
+    delegated_implementations: { "insights-chrome": delegation },
+  };
+  const routing = { lane: "agent", repository: "insights-chrome", agent: delegation.agent };
+  document.data.plan.tickets[0].routing = routing;
+  const options = {
+    control: delegatedControl,
+    children: [chrome],
+    repos: delegatedRepos,
+    tasks: [task("previous-snapshot")],
+    taskDocuments: { [control.key]: document },
+  };
+  const ready = project(await run(options));
+  assert.equal(ready.planner_plan.current, true);
+  assert.deepEqual(ready.ready, [{ key: chrome.key, repo_candidates: ["insights-chrome"] }]);
+  assert.equal(ready.planner_plan.assignments[chrome.key].agent, delegation.agent);
+
+  chrome.fields.labels.push(delegation.label);
+  const released = project(await run(options));
+  assert.equal(released.tickets[0].implementation_labeled, true);
+  assert.equal(released.plan_snapshot_hash, ready.plan_snapshot_hash);
+  assert.equal(released.open_pull_requests[chrome.key][0].number, 7);
+  assert.deepEqual(released.ready, []);
+
+  chrome.fields.labels.pop();
+  document.data.plan.tickets[0].routing = { ...routing, agent: "rbac-config" };
+  const invalid = project(await run(options));
+  assert.equal(invalid.planner_plan.current, false);
+  assert.deepEqual(invalid.ready, []);
+
+  for (const [reason, issue, savedRoutes] of [
+    ["missing saved delegation", chrome, {}],
+    ["changed saved label", chrome, { "insights-chrome": { ...delegation, label: "stale-label" } }],
+    [
+      "different source Team",
+      { ...chrome, fields: { ...chrome.fields, [teamFieldId]: { id: "other-team" } } },
+      { "insights-chrome": delegation },
+    ],
+    [
+      "assigned source ticket",
+      { ...chrome, fields: { ...chrome.fields, assignee: { accountId: "assigned-human" } } },
+      { "insights-chrome": delegation },
+    ],
+  ]) {
+    await t.test(reason, async () => {
+      const candidate = plannerTaskDocument([issue]);
+      candidate.data.plan.tickets[0].routing = routing;
+      candidate.data.validation_manifest = { delegated_implementations: savedRoutes };
+      const result = project(
+        await run({
+          ...options,
+          children: [issue],
+          taskDocuments: { [control.key]: candidate },
+        }),
+      );
+      assert.equal(result.planner_plan.current, false);
+    });
+  }
+
+  document.data.plan.tickets[0].routing = routing;
+  const edited = { ...chrome, fields: { ...chrome.fields, summary: "Changed after planning" } };
+  const stale = project(await run({ ...options, children: [edited] }));
+  assert.equal(stale.planner_plan.current, false);
+  assert.deepEqual(stale.ready, []);
+});
+
+test("legacy profiles keep the control allowlist and accept agent metadata on an ordinary route", async () => {
+  const child = ticket(3, { labels: ["phase:01", "repo:demo"] });
+  const document = plannerTaskDocument([child]);
+  document.data.plan.tickets[0].routing = { lane: "agent", repository: "demo", agent: "local" };
+  const result = project(
+    await run({
+      children: [child],
+      tasks: [task("previous-snapshot")],
+      taskDocuments: { [control.key]: document },
+    }),
+  );
+  assert.equal(result.planner_plan.current, true);
+  const unknown = project(
+    await run({
+      control: { ...control, fields: { ...control.fields, labels: [controlLabel, "repo:other"] } },
+      children: [child],
+    }),
+  );
+  assert.ok(unknown.gaps.includes("Control ticket has unknown repos: other"));
+});
+
+function blockedPlannerTaskDocument(requestCommentId) {
+  return {
+    id: 1,
+    name: "planner-plan-v1",
+    revision: 1,
+    external_key: control.key,
+    source_type: "jira",
+    data: {
+      schema_version: 1,
+      status: "mapping",
+      task_key: control.key,
+      control_key: control.key,
+      request_comment_id: requestCommentId,
+      pending_repository_review: {
+        request_comment_id: requestCommentId,
+        comment_id: "70",
+      },
+    },
+  };
+}
+
+function blockedPlannerTask(requestCommentId) {
+  return task("blocked", {
+    metadata: {
+      last_step: "planner_publication_blocked",
+      planner_request_comment_id: requestCommentId,
+      processed_comment_ids: [],
+    },
+  });
+}
 
 // Two-control scan where the first control is an actionable coordinator and
 // the second carries the planner route. Every read beyond the control search,
@@ -287,12 +518,12 @@ const task = (snapshot_hash, options = {}) => ({
   external_key: control.key,
   source_type: "jira",
   instance_id: instanceId,
-  status: "archived",
+  status: "active",
   metadata: { snapshot_hash, processed_comment_ids: [approval.id] },
   ...options,
 });
 
-test("selects direct same-Team scope, waits on external blockers, and observes PR-only changes", async () => {
+test("selects direct Epic scope, waits on external blockers, and observes PR-only changes", async () => {
   const first = project(await run());
   assert.equal(first.team_id, "team-1");
   assert.equal(first.first_run, true);
@@ -356,15 +587,157 @@ test("selects direct same-Team scope, waits on external blockers, and observes P
   assert.notEqual(changed.snapshot_hash, first.snapshot_hash);
 });
 
+test("a human PR opened after its Jira child enters Code Review wakes the coordinator", async () => {
+  const children = [
+    ticket(4, {
+      status: { name: "Code Review" },
+      assignee: { accountId: "human-owner" },
+    }),
+    ticket(5, { status: { name: "In Progress" }, labels: ["repo:demo"] }),
+  ];
+  const first = project(await run({ children, pulls: [] }));
+  const tasks = [task(first.snapshot_hash, { metadata: { snapshot_hash: first.snapshot_hash } })];
+  assert.equal(
+    (await run({ children, pulls: [pr(5, "[RHCLOUD-5] Work in progress")], tasks })).status,
+    "skip",
+  );
+  const changed = project(
+    await run({ children, pulls: [pr(4, "[RHCLOUD-4] Ready for review")], tasks }),
+  );
+  assert.deepEqual(Object.keys(changed.open_pull_requests), ["RHCLOUD-4"]);
+  assert.equal(changed.open_pull_requests["RHCLOUD-4"][0].number, 4);
+  assert.equal(changed.plan_snapshot_hash, first.plan_snapshot_hash);
+});
+
+test("a qualified Fullsend repo label preserves plan scope and PR discovery", async () => {
+  const props = {
+    status: { name: "Code Review" },
+    labels: ["phase:01", "repo:demo", implementationLabel],
+  };
+  const pulls = [pr(4, "[RHCLOUD-4] Ready for review")];
+  const initial = project(await run({ children: [ticket(4, props)], pulls }));
+  const routed = project(
+    await run({
+      children: [ticket(4, { ...props, labels: [...props.labels, "repo:org/demo"] })],
+      pulls,
+    }),
+  );
+  assert.equal(initial.open_pull_requests["RHCLOUD-4"][0].number, 4);
+  assert.equal(routed.open_pull_requests["RHCLOUD-4"][0].number, 4);
+  assert.equal(routed.plan_snapshot_hash, initial.plan_snapshot_hash);
+  assert.deepEqual(routed.open_pull_requests, initial.open_pull_requests);
+});
+
+test("a qualified Fullsend repo label leaves a new child ready for its planned repo", async () => {
+  const labels = ["phase:01", "repo:demo"];
+  const initial = project(await run({ children: [ticket(4, { labels })] }));
+  const qualified = project(
+    await run({ children: [ticket(4, { labels: [...labels, "repo:org/demo"] })] }),
+  );
+  assert.deepEqual(initial.ready, [{ key: "RHCLOUD-4", repo_candidates: ["demo"] }]);
+  assert.deepEqual(qualified.ready, initial.ready);
+  assert.deepEqual(qualified.blocked_tickets, []);
+  assert.deepEqual(qualified.tickets[0].repo_labels, ["repo:demo"]);
+});
+
+test("Code Review fallback isolates unsupported and failed repositories", async () => {
+  const configured = {
+    demo: repos.demo,
+    broken: { upstream: "https://other.example/org/broken" },
+    gitlab: { host: "gitlab", upstream: "https://github.com/org/gitlab" },
+    "a-limited": { upstream: "https://github.com/org/limited" },
+  };
+  const allowedControl = ticket(2, {
+    labels: [...control.fields.labels, "repo:broken", "repo:gitlab", "repo:a-limited"],
+  });
+  const githubReads = [];
+  const reviewChild = ticket(4, { status: { name: "Code Review" } });
+  const status = {
+    control: allowedControl,
+    repos: configured,
+    children: [reviewChild],
+    pulls: [pr(4, "[RHCLOUD-4] Review")],
+    githubReads,
+    githubStatuses: { "/service/github/repos/org/limited/pulls": 429 },
+  };
+  const result = project(await run(status));
+  assert.equal(result.open_pull_requests["RHCLOUD-4"][0].number, 4);
+  assert.deepEqual(result.github_pr_errors, {
+    "a-limited": "upstream HTTP 429",
+    broken: "Missing or unsupported upstream for repo broken",
+  });
+  assert.deepEqual(githubReads, [
+    "/service/github/repos/org/limited/pulls",
+    "/service/github/repos/org/demo/pulls",
+  ]);
+
+  const released = project(
+    await run({
+      ...status,
+      children: [
+        ticket(4, { status: { name: "Code Review" }, labels: ["phase:01", implementationLabel] }),
+      ],
+    }),
+  );
+  assert.equal(released.open_pull_requests["RHCLOUD-4"][0].number, 4);
+  assert.deepEqual(released.github_pr_errors, result.github_pr_errors);
+
+  const required = await run({
+    ...status,
+    children: [
+      ticket(4, {
+        status: { name: "Code Review" },
+        labels: ["phase:01", implementationLabel, "repo:broken"],
+      }),
+    ],
+  });
+  assert.equal(required.status, "error");
+  assert.match(required.content, /unsupported upstream for handed-off repo broken/);
+});
+
+test("a Code Review child with any explicit out-of-scope repo gets no PR lookup", async () => {
+  const githubReads = [];
+  const children = [
+    ticket(4, {
+      status: { name: "Code Review" },
+      labels: ["phase:01", "repo:demo", "repo:outside"],
+    }),
+    ticket(5, { status: { name: "Code Review" }, labels: ["phase:01", "repo:outside"] }),
+  ];
+  const result = project(
+    await run({ children, githubReads, pulls: [pr(4, "[RHCLOUD-4] Review")] }),
+  );
+  assert.deepEqual(result.open_pull_requests, {});
+  assert.deepEqual(githubReads, []);
+});
+
 test("ticket blockers do not suppress unrelated ready work; orphan control has its own stable gate", async () => {
   const owned = ticket(4, { assignee: { accountId: "owner" } });
   const outside = ticket(5, { labels: ["phase:01", "repo:foreign"] });
   const backlog = ticket(6);
+  const otherTeam = ticket(7, {
+    [teamFieldId]: { id: "other-team" },
+    status: { name: "Done" },
+  });
+  const unassignedTeam = ticket(8, {
+    [teamFieldId]: null,
+    status: { name: "Done" },
+  });
   const gated = project(
-    await run({ children: [owned, outside, backlog], params: { includeBacklog: false } }),
+    await run({
+      children: [owned, outside, backlog, otherTeam, unassignedTeam],
+      params: { includeBacklog: false },
+    }),
   );
   assert.deepEqual(gated.ready, [{ key: "RHCLOUD-6", repo_candidates: ["demo"] }]);
   assert.deepEqual(gated.gaps, []);
+  assert.deepEqual(
+    gated.tickets.map(({ key }) => key),
+    ["RHCLOUD-4", "RHCLOUD-5", "RHCLOUD-6", "RHCLOUD-7", "RHCLOUD-8"],
+  );
+  assert.equal(gated.tickets.find(({ key }) => key === "RHCLOUD-7").team_id, "other-team");
+  assert.equal(gated.tickets.find(({ key }) => key === "RHCLOUD-8").team_id, "");
+  assert.equal(gated.tickets.find(({ key }) => key === "RHCLOUD-8").suggested_team_id, "team-1");
   assert.deepEqual(gated.blocked_tickets, [
     { key: "RHCLOUD-4", reasons: ["ticket is not unassigned"] },
     { key: "RHCLOUD-5", reasons: ["repo label is outside the control ticket's allowlist"] },
@@ -377,10 +750,54 @@ test("ticket blockers do not suppress unrelated ready work; orphan control has i
   const orphan = ticket(2, { ...control.fields, parent: null });
   const report = project(await run({ control: orphan }));
   assert.equal(report.error, "Control ticket has no parent issue");
+  assert.deepEqual(
+    report.new_comments.map(({ id }) => id),
+    [approval.id],
+  );
   assert.equal(
     (await run({ control: orphan, tasks: [task(report.snapshot_hash)] })).status,
     "skip",
   );
+});
+
+test("closed controls do not route work, add gaps, or appear in plan changes", async () => {
+  const previous = ticket(4, { labels: [controlLabel] });
+  const finishedWork = ticket(5, { status: { name: "Closed" } });
+  const ready = ticket(6);
+  const earlier = project(await run({ children: [previous, finishedWork, ready] }));
+  assert.ok(earlier.gaps.includes("Parent has multiple same-Team control tickets"));
+  assert.equal(earlier.plan_snapshot[previous.key], undefined);
+
+  for (const name of ["Closed", "Done", "Resolved", "Release Pending"]) {
+    const closed = { ...previous, fields: { ...previous.fields, status: { name } } };
+    const result = project(
+      await run({
+        children: [closed, finishedWork, ready],
+        tasks: [
+          task(earlier.snapshot_hash, {
+            metadata: {
+              snapshot_hash: earlier.snapshot_hash,
+              plan_snapshot: earlier.plan_snapshot,
+            },
+          }),
+        ],
+      }),
+    );
+    assert.deepEqual(result.gaps, []);
+    assert.deepEqual(result.ready, [{ key: ready.key, repo_candidates: ["demo"] }]);
+    assert.deepEqual(Object.keys(result.plan_snapshot), [finishedWork.key, ready.key]);
+    assert.deepEqual(result.ticket_changes.removed, []);
+    assert.equal(result.plan_change_required, false);
+  }
+
+  const closedControl = { ...control, fields: { ...control.fields, status: { name: "Closed" } } };
+  const skipped = await run({
+    control: closedControl,
+    myselfFailure: true,
+    truncateComments: true,
+    memoryFailure: true,
+  });
+  assert.equal(skipped.status, "skip");
 });
 
 test("plan changes and pending approvals are reported against stored plan metadata", async () => {
@@ -525,16 +942,13 @@ test("routed coordinator feedback trusts Jira authorship instead of copied bot m
   );
 });
 
-test("planner requests preempt coordination before any task or repository read", async () => {
-  // A planner command on a LATER control preempts an actionable earlier
-  // control: the planner-first pass covers every sorted control before any
-  // coordination, task, or repository read, exactly like the Fabric Python.
+test("planner requests preempt coordination after task state checks", async () => {
   const { result, memoryReads, unexpected } = await plannerRun({});
   assert.equal(result.status, "start", result.content);
   assert.deepEqual(JSON.parse(result.content), {
     planner: { control_key: "RHCLOUD-8", comment_id: "12", parent_key: "RHCLOUD-1" },
   });
-  assert.equal(memoryReads, 0);
+  assert.equal(memoryReads, 1);
   assert.deepEqual(unexpected, []);
 
   // A label-lagged candidate is skipped before its comments are read, so a
@@ -549,17 +963,20 @@ test("planner requests preempt coordination before any task or repository read",
   // An answered command (receipt marker quotes the command comment id) and a
   // route that is not the first line both fall through to coordination.
   const answered = project(
-    await run({ comments: [plannerCommand("12"), plannerReceiptComment("13", "12")] }),
+    await run({
+      comments: [plannerCommand("12", "PLANNER: /coord plan"), plannerReceiptComment("13", "12")],
+    }),
   );
   assert.equal(answered.control_key, "RHCLOUD-2");
   assert.deepEqual(answered.new_comments, []);
-  assert.equal(answered.planner_plan.comment_id, "13");
+  assert.equal(answered.planner_plan.comment_id, null);
+  assert.equal(answered.planner_plan.state_missing, true);
   const notFirstLine = project(
     await run({
       comments: [
         {
           id: "12",
-          body: "context\nPLANNER: /coord plan",
+          body: "Could you explain how this works?\n/coord plan",
           created: "",
           author: { accountId: "human-user" },
         },
@@ -567,6 +984,10 @@ test("planner requests preempt coordination before any task or repository read",
     }),
   );
   assert.equal(notFirstLine.control_key, "RHCLOUD-2");
+  assert.deepEqual(
+    notFirstLine.new_comments.map(({ id }) => id),
+    ["12"],
+  );
 
   // A control whose label already fell out of the search index cannot route
   // a planner request; it is simply not enrolled.
@@ -575,7 +996,126 @@ test("planner requests preempt coordination before any task or repository read",
   assert.equal((await run({ control: lagged, comments: [plannerCommand("12")] })).status, "skip");
 });
 
-test("planner receipt identity is always verified with Jira /myself", async () => {
+test("a publication-blocked Planner request stays quiet until new user input arrives", async () => {
+  const requestId = "12";
+  const comments = [
+    plannerCommand(requestId, "PLANNER: /coord plan"),
+    plannerReceiptComment("20", requestId, "Plan publication blocked"),
+  ];
+  const options = {
+    comments,
+    tasks: [blockedPlannerTask(requestId)],
+    taskDocuments: { [control.key]: blockedPlannerTaskDocument(requestId) },
+  };
+
+  const repeated = await run(options);
+  assert.equal(repeated.status, "skip");
+  assert.match(repeated.content, /No changed RHCLOUD control tickets/);
+
+  const retried = await run({
+    ...options,
+    comments: [...comments, plannerCommand("21", "PLANNER: /coord plan focus on rollout")],
+  });
+  assert.equal(retried.status, "start", retried.content);
+  assert.deepEqual(JSON.parse(retried.content), {
+    planner: { control_key: control.key, comment_id: "21", parent_key: parentKey },
+  });
+});
+
+test("an old input-bound Jira receipt does not acknowledge a refreshed planner draft", async () => {
+  const children = [handedOff, ticket(4), blockedByOtherTeam];
+  const document = plannerTaskDocument(children);
+  const olderInput = "a".repeat(64);
+  const currentInput = "b".repeat(64);
+  const oldReceipt = plannerReceiptComment("19", "12", `Planner publication input: ${olderInput}`);
+  const newReceipt = plannerReceiptComment(
+    "20",
+    "12",
+    `Planner publication input: ${currentInput}`,
+  );
+  const options = {
+    children,
+    tasks: [task("older-state")],
+    comments: [plannerCommand("12"), oldReceipt],
+  };
+  const draft = await run({
+    ...options,
+    taskDocuments: {
+      [control.key]: { ...document, data: { ...document.data, status: "mapping" } },
+    },
+  });
+  assert.equal(draft.status, "start", draft.content);
+  assert.equal(JSON.parse(draft.content).planner.comment_id, "12");
+
+  const ready = await run({
+    ...options,
+    comments: [...options.comments, newReceipt],
+    taskDocuments: {
+      [control.key]: { ...document, data: { ...document.data, publication_input: currentInput } },
+    },
+  });
+  const coordinated = project(ready);
+  assert.equal(coordinated.planner_plan.comment_id, "20");
+});
+
+test("a prepared plan with a matching Jira receipt recovers before a newer Planner command", async () => {
+  const children = [handedOff, ticket(4), blockedByOtherTeam];
+  const document = plannerTaskDocument(children);
+  const input = "a".repeat(64);
+  const earlier = plannerCommand("12");
+  const receipt = plannerReceiptComment("20", "12", `Planner publication input: ${input}`);
+  const newer = plannerCommand("21", "/coord plan check the new scope");
+  const prepared = {
+    ...document.data,
+    status: "prepared",
+    published_comment_id: null,
+    publication_input: input,
+  };
+  const route = async (data, jiraReceipt = receipt) => {
+    const result = await run({
+      children,
+      tasks: [task("planner-task")],
+      comments: [earlier, jiraReceipt, newer],
+      taskDocuments: { [control.key]: { ...document, data } },
+    });
+    assert.equal(result.status, "start", result.content);
+    return JSON.parse(result.content).planner.comment_id;
+  };
+
+  assert.equal(await route(prepared), "12");
+  assert.equal(await route({ ...prepared, status: "published", published_comment_id: "20" }), "21");
+  assert.equal(await route({ ...prepared, publication_input: "b".repeat(64) }), "21");
+  assert.equal(await route(prepared, { ...receipt, author: { accountId: "human-user" } }), "21");
+});
+
+test("fresh Coordinator feedback still runs for a publication-blocked Planner task", async () => {
+  const requestId = "12";
+  const result = await run({
+    comments: [
+      plannerCommand(requestId, "PLANNER: /coord plan"),
+      plannerReceiptComment("20", requestId, "Plan publication blocked"),
+      {
+        id: "21",
+        body: "Please continue with the available implementation tickets.",
+        author: { accountId: "human-user" },
+      },
+    ],
+    tasks: [blockedPlannerTask(requestId)],
+    taskDocuments: { [control.key]: blockedPlannerTaskDocument(requestId) },
+  });
+
+  assert.equal(result.status, "start", result.content);
+  const payload = JSON.parse(result.content);
+  assert.deepEqual(payload.projects[0].new_comments, [
+    {
+      id: "21",
+      body: "Please continue with the available implementation tickets.",
+      created: null,
+    },
+  ]);
+});
+
+test("only the authenticated Jira bot's planner comment can acknowledge a request", async () => {
   const request = {
     id: "50",
     body: "PLANNER: /coord plan",
@@ -593,127 +1133,265 @@ test("planner receipt identity is always verified with Jira /myself", async () =
     parent_key: parentKey,
     comment_id: "50",
   });
+  assert.deepEqual(result.runnerContext, { verifiedJiraAccountId: "authenticated-bot" });
   const acknowledged = await run({
     comments: [request, { ...receipt, author: { accountId: "authenticated-bot" } }],
   });
   assert.equal(JSON.parse(acknowledged.content).planner, undefined);
+  assert.deepEqual(acknowledged.runnerContext, { verifiedJiraAccountId: "authenticated-bot" });
+  assert.equal(JSON.parse(acknowledged.content).projects[0].planner_plan.comment_id, null);
   assert.doesNotMatch(acknowledged.content, /authenticated-bot|another-user/);
 });
 
-test("planner plan reports the newest receipt and whether it covers current tickets", async () => {
-  const childIssues = [handedOff, ticket(4), blockedByOtherTeam];
-  const digest = planDigest(plannerTicketSnapshot(childIssues, teamFieldId));
-  const assignments = {
-    "RHCLOUD-3": { phase: "phase:01", repository: "demo", dependencies: [] },
-    "RHCLOUD-4": { phase: "phase:02", repository: "demo", dependencies: [] },
-    "RHCLOUD-5": { phase: "phase:03", repository: "demo", dependencies: [] },
-  };
+test("the preflight fails closed when dispatcher Jira identity cannot be verified", async () => {
+  const result = await run({ myselfFailure: true });
+  assert.equal(result.status, "error");
+  assert.match(result.content, /verify Jira bot account/);
+});
 
-  const none = project(await run());
-  assert.deepEqual(none.planner_plan, {
-    comment_id: null,
-    assignments: {},
-    current: false,
-    input_snapshot_hash: null,
-    current_snapshot_hash: digest,
+// --- planner blocked-retry pacing (REHOR-289 machinery on the planner route) ---
+
+test("identical failed planner request is paced until the window, a new comment, or new blockers", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-07T10:00:00Z") });
+  const scope = "planner-pacing";
+  // The coordination fingerprint ignores planner commands, so a snapshot
+  // captured without comments also matches a scan that only adds one.
+  const captured = await run({ instanceId: scope, comments: [] });
+  assert.equal(captured.status, "start", captured.content);
+  const snapshotHash = JSON.parse(captured.content).projects[0].snapshot_hash;
+  const blockedTask = (blockers) => ({
+    external_key: control.key,
+    source_type: "jira",
+    instance_id: scope,
+    status: "in_progress",
+    metadata: { snapshot_hash: snapshotHash, blockers },
   });
-  assert.equal(none.planner_plan_current, false);
-
-  const current = project(
-    await run({
-      comments: [
-        approval,
-        plannerReceiptComment("20", "12", coordinationBlock(digest, assignments)),
-      ],
-    }),
-  );
-  assert.equal(current.planner_plan_current, true);
-  assert.deepEqual(current.planner_plan, {
-    comment_id: "20",
-    assignments,
-    current: true,
-    input_snapshot_hash: digest,
-    current_snapshot_hash: digest,
-    diff: [],
-    questions: [],
-    assumptions: [],
-    tickets: [],
+  const scan = (over = {}) =>
+    run({
+      instanceId: scope,
+      comments: [plannerCommand("12")],
+      tasks: [blockedTask(["Could not verify the coordinator Jira account"])],
+      params: { blocked_retry_minutes: 120 },
+      ...over,
+    });
+  // First attempt: the request is offered and the offer is recorded.
+  const offered = await scan();
+  assert.deepEqual(JSON.parse(offered.content).planner, {
+    control_key: control.key,
+    parent_key: parentKey,
+    comment_id: "12",
   });
-
-  // A stale input hash keeps the assignments visible but not current.
-  const staleHash = "0".repeat(64);
-  const stale = project(
-    await run({
-      comments: [
-        approval,
-        plannerReceiptComment("20", "12", coordinationBlock(staleHash, assignments)),
-      ],
-    }),
-  );
-  assert.equal(stale.planner_plan_current, false);
-  assert.equal(stale.planner_plan.input_snapshot_hash, staleHash);
-  assert.deepEqual(stale.planner_plan.assignments, assignments);
-
-  // A parseable block that omits input_snapshot_hash still emits the field
-  // as null (Python dict.get), never drops it from the JSON payload.
-  const missingHashResult = await run({
-    comments: [
-      approval,
-      plannerReceiptComment("20", "12", coordinationBlock(null, assignments, true)),
-    ],
+  // Same planner comment, same recorded blockers, unchanged snapshot, inside
+  // the window: the planner route is not re-offered and the control is
+  // unchanged, so the scan degrades to a plain skip.
+  assert.equal((await scan()).status, "skip");
+  assert.equal((await scan()).status, "skip");
+  // Window expiry is a valid wakeup: the request is offered again.
+  t.mock.timers.tick(120 * 60_000);
+  const reoffered = await scan();
+  assert.deepEqual(JSON.parse(reoffered.content).planner, {
+    control_key: control.key,
+    parent_key: parentKey,
+    comment_id: "12",
   });
-  assert.equal(missingHashResult.status, "start");
-  const missingHashPayload = JSON.parse(missingHashResult.content);
-  assert.deepEqual(missingHashPayload.projects[0].planner_plan, {
-    comment_id: "20",
-    assignments,
-    current: false,
-    input_snapshot_hash: null,
-    current_snapshot_hash: digest,
-    diff: [],
-    questions: [],
-    assumptions: [],
-    tickets: [],
+  // A new human planner command supersedes the earlier request and wakes
+  // immediately even inside the fresh window.
+  const rerequested = await scan({
+    comments: [plannerCommand("12"), plannerCommand("15")],
   });
-  assert.match(missingHashResult.content, /"input_snapshot_hash":null/);
-
-  // Invalid phases, unknown repositories, and missing tickets invalidate.
-  for (const invalid of [
-    { ...assignments, "RHCLOUD-4": { phase: "phase:2", repository: "demo" } },
-    { ...assignments, "RHCLOUD-4": { phase: "phase:02", repository: "foreign" } },
-    { "RHCLOUD-3": assignments["RHCLOUD-3"], "RHCLOUD-4": assignments["RHCLOUD-4"] },
-  ]) {
-    const broken = project(
-      await run({
-        comments: [approval, plannerReceiptComment("20", "12", coordinationBlock(digest, invalid))],
-      }),
-    );
-    assert.equal(broken.planner_plan_current, false, JSON.stringify(invalid));
-  }
-
-  // Only the NEWEST receipt counts, however invalid: the coordinator asks
-  // for a fresh plan instead of falling back to an older valid one.
-  const newestWins = project(
-    await run({
-      comments: [
-        approval,
-        plannerReceiptComment("20", "12", coordinationBlock(digest, assignments)),
-        plannerReceiptComment("21", "19"),
-      ],
-    }),
-  );
-  assert.deepEqual(newestWins.planner_plan, {
-    comment_id: "21",
-    assignments: {},
-    current: false,
-    input_snapshot_hash: null,
-    current_snapshot_hash: digest,
+  assert.deepEqual(JSON.parse(rerequested.content).planner, {
+    control_key: control.key,
+    parent_key: parentKey,
+    comment_id: "15",
+  });
+  // A different pending request comment id is a different signal entirely.
+  // The receipt moves this control to the document-checked route, so the
+  // scan provides the stored plan document that path requires.
+  const superseded = await scan({
+    comments: [plannerCommand("15"), plannerReceiptComment("13", "12")],
+    taskDocuments: {
+      [control.key]: plannerTaskDocument([handedOff, ticket(4), blockedByOtherTeam]),
+    },
+  });
+  assert.deepEqual(JSON.parse(superseded.content).planner, {
+    control_key: control.key,
+    parent_key: parentKey,
+    comment_id: "15",
+  });
+  // Changed recorded blockers wake immediately inside the window.
+  const changed = await scan({
+    tasks: [blockedTask(["Konflux build failing with HTTP 401"])],
+  });
+  assert.deepEqual(JSON.parse(changed.content).planner, {
+    control_key: control.key,
+    parent_key: parentKey,
+    comment_id: "12",
   });
 });
 
-test("planner receipts wake the coordinator while unrouted chatter does not", async () => {
+test("planner blocked-retry leaves first attempts and blocker-free tasks unpaced", async () => {
+  const scope = "planner-pacing-untracked";
+  const scan = (tasks) =>
+    run({
+      instanceId: scope,
+      comments: [plannerCommand("12")],
+      tasks,
+      params: { blocked_retry_minutes: 120 },
+    });
+  // No coordinator task recorded yet: the first attempt is always offered.
+  assert.equal(JSON.parse((await scan([])).content).planner.comment_id, "12");
+  // A task without recorded blockers never paces.
+  const bare = await scan([
+    {
+      external_key: control.key,
+      source_type: "jira",
+      instance_id: scope,
+      status: "in_progress",
+      metadata: { snapshot_hash: "stale" },
+    },
+  ]);
+  assert.equal(JSON.parse(bare.content).planner.comment_id, "12");
+});
+
+test("planner requests stay unconditional without blocked_retry_minutes", async () => {
+  const scope = "planner-pacing-default";
+  const scan = () => run({ instanceId: scope, comments: [plannerCommand("12")], tasks: [] });
+  // Backward-compatible default: the gate is inactive, so every scan
+  // re-offers the request exactly like the legacy Python routing.
+  const first = await scan();
+  const second = await scan();
+  for (const result of [first, second]) {
+    assert.equal(result.status, "start", result.content);
+    assert.deepEqual(JSON.parse(result.content).planner, {
+      control_key: control.key,
+      parent_key: parentKey,
+      comment_id: "12",
+    });
+  }
+});
+
+test("planner plan is restored from the task document, not comment payloads", async () => {
+  const childIssues = [handedOff, ticket(4), blockedByOtherTeam];
+  const digest = planDigest(plannerTicketSnapshot(childIssues, teamFieldId));
+  const document = plannerTaskDocument(childIssues);
+  const expectedAssignments = Object.fromEntries(
+    childIssues.map(({ key }) => [
+      key,
+      {
+        phase: "phase:01",
+        repository: "demo",
+        lane: "human",
+        dependencies: [],
+        criterion_ids: [],
+        definition_of_done: [],
+        touched_modules: [],
+      },
+    ]),
+  );
+
+  const none = project(await run());
+  assert.equal(none.planner_plan.comment_id, null);
+  assert.deepEqual(none.planner_plan.assignments, {});
+  assert.equal(none.planner_plan.current, false);
+  assert.equal(none.planner_plan.current_snapshot_hash, digest);
+  assert.equal(none.planner_plan_current, false);
+
+  const restored = project(
+    await run({
+      tasks: [task("prior-snapshot")],
+      taskDocuments: { [control.key]: document },
+      comments: [
+        approval,
+        // A conflicting legacy payload must not override the stored plan.
+        plannerReceiptComment("21", "12", coordinationBlock("0".repeat(64), {})),
+      ],
+    }),
+  );
+  assert.equal(restored.planner_plan_current, true);
+  assert.deepEqual(restored.planner_plan, {
+    comment_id: "20",
+    assignments: expectedAssignments,
+    current: true,
+    input_snapshot_hash: digest,
+    current_snapshot_hash: digest,
+    plan_version: 1,
+    diff: [],
+    questions: [],
+    assumptions: [],
+    tickets: document.data.plan.tickets,
+    state_missing: false,
+    reinitialization_required: false,
+    reinitialization_action_id: "planner-state-reinit-RHCLOUD-2-797f4206143d",
+  });
+
+  // The stored document remains visible but is marked stale when live ticket
+  // inputs diverge from its saved snapshot.
+  const olderChildren = [
+    handedOff,
+    ticket(4, { description: "Earlier scope" }),
+    blockedByOtherTeam,
+  ];
+  const stale = project(
+    await run({
+      tasks: [task("prior-snapshot")],
+      taskDocuments: {
+        [control.key]: plannerTaskDocument(childIssues, { snapshotChildren: olderChildren }),
+      },
+    }),
+  );
+  assert.equal(stale.planner_plan_current, false);
+  assert.equal(
+    stale.planner_plan.input_snapshot_hash,
+    plannerTaskDocument(childIssues, { snapshotChildren: olderChildren }).data.input_snapshot_hash,
+  );
+  assert.deepEqual(stale.planner_plan.assignments, expectedAssignments);
+});
+
+test("a coordinator task predating the document store completes its scan", async () => {
+  // The empty-list incident: FastMCP sends no text content for an empty
+  // task_document_list, so every coordinator task without a durable
+  // planner-plan-v1 document used to fail the whole scan with "returned no
+  // JSON content". With prior plan activity the scan must instead complete,
+  // report the missing planner state, and gate reinitialization on the
+  // marker comment.
+  const priorActivity = [approval, ownComment, plannerReceiptComment("13", "12")];
+  const missing = project(await run({ tasks: [task("prior-snapshot")], comments: priorActivity }));
+  assert.equal(missing.planner_plan.state_missing, true);
+  assert.equal(missing.planner_plan.reinitialization_required, true);
+  assert.equal(
+    missing.planner_plan.reinitialization_action_id,
+    "planner-state-reinit-RHCLOUD-2-797f4206143d",
+  );
+  // Once the re-initialization marker is posted the same scan stays quiet:
+  // the state is still missing but the request is already recorded.
+  const requested = project(
+    await run({
+      tasks: [task("prior-snapshot")],
+      comments: [
+        ...priorActivity,
+        {
+          id: "14",
+          body: "Coordinator action: planner-state-reinit-RHCLOUD-2-797f4206143d",
+          author: { accountId: "authenticated-bot" },
+        },
+      ],
+    }),
+  );
+  assert.equal(requested.planner_plan.state_missing, true);
+  assert.equal(requested.planner_plan.reinitialization_required, false);
+});
+
+test("plain questions and planner receipts wake the coordinator", async () => {
   const base = project(await run());
-  const plain = { id: "12", body: "plain human note", created: "2026-11-21" };
+  const plain = { id: "12", body: "What can the Coordinator do?", created: "2026-11-21" };
+  const question = project(
+    await run({
+      comments: [approval, ownComment, { ...plain, author: { accountId: "human-user" } }],
+      tasks: [task(base.snapshot_hash)],
+    }),
+  );
+  assert.deepEqual(question.new_comments, [plain]);
+  assert.notEqual(question.snapshot_hash, base.snapshot_hash);
   assert.equal(
     (
       await run({
@@ -737,7 +1415,10 @@ test("planner receipts wake the coordinator while unrouted chatter does not", as
   );
   assert.equal(woken.first_run, false);
   assert.deepEqual(woken.new_comments, []);
-  assert.equal(woken.planner_plan.comment_id, "13");
+  assert.equal(woken.planner_plan.comment_id, null);
+  assert.deepEqual(woken.planner_plan.assignments, {});
+  assert.equal(woken.planner_plan.state_missing, true);
+  assert.equal(woken.planner_plan.reinitialization_required, true);
 });
 
 test("Python latest snapshot and fingerprint match ADF, normalized assignee and planning fields", async () => {
@@ -837,7 +1518,10 @@ const goldenBootstrap = JSON.parse(`
     "comment_id": null,
     "current": false,
     "current_snapshot_hash": "f203933c8c1bbaa03025546c4fb7be7e90863f793e55f8ad70d1169a986e8dc2",
-    "input_snapshot_hash": null
+    "input_snapshot_hash": null,
+    "state_missing": true,
+    "reinitialization_required": false,
+    "reinitialization_action_id": "planner-state-reinit-RHCLOUD-2-9046c0d105f4"
   },
   "planner_plan_current": false,
   "plan_snapshot": {
@@ -888,6 +1572,8 @@ const goldenBootstrap = JSON.parse(`
       ],
       "repo_labels": [],
       "status": "New",
+      "team_id": "42",
+      "suggested_team_id": "",
       "summary": "First implementation ticket"
     }
   ],
@@ -913,13 +1599,40 @@ const goldenWake = JSON.parse(`
   "plan_approval_pending": false,
   "plan_change_required": false,
   "planner_plan": {
-    "assignments": {},
-    "comment_id": null,
-    "current": false,
+    "assignments": {
+      "RHCLOUD-3": {
+        "phase": "phase:01",
+        "repository": "demo",
+        "lane": "human",
+        "dependencies": [],
+        "criterion_ids": [],
+        "definition_of_done": [],
+        "touched_modules": []
+      }
+    },
+    "comment_id": "20",
+    "current": true,
     "current_snapshot_hash": "f203933c8c1bbaa03025546c4fb7be7e90863f793e55f8ad70d1169a986e8dc2",
-    "input_snapshot_hash": null
+    "input_snapshot_hash": "f203933c8c1bbaa03025546c4fb7be7e90863f793e55f8ad70d1169a986e8dc2",
+    "plan_version": 1,
+    "diff": [],
+    "questions": [],
+    "assumptions": [],
+    "tickets": [
+      {
+        "id": "RHCLOUD-3",
+        "dependencies": [],
+        "criterion_ids": [],
+        "definition_of_done": [],
+        "touched_modules": [],
+        "routing": { "repository": "demo", "lane": "human" }
+      }
+    ],
+    "state_missing": false,
+    "reinitialization_required": false,
+    "reinitialization_action_id": "planner-state-reinit-RHCLOUD-2-9046c0d105f4"
   },
-  "planner_plan_current": false,
+  "planner_plan_current": true,
   "plan_snapshot": {
     "RHCLOUD-3": {
       "assignee": "",
@@ -961,6 +1674,8 @@ const goldenWake = JSON.parse(`
       ],
       "repo_labels": [],
       "status": "Release Pending",
+      "team_id": "42",
+      "suggested_team_id": "",
       "summary": "First implementation ticket"
     }
   ],
@@ -981,8 +1696,14 @@ test("start content is identical to the Fabric Python preflight reference output
     },
   });
   assert.equal(
-    (await parityRun({ control: activeControl, children: [parityChild()], tasks: [stored] }))
-      .status,
+    (
+      await parityRun({
+        control: activeControl,
+        children: [parityChild()],
+        tasks: [stored],
+        taskDocuments: { [control.key]: plannerTaskDocument([parityChild()]) },
+      })
+    ).status,
     "skip",
   );
 
@@ -990,7 +1711,12 @@ test("start content is identical to the Fabric Python preflight reference output
   // leaves the plan digest untouched, so no plan revision is required.
   const completed = parityChild({ status: { name: "Release Pending" } });
   const woken = project(
-    await parityRun({ control: activeControl, children: [completed], tasks: [stored] }),
+    await parityRun({
+      control: activeControl,
+      children: [completed],
+      tasks: [stored],
+      taskDocuments: { [control.key]: plannerTaskDocument([parityChild()]) },
+    }),
   );
   assert.deepEqual(woken, goldenWake);
   assert.equal(woken.plan_snapshot_hash, bootstrap.plan_snapshot_hash);
@@ -1212,6 +1938,10 @@ test("unavailable or partial reads never produce actionable payloads", async () 
     assert.equal(result.status, "error", option);
     assert.doesNotMatch(result.content, /should not enter diagnostics/);
   }
+  const failedGitHub = await run({ githubFailure: true });
+  assert.match(failedGitHub.content, /upstream HTTP 403/);
+  assert.match(failedGitHub.errorDetails[0], /https:\/\/proxy\.example\/service\/github/);
+  assert.match(failedGitHub.errorDetails[0], /should not enter diagnostics/);
   const missingMap = await run({ repos: {} });
   assert.equal(missingMap.status, "error");
   assert.match(missingMap.content, /repository map/);
@@ -1244,10 +1974,10 @@ test("missing requested planning fields fail closed while explicit null is valid
   }
   const omittedTeam = ticket(4);
   delete omittedTeam.fields[teamFieldId];
-  assert.match(
-    (await run({ children: [omittedTeam] })).content,
-    new RegExp(`Missing Jira field ${teamFieldId}`),
-  );
+  const omittedTeamProject = project(await run({ children: [omittedTeam] }));
+  const omittedTeamTicket = omittedTeamProject.tickets.find(({ key }) => key === "RHCLOUD-4");
+  assert.equal(omittedTeamTicket.team_id, "");
+  assert.equal(omittedTeamTicket.suggested_team_id, "team-1");
   const nullTeam = ticket(4, { [teamFieldId]: null });
   assert.equal((await run({ children: [nullTeam] })).status, "start");
   const nullParent = { ...parent, fields: { summary: null, description: null, status: null } };
@@ -1317,15 +2047,16 @@ test("ambiguous Python numeric and object representations fail closed", async ()
   const reordered = project(await run({ children: [reorderedKeys] }));
   assert.equal(reordered.plan_snapshot["RHCLOUD-4"].description, "");
   // JSON-encoded string team fields carry no team through the wrapped MCP
-  // shape (the string never matches the id pattern), so the child is simply
-  // out of scope instead of failing the whole read.
+  // shape (the string never matches the id pattern), so the child remains in
+  // the Epic inventory with the control Team recommended for assignment.
   const encodedTeam = ticket(4, { [teamFieldId]: '{"id":1.0}' });
-  const excluded = project(await run({ children: [encodedTeam] }));
+  const encodedTeamProject = project(await run({ children: [encodedTeam] }));
   assert.deepEqual(
-    excluded.tickets.map(({ key }) => key),
-    [],
+    encodedTeamProject.tickets.map(({ key }) => key),
+    ["RHCLOUD-4"],
   );
-  assert.equal(excluded.team_id, "team-1");
+  assert.equal(encodedTeamProject.tickets[0].team_id, "");
+  assert.equal(encodedTeamProject.tickets[0].suggested_team_id, "team-1");
   // Float team ids inside the wrapped value still fail closed.
   const floatTeam = ticket(4, { [teamFieldId]: { id: "FLOAT_LEXEME" } });
   assert.match(
@@ -1344,4 +2075,253 @@ test("ambiguous Python numeric and object representations fail closed", async ()
     (await run({ children: [rawDescription], lexemes: { FLOAT_LEXEME: "1e0" } })).content,
     /Unsupported Jira number representation in snapshot/,
   );
+});
+
+const placementUser = (id, text) => ({ id, body: adf("paragraph", text), author: approval.author });
+const placementReceipt = (id, marker) => ({
+  id,
+  body: {
+    type: "doc",
+    version: 1,
+    content: [
+      ...adf("heading", "COORDINATOR: Coordinator update - Ticket placement #1").content,
+      ...adf("paragraph", "Verify the child tickets before planning.").content,
+      ...adf("paragraph", "If the table is right, post /coord placement approve.").content,
+      ...adf("paragraph", `Coordinator action: ${marker}`).content,
+    ],
+  },
+  author: ownComment.author,
+});
+const placementControl = ticket(2, {
+  labels: [controlLabel, `${controlLabel}:active`],
+  [teamFieldId]: null,
+});
+const runPlacement = (comments, options = {}) =>
+  run({ params: { placement_required: true }, control: placementControl, comments, ...options });
+
+test("paused and archived controls skip Jira feedback, planning, and placement", async () => {
+  const request = placementUser("100", "/coord plan");
+  const proposal = placementReceipt("101", "placement-proposal-100");
+  const command = placementUser("102", "/coord placement approve");
+  for (const state of [
+    { status: "paused" },
+    { status: "archived" },
+    { status: "active", paused_reason: "Paused from the dashboard" },
+  ]) {
+    const options = { tasks: [task("stale-snapshot", state)], myselfFailure: true };
+    assert.equal((await run(options)).status, "skip");
+    assert.equal((await run({ ...options, comments: [request] })).status, "skip");
+    assert.equal((await runPlacement([request, proposal, command], options)).status, "skip");
+  }
+});
+
+test("placement gates the planner and uses the latest verified receipt for the latest command", async () => {
+  const request = placementUser("100", "/coord plan Focus on rollout");
+  const proposal = placementReceipt("101", "placement-proposal-100");
+  const approve = placementUser("102", "/coord placement approve");
+  const rejected = placementReceipt("103", "placement-result-100-102");
+  const check = placementUser("104", "Coordinator: /coord placement check\nThanks.");
+  const ready = placementReceipt("105", "placement-ready-100-104");
+  const stale = placementReceipt("106", "placement-result-100-104");
+  const plan = { control_key: control.key, plan_comment_id: "100" };
+  assert.deepEqual(JSON.parse((await runPlacement([request])).content), { placement: plan });
+  assert.deepEqual(JSON.parse((await runPlacement([request, proposal, approve])).content), {
+    placement: { ...plan, request_comment_id: "102" },
+  });
+  project(await runPlacement([request, proposal, approve, rejected]));
+  assert.deepEqual(
+    JSON.parse((await runPlacement([request, proposal, approve, rejected, check])).content),
+    {
+      placement: { ...plan, request_comment_id: "104" },
+    },
+  );
+  assert.deepEqual(
+    JSON.parse(
+      (
+        await runPlacement([
+          request,
+          proposal,
+          approve,
+          rejected,
+          check,
+          { ...ready, author: approval.author },
+        ])
+      ).content,
+    ),
+    { placement: { ...plan, request_comment_id: "104" } },
+  );
+  assert.deepEqual(
+    JSON.parse((await runPlacement([request, proposal, approve, rejected, check, ready])).content),
+    {
+      planner: { control_key: control.key, comment_id: "100", parent_key: parentKey },
+    },
+  );
+  project(await runPlacement([request, proposal, approve, rejected, check, ready, stale]));
+  const newCheck = placementUser("107", "/coord placement check");
+  assert.deepEqual(
+    JSON.parse(
+      (await runPlacement([request, proposal, approve, rejected, check, ready, stale, newCheck]))
+        .content,
+    ),
+    { placement: { ...plan, request_comment_id: "107" } },
+  );
+});
+
+test("placement ignores a ready receipt marker before the final line", async () => {
+  const request = placementUser("100", "/coord plan");
+  const proposal = placementReceipt("101", "placement-proposal-100");
+  const approve = placementUser("102", "/coord placement approve");
+  const ready = placementReceipt("103", "placement-ready-100-102");
+  ready.body.content.push(...adf("paragraph", "Placement verification notes.").content);
+
+  const result = await runPlacement([request, proposal, approve, ready]);
+  assert.equal(result.status, "start", result.content);
+  assert.deepEqual(JSON.parse(result.content), {
+    placement: { control_key: control.key, plan_comment_id: "100", request_comment_id: "102" },
+  });
+});
+
+test("placement ignores commands before the proposal, bot commands, and trailing words", async () => {
+  const request = placementUser("100", "/coord plan");
+  const early = placementUser("101", "/coord placement check");
+  const proposal = placementReceipt("102", "placement-proposal-100");
+  const bot = { ...placementUser("103", "/coord placement approve"), author: ownComment.author };
+  const invalid = placementUser("104", "/coord placement approve please");
+  project(await runPlacement([request, early, proposal, bot, invalid]));
+});
+
+test("waiting placement still assesses status and skips an unchanged control", async () => {
+  const request = placementUser("100", "/coord plan");
+  const proposal = placementReceipt("101", "placement-proposal-100");
+  const history = [request, proposal];
+  const waiting = project(await runPlacement(history));
+  assert.match(waiting.gaps.join("\n"), /no Coordinator Jira Team ID/);
+  assert.deepEqual(waiting.ready, []);
+  assert.deepEqual(waiting.new_comments, []);
+  const options = { tasks: [task(waiting.snapshot_hash)] };
+  assert.equal((await runPlacement(history, options)).status, "skip");
+  const status = placementUser("102", "/coord status");
+  const updated = project(await runPlacement([...history, status], options));
+  assert.deepEqual(
+    updated.new_comments.map(({ id }) => id),
+    ["102"],
+  );
+});
+
+test("placement assesses child repositories and the saved Team without control labels", async () => {
+  const primary = ticket(3, { labels: ["phase:01", "repo:demo", "plan-ticket:P-1"] });
+  const external = ticket(4, {
+    [teamFieldId]: { id: "other-team" },
+    labels: ["phase:01", "repo:secondary"],
+  });
+  const options = {
+    children: [primary, external],
+    repos: { ...repos, secondary: { upstream: repos.demo.upstream } },
+    tasks: [task("previous-snapshot")],
+  };
+  const document = plannerTaskDocument(options.children);
+  document.data.validation_manifest = { placement_required: true, control_team_id: "team-1" };
+  document.data.plan.tickets[1].routing.repository = "secondary";
+  options.taskDocuments = { [control.key]: document };
+  const result = project(await runPlacement([], options));
+  assert.deepEqual(result.allowed_repos, ["demo", "secondary"]);
+  assert.deepEqual(result.gaps, []);
+  assert.equal(result.team_id, "team-1");
+  assert.equal(result.planner_plan_current, true);
+  assert.deepEqual(result.ready, [{ key: primary.key, repo_candidates: ["demo"] }]);
+  assert.match(result.blocked_tickets[0].reasons.join("\n"), /another Jira Team/);
+
+  const sibling = ticket(5, { labels: [controlLabel], [teamFieldId]: { id: "other-team" } });
+  const duplicate = project(
+    await runPlacement([], { ...options, children: [...options.children, sibling] }),
+  );
+  assert.match(duplicate.gaps.join("\n"), /multiple same-Team control tickets/);
+  assert.deepEqual(duplicate.ready, []);
+  assert.equal(
+    duplicate.tickets.some(({ key }) => key === sibling.key),
+    false,
+  );
+
+  for (const labels of [
+    ["phase:01", "repo:secondary"],
+    ["phase:01", "repo:demo", "repo:secondary"],
+  ]) {
+    const relabeled = { ...primary, fields: { ...primary.fields, labels } };
+    const changed = project(
+      await runPlacement([], { ...options, children: [relabeled, external] }),
+    );
+    assert.equal(changed.planner_plan_current, false);
+  }
+
+  document.data.validation_manifest.control_team_id = "";
+  const fallback = project(
+    await runPlacement([], {
+      ...options,
+      control: ticket(2, {
+        labels: [controlLabel],
+        [teamFieldId]: { id: "team-1" },
+      }),
+    }),
+  );
+  assert.equal(fallback.team_id, "team-1");
+});
+
+test("placement retries an unreceipted operation after the window and offers a new command immediately", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 0 });
+  const request = placementUser("810", "/coord plan");
+  const options = { params: { placement_required: true, blocked_retry_minutes: 2 } };
+  const offered = async (comments, provisioned = true) => {
+    const result = await runPlacement(comments, options);
+    if (result.status !== "start") return undefined;
+    const { placement } = JSON.parse(result.content);
+    if (provisioned && placement) result.onSandboxProvisioned();
+    return placement;
+  };
+
+  assert.equal((await offered([request], false)).plan_comment_id, "810");
+  t.mock.timers.tick(60_000);
+  assert.equal((await offered([request])).plan_comment_id, "810");
+  t.mock.timers.tick(60_000);
+  assert.equal(await offered([request]), undefined);
+  t.mock.timers.tick(60_000);
+  assert.equal((await offered([request])).plan_comment_id, "810");
+
+  const proposal = placementReceipt("811", "placement-proposal-810");
+  const check = placementUser("812", "/coord placement check");
+  const comments = [request, proposal, check];
+  assert.equal((await offered(comments, false)).request_comment_id, "812");
+  assert.equal((await offered(comments)).request_comment_id, "812");
+  assert.equal(await offered(comments), undefined);
+  assert.equal((await offered([...comments, { ...check, id: "813" }])).request_comment_id, "813");
+});
+
+test("confirmed placement keeps completed and human-only children in a runnable plan", async () => {
+  const completed = ticket(3, { status: { name: "Closed" }, labels: [], [teamFieldId]: null });
+  const manual = ticket(4, { labels: ["phase:02", "dev-bot-human-only"], [teamFieldId]: null });
+  const primary = ticket(5, { labels: ["phase:02", "repo:demo"] });
+  const children = [completed, manual, primary];
+  const document = plannerTaskDocument(children);
+  document.data.validation_manifest = { placement_required: true, control_team_id: "team-1" };
+  document.data.plan.tickets[0].routing = { lane: "human" };
+  document.data.plan.tickets[1].routing = { lane: "human", repository: null };
+  document.data.plan.tickets[1].dependencies = [completed.key];
+  document.data.plan.tickets[2].routing = { lane: "agent", repository: "demo" };
+  document.data.plan.tickets[2].dependencies = [completed.key];
+  const options = {
+    children,
+    taskDocuments: { [control.key]: document },
+    tasks: [task("previous-snapshot")],
+  };
+  const result = project(await runPlacement([], options));
+  assert.equal(result.planner_plan.current, true);
+  assert.deepEqual(result.gaps, []);
+  assert.deepEqual(result.ready, [{ key: primary.key, repo_candidates: ["demo"] }]);
+  assert.deepEqual(
+    result.tickets.map(({ key }) => key),
+    children.map(({ key }) => key),
+  );
+
+  manual.fields.labels.pop();
+  const stale = project(await runPlacement([], options));
+  assert.equal(stale.planner_plan.current, false);
 });

@@ -30,6 +30,9 @@ parameters:
 - name: REGISTRY_SECRET_NAME
   description: Optional Vault-backed Secret with registry-redhat-username and registry-redhat-token
   value: redhat-registry-credentials
+- name: LIGHTWELL_SECRET_NAME
+  description: Optional Vault-backed Secret with lightwell-username and lightwell-token
+  value: lightwell-python-credentials
 - name: GIT_AUTH_ENABLED
   value: "false"
 - name: GITLAB_TLS_SKIP_VERIFY
@@ -37,6 +40,9 @@ parameters:
 - name: DASHBOARD_URL
   description: public hostname for the memory server dashboard
   required: true
+- name: INSTANCE_NAVIGATION
+  description: Optional JSON list of Memory Server instance IDs, deployment handles, and Jira filter labels
+  value: "[]"
 - name: OUTCOMES_URL
   description: public hostname for the read-only task-outcome metrics Route (port 8081)
   required: true
@@ -60,6 +66,15 @@ parameters:
     Enables the services HTTP gateway (oauth sidecar :8453 -> loopback
     mux :8454). The executor :9090 listener serves gRPC + HTTP
     regardless of this flag. Default false until rollout.
+  value: "false"
+- name: AGENT_HTTP_REGISTRY_GATEWAY_ENABLED
+  description: >
+    Opt-in for Skopeo registry mirror and signature routes. Requires the
+    oauth-services settings in docs/redhat-registry-proxy.md.
+  value: "false"
+- name: AGENT_HTTP_LIGHTWELL_GATEWAY_ENABLED
+  description: >
+    Opt-in for proxy-only Lightwell Python package access through the services gateway.
   value: "false"
 - name: SERVICE_GATEWAY_URL
   description: >
@@ -225,6 +240,8 @@ objects:
             name: metrics
             protocol: TCP
           env:
+          - name: INSTANCE_NAVIGATION
+            value: ${INSTANCE_NAVIGATION}
           - name: PGSQL_HOSTNAME
             valueFrom:
               secretKeyRef:
@@ -463,6 +480,7 @@ objects:
         # Services gateway auth sidecar: TokenReview + token-mint SAR,
         # same contract as the model-gateway sidecar. Proxies to the
         # loopback mux :8454; returns 502 while the gateway is disabled.
+        # Registry mirror exemptions are added only by enabling deployments.
         - name: oauth-services
           image: registry.redhat.io/openshift4/ose-oauth-proxy-rhel9:v4.18.0-202506230505.p0.gcbd44ad.assembly.stream.el9
           ports:
@@ -589,6 +607,18 @@ objects:
                 name: ${REGISTRY_SECRET_NAME}
                 key: registry-redhat-token
                 optional: true
+          - name: LIGHTWELL_USERNAME
+            valueFrom:
+              secretKeyRef:
+                name: ${LIGHTWELL_SECRET_NAME}
+                key: lightwell-username
+                optional: true
+          - name: LIGHTWELL_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: ${LIGHTWELL_SECRET_NAME}
+                key: lightwell-token
+                optional: true
           - name: OPENAI_ALLOWED_MODELS
             value: ${OPENAI_ALLOWED_MODELS}
           - name: JIRA_URL
@@ -636,6 +666,10 @@ objects:
           # HTTP) always runs. Auth lives in the oauth-services sidecar.
           - name: AGENT_HTTP_GATEWAY_ENABLED
             value: ${AGENT_HTTP_GATEWAY_ENABLED}
+          - name: AGENT_HTTP_REGISTRY_GATEWAY_ENABLED
+            value: ${AGENT_HTTP_REGISTRY_GATEWAY_ENABLED}
+          - name: AGENT_HTTP_LIGHTWELL_GATEWAY_ENABLED
+            value: ${AGENT_HTTP_LIGHTWELL_GATEWAY_ENABLED}
           # HTTP /metrics avoids Squid logging TCP kubelet probes as
           # DENIED error:transaction-end-before-headers (TCP:3128).
           livenessProbe:

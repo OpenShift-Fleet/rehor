@@ -23,11 +23,8 @@ __pycache__/
 .python-version
 dashboard/node_modules/
 dashboard/tsconfig.tsbuildinfo
-# Dashboard build output (built in Dockerfile, not committed)
-memory-server/bot_memory_server/static/assets/
-memory-server/bot_memory_server/static/index.html
-memory-server/bot_memory_server/static/app.js
-memory-server/bot_memory_server/static/style.css
+# Dashboard build output (built in the Containerfile, not committed)
+packages/memory-server/static/
 sa-key.json
 .ssh/
 .gitconfig

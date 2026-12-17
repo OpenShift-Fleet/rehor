@@ -1,0 +1,48 @@
+{
+  "name": "@rehor/memory-server",
+  "projectType": "application",
+  "sourceRoot": "packages/memory-server/src",
+  "targets": {
+    "build": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "tsc -p tsconfig.json",
+        "cwd": "packages/memory-server"
+      }
+    },
+    "fetch-model": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "node scripts/fetch-model.mjs",
+        "cwd": "packages/memory-server"
+      }
+    },
+    "test": {
+      "executor": "nx:run-commands",
+      "dependsOn": ["build"],
+      "options": {
+        "command": "node --test test/unit/*.test.mjs",
+        "cwd": "packages/memory-server"
+      }
+    },
+    "contract": {
+      "description": "Check a running TypeScript memory server against its public HTTP and MCP contract.",
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "node --test --test-timeout=15000 test/contract/*.test.mjs",
+        "cwd": "packages/memory-server"
+      }
+    },
+    "scenario": {
+      "description": "Run serial write scenarios against a running server and disposable PostgreSQL database.",
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "node --test --test-concurrency=1 --test-timeout=15000 test/scenario/*.test.mjs",
+        "cwd": "packages/memory-server"
+      }
+    }
+  }
+}

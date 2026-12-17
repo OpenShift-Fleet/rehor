@@ -17,14 +17,16 @@ services:
   memory-server:
     build:
       context: .
-      dockerfile: memory-server/Dockerfile
+      dockerfile: packages/memory-server/Containerfile
     ports:
       - "8080:8080"
       - "127.0.0.1:8081:8081"
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
       DATABASE_URL: postgresql://bot:bot@postgres:5432/bot_memory
+      JIRA_URL: "${JIRA_URL:-https://redhat.atlassian.net}"
       TRUSTED_BOT_ACCOUNTS: "${TRUSTED_BOT_ACCOUNTS:-}"
       KUBEARCHIVE_TOKEN: "${KUBEARCHIVE_TOKEN:-}"
       # Registry credentials from .env belong only to the proxy.
@@ -34,20 +36,21 @@ services:
       postgres:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8080/health')\""]
+      test: ["CMD-SHELL", "node -e \"fetch('http://localhost:8080/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
       interval: 10s
       timeout: 5s
       retries: 30
-      start_period: 120s
+      start_period: 30s
     networks:
       - internal
-      - external  # Needs internet for pip install at startup
+      - external
 
   proxy:
     build:
       context: ./proxy
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
       - GH_TOKEN
       - GITLAB_TOKEN
@@ -100,7 +103,8 @@ services:
     cpus: 4
     pids_limit: 500
     env_file:
-      - .env
+      - path: .env
+        required: false
     volumes:
       - executor-sock:/var/run/devbot
     environment:
@@ -167,8 +171,6 @@ services:
 
 volumes:
   pgdata:
-    name: memory-server_pgdata
-    external: true
   executor-sock:
     driver: local
     driver_opts:

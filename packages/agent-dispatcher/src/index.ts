@@ -10,6 +10,8 @@ import {
   readPreflightStateDir,
   readProfileGatewayEnabled,
   readPublicEgressEnabled,
+  readRegistryGatewayEnabled,
+  readLightwellGatewayEnabled,
   readSandboxRetentionMs,
   readSessionLockTtlMs,
   readServiceGatewayUrl,
@@ -22,6 +24,7 @@ import { connectGateway } from "./gateway.js";
 import { createLifecycleLogger, writeStartupGreeting, type LifecycleEvent, type LogOptions } from "./logging.js";
 import { parseConfigRepositories, verifyConfigRepositoryTools } from "./config-repositories.js";
 import { runDispatcherLoop, preflightEnvironment } from "./dispatcher-loop.js";
+import { readPrSnapshotConfig } from "./pr-snapshot-writer.js";
 import { SandboxSession, type SandboxSessionResult } from "./sandbox-session.js";
 import { readRuntimeLayout } from "./runtime-layout.js";
 import { sandboxEnvironment } from "./runtime-environment.js";
@@ -29,7 +32,7 @@ import { createKubernetesSecretReader } from "./kubernetes-secrets.js";
 import { renderSandboxEnvironment, SecretRenderError } from "./secret-rendering.js";
 import { profileGatewayRequest } from "./profile-gateway.js";
 import { createSessionLockClient, withSessionLock, type SessionLockLog } from "./session-lock.js";
-import { createSessionRegistryClient, reconcileOpenSessions } from "./session-registry.js";
+import { createSessionRegistryClient, finalizeSessionRecord, reconcileOpenSessions } from "./session-registry.js";
 import type { JenkinsInstances, SlackWebhookConfig } from "@rehor/preflights";
 import type { SessionCompletion } from "./dispatch-sessions.js";
 
@@ -115,10 +118,13 @@ async function start(): Promise<void> {
   let botMemoryUrl: URL | undefined;
   let publicEgress = false;
   let profileGatewayEnabled = false;
+  let registryGatewayEnabled = false;
+  let lightwellGatewayEnabled = false;
   let sandboxRetentionMs = 0;
   let sessionLockTtlMs = 0;
   let preflightStateDir: string | undefined;
   let slackWebhooks: SlackWebhookConfig | undefined;
+  let prSnapshot: ReturnType<typeof readPrSnapshotConfig>;
   let jenkinsInstances: JenkinsInstances | undefined;
   let jenkinsIdpJobs: readonly string[] | undefined;
   const repositoriesJson = process.env.AGENT_DISPATCHER_CONFIG_REPOS;
@@ -130,10 +136,13 @@ async function start(): Promise<void> {
     serviceGatewayUrl = readServiceGatewayUrl(process.env, authConfig, modelProxyUrl);
     publicEgress = readPublicEgressEnabled(process.env);
     profileGatewayEnabled = readProfileGatewayEnabled(process.env);
+    registryGatewayEnabled = readRegistryGatewayEnabled(process.env);
+    lightwellGatewayEnabled = readLightwellGatewayEnabled(process.env);
     sandboxRetentionMs = readSandboxRetentionMs(process.env);
     sessionLockTtlMs = readSessionLockTtlMs(process.env);
     preflightStateDir = readPreflightStateDir(process.env);
     slackWebhooks = readSlackWebhooks(process.env);
+    prSnapshot = readPrSnapshotConfig(process.env);
     jenkinsInstances = readJenkinsInstances(process.env);
     jenkinsIdpJobs = readJenkinsIdpJobs(process.env);
     if (authConfig) provider = createCredentialProvider(authConfig, {}, logger);
@@ -197,6 +206,8 @@ async function start(): Promise<void> {
         ...(serviceGatewayUrl ? { serviceGatewayUrl } : {}),
         ...(publicEgress ? { publicEgress } : {}),
         ...(profileGatewayEnabled ? { profileGatewayEnabled } : {}),
+        ...(registryGatewayEnabled ? { registryGatewayEnabled } : {}),
+        ...(lightwellGatewayEnabled ? { lightwellGatewayEnabled } : {}),
         sandboxRetentionMs,
         onRetention: (info) => logger.log("sandbox.retention", "success", {
           retentionMs: info.retentionMs, workspaceName: info.workspaceName, sandboxName: info.sandboxName,
@@ -260,6 +271,7 @@ async function start(): Promise<void> {
         ...(serviceGatewayUrl ? { serviceGatewayUrl } : {}),
         ...(preflightStateDir ? { preflightStateDir } : {}),
         ...(slackWebhooks ? { slackWebhooks } : {}),
+        ...(prSnapshot ? { prSnapshot } : {}),
         ...(jenkinsInstances ? { jenkins: { instances: jenkinsInstances, ...(jenkinsIdpJobs ? { idpJobs: jenkinsIdpJobs } : {}) } } : {}),
         secretReader: readKubernetesSecret,
         // Preflight memory requests authenticate with a short-lived minted
@@ -306,13 +318,13 @@ async function start(): Promise<void> {
           const environment = sandboxEnvironment(
             hostEnvironment, profile.preflightEnv, serviceGatewayUrl, modelProxyUrl, sandboxEnv, profileGateway?.url,
           );
-          // Declared egress requests and the rendered PROXY_URL value ride
-          // the run options; repository and profile identity stay in
-          // lifecycle logging only.
+          // Profile requests and the rendered gateway value ride the run options.
           const runOptions = {
             sandboxEnv,
             ...(profileGateway !== undefined ? { profileGateway: profileGateway.origin } : {}),
             ...(profile.sandboxEgress !== undefined ? { profileEgress: profile.sandboxEgress } : {}),
+            ...(profile.sandboxReadWrite !== undefined ? { profileReadWrite: profile.sandboxReadWrite } : {}),
+            ...(profile.sandboxBinaries !== undefined ? { profileBinaries: profile.sandboxBinaries } : {}),
           };
           // The run ID is minted here so the registry record can exist before
           // the session starts; the session reuses it for names and labels.
@@ -357,9 +369,14 @@ async function start(): Promise<void> {
               settled = record;
               if (isUnresolvedSession(record)) unresolvedSessionResult = true;
               if (record.outcome === "passed") running.success();
-              else running.failure("internal", { stage: record.stage, errorCode: record.errorCode });
+              else running.failure("internal", {
+                stage: record.stage, errorCode: record.errorCode, rpcStatus: record.rpcStatus, errorMessage: record.errorMessage,
+              });
               if (record.cleanup === "deleted") logger.log("sandbox.cleanup", "success", sessionIdentity);
-              else if (record.cleanup === "unknown") logger.log("sandbox.cleanup", "failure", { category: "internal", stage: record.stage, errorCode: record.errorCode, ...sessionIdentity });
+              else if (record.cleanup === "unknown") logger.log("sandbox.cleanup", "failure", {
+                category: "internal", stage: record.stage, errorCode: record.errorCode, rpcStatus: record.rpcStatus,
+                errorMessage: record.errorMessage, ...sessionIdentity,
+              });
               return record.completion;
             } catch {
               running.failure("internal");
@@ -368,10 +385,15 @@ async function start(): Promise<void> {
             } finally {
               sessionRuns.delete(work);
               if (registry) {
-                // The record settles with the session, whatever its outcome;
-                // a failed update is logged, never fatal.
-                const updated = await registry.update(runId, {
-                  state: "completed",
+                // The record settles with the session, whatever its outcome.
+                // The final update is idempotent and boundedly retried with a
+                // freshly minted credential per attempt, so a transient
+                // credential or registry failure cannot strand the record
+                // open on this pod (the startup reconciler skips its own
+                // holder); a persistent outage is still logged, never fatal.
+                const updated = await finalizeSessionRecord({
+                  registry,
+                  runId,
                   ...(settled ? { detail: { outcome: settled.outcome, cleanup: settled.cleanup, completion: settled.completion } } : {}),
                 });
                 if (!updated) lockLog("sandbox.registry", "failure", { update: true });

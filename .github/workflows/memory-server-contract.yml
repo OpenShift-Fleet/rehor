@@ -1,0 +1,101 @@
+name: Memory Server Contract
+
+on:
+  pull_request:
+    branches:
+      - master
+    paths:
+      - 'packages/memory-server/**'
+      - 'shared/openapi.yaml'
+      - 'package-lock.json'
+      - 'package.json'
+      - 'nx.json'
+      - '.npmrc'
+      - '.github/workflows/memory-server-contract.yml'
+  push:
+    branches:
+      - master
+    paths:
+      - 'packages/memory-server/**'
+      - 'shared/openapi.yaml'
+      - 'package-lock.json'
+      - 'package.json'
+      - 'nx.json'
+      - '.npmrc'
+      - '.github/workflows/memory-server-contract.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  UPLOAD_MEMORY_PASSWORD: contract-upload-password
+  INSTANCE_NAVIGATION: '[{"instance_id":"Řehoř Hrubý z Jelení","handle":"devbot-framework","jira_label":"hcc-ai-bot"},{"instance_id":"navigation-only","handle":"later"}]'
+
+jobs:
+  contract-typescript:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: devbot_test
+          POSTGRES_PASSWORD: devbot_test
+          POSTGRES_DB: devbot_contract
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U devbot_test -d devbot_contract"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --workspace @rehor/memory-server --include-workspace-root
+      - uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: packages/memory-server/model
+          key: memory-server-model-${{ hashFiles('packages/memory-server/scripts/model-manifest.json') }}
+      - run: npm exec -- nx run @rehor/memory-server:fetch-model --output-style=static
+      - run: npm exec -- nx run @rehor/memory-server:test --output-style=static
+
+      - name: Run full TypeScript contract and write scenarios
+        env:
+          PGSQL_HOSTNAME: localhost
+          PGSQL_PORT: '5432'
+          PGSQL_USER: devbot_test
+          PGSQL_PASSWORD: devbot_test
+          PGSQL_DATABASE: devbot_contract
+          JIRA_URL: https://jira.example.test
+          READONLY_API_KEY: contract-test-key
+          PR_SNAPSHOT_WRITE_TOKEN: contract-snapshot-token
+          TRUSTED_BOT_ACCOUNTS: ' , Integration-Bot[bot] , '
+        run: |
+          PGPASSWORD="$PGSQL_PASSWORD" psql -v ON_ERROR_STOP=1 -h "$PGSQL_HOSTNAME" -p "$PGSQL_PORT" \
+            -U "$PGSQL_USER" -d "$PGSQL_DATABASE" -f packages/memory-server/schema.sql \
+            -f packages/memory-server/test/scenario/cost-gauges.sql
+          node packages/memory-server/dist/main.js >"$RUNNER_TEMP/memory-server-ts.log" 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true; wait "$server_pid" || true' EXIT
+
+          node packages/memory-server/test/contract/wait-ready.mjs "$server_pid" 30 \
+            http://127.0.0.1:8080/health http://127.0.0.1:8081/health http://127.0.0.1:9091/metrics
+          npm exec -- nx run @rehor/memory-server:contract --output-style=static
+          PGPASSWORD="$PGSQL_PASSWORD" psql -v ON_ERROR_STOP=1 -h "$PGSQL_HOSTNAME" -p "$PGSQL_PORT" \
+            -U "$PGSQL_USER" -d "$PGSQL_DATABASE" -f packages/memory-server/test/scenario/fixtures.sql
+          DATABASE_URL="postgresql://$PGSQL_USER:$PGSQL_PASSWORD@$PGSQL_HOSTNAME:$PGSQL_PORT/$PGSQL_DATABASE" \
+            CONTRACT_WRITES=1 npm exec -- nx run @rehor/memory-server:scenario --output-style=static
+
+      - name: Print TypeScript server log
+        if: failure()
+        run: |
+          if [ -f "$RUNNER_TEMP/memory-server-ts.log" ]; then
+            cat "$RUNNER_TEMP/memory-server-ts.log"
+          fi

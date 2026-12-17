@@ -6,6 +6,10 @@ The memory server dashboard is the primary inspection tool. Open your team's Ře
 
 ![Cycle list showing grouped runs and transcript counts](assets/images/cycle-list-light.png)
 
+Use the instance selector to search by instance name, deployment handle, or the configured Jira filter label (for example `hcc-ai-bot`). If several instances use the same label, choose the intended instance from the results. The instance overview exposes short links such as `/#/i/devbot-framework`; Jira labels are for search, not links. Existing instance ID bookmarks still work.
+
+Deployment owners can set `INSTANCE_NAVIGATION` on the Memory Server template. It accepts a JSON list such as `[{"instance_id":"Řehoř Hrubý z Jelení","handle":"devbot-framework","jira_label":"hcc-ai-bot"}]`. Copy the exact `BOT_INSTANCE_ID` and `BOT_NAME` from the bot deployment. Include `jira_label` only if the bot uses `BOT_LABEL` to filter Jira. Handles must be unique lowercase alphanumeric slugs separated by hyphens; Jira labels may repeat. An empty list disables the extra names without changing ID navigation. Invalid JSON or any invalid entry disables all handle and Jira label lookups and logs an error at startup. ID navigation still works.
+
 Screenshots in this guide use dashboard's light appearance with **Project Felt** and **Glass** enabled.
 
 ## Fast Triage

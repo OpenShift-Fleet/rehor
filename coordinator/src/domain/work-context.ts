@@ -13,6 +13,18 @@ const WORK_SELECTION_TOOLS = new Set([
   "task_remove",
 ]);
 
+/** bot-memory tools whose results legitimately carry task identity. Results
+ * from other tools (e.g. memory_store rows, which share the id + external_key
+ * shape but reference the memories table) must never select the cycle's task. */
+const TASK_RESULT_TOOLS = new Set([
+  "task_add",
+  "task_get",
+  "task_update",
+  "task_outcome_report",
+  "task_remove",
+  "progress_store",
+]);
+
 const NO_WORK_PATTERNS = [
   "NO_WORK_FOUND",
   "no actionable work",
@@ -31,6 +43,9 @@ const NO_WORK_PATTERNS = [
 export class WorkContextTracker {
   private readonly context: TerminalWorkContext = {};
   private readonly startedTools = new Set<string>();
+  /** Tool name resolved from the started event, keyed by tool use id. Some
+   * adapters (e.g. Claude) emit completed tool events without a tool name. */
+  private readonly startedToolNames = new Map<string, string>();
 
   constructor(run: RehorRun) {
     if (!run.task || !isOpenCodeRuntime(run.runtimeId)) return;
@@ -52,14 +67,21 @@ export class WorkContextTracker {
 
     if (payload.state === "started") {
       extractToolContext(name, input, this.context);
+      if (name) this.startedToolNames.set(id, name);
       this.startedTools.add(id);
       return;
     }
     if (payload.state !== "completed" || (payload.codeMode === true && payload.isError === true))
       return;
 
-    if (!this.startedTools.has(id)) extractToolContext(name, input, this.context);
-    extractTaskResult(payload.content, this.context);
+    // Completed events from nameless adapters keep the started event's tool
+    // name so task-bearing result gating still applies.
+    const resolvedName = name || this.startedToolNames.get(id) || "";
+    if (!this.startedTools.has(id)) extractToolContext(resolvedName, input, this.context);
+    const tool = botMemoryToolName(resolvedName);
+    if (tool !== undefined && TASK_RESULT_TOOLS.has(tool)) {
+      extractTaskResult(payload.content, this.context);
+    }
   }
 
   enrichTerminal<T extends RehorEvent>(event: T): T {
@@ -93,12 +115,7 @@ export function extractToolContext(
   context: TerminalWorkContext,
 ): void {
   if (!input) return;
-  // Claude uses mcp__server__tool; OpenCode uses server_tool.
-  const tool = name.startsWith("mcp__bot-memory__")
-    ? name.slice("mcp__bot-memory__".length)
-    : name.startsWith("bot-memory_")
-      ? name.slice("bot-memory_".length)
-      : undefined;
+  const tool = botMemoryToolName(name);
   if (tool && WORK_SELECTION_TOOLS.has(tool)) {
     const externalKey = input.external_key || input.jira_key;
     if (typeof externalKey === "string" && externalKey) {
@@ -175,6 +192,13 @@ export function extractTaskResult(value: unknown, context: TerminalWorkContext):
       // Tool output is not required to be JSON.
     }
   }
+}
+
+function botMemoryToolName(name: string): string | undefined {
+  // Claude uses mcp__server__tool; OpenCode uses server_tool.
+  if (name.startsWith("mcp__bot-memory__")) return name.slice("mcp__bot-memory__".length);
+  if (name.startsWith("bot-memory_")) return name.slice("bot-memory_".length);
+  return undefined;
 }
 
 function containsNoWork(text: string): boolean {

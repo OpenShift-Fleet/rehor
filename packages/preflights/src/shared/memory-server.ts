@@ -1,7 +1,11 @@
+import { PreflightExecutionError } from "../core/execution-diagnostic.js";
 import type { FetchLike, HttpClient, QueryValue } from "./http.js";
 import { createHttpClient, PreflightHttpError } from "./http.js";
 import type { PreflightRunState } from "./run-context.js";
 import { isoDateUtc } from "./time.js";
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
 
 /**
  * Memory-server client — the port of the memory-server half of the Python
@@ -31,6 +35,16 @@ export interface MemoryTask {
   readonly [field: string]: unknown;
 }
 
+/** One JSON document attached to a Bot Memory task. */
+export interface MemoryTaskDocument {
+  readonly id: number | string;
+  readonly name: string;
+  readonly revision: number;
+  readonly external_key: string;
+  readonly source_type: string;
+  readonly data: unknown;
+}
+
 /** Active-versus-max capacity, as the Python `get_capacity` computed it. */
 export interface TaskCapacity {
   readonly active: number;
@@ -38,10 +52,25 @@ export interface TaskCapacity {
 }
 
 /**
+ * A task counts as paused when its status says so, or when a pause reason
+ * lingers on a row whose status never followed (REHOR-289: runner pauses
+ * written through the `task_update` tool used to set `paused_reason`
+ * without the `status='paused'` transition, so the row stayed active in
+ * the database while meaning a pause). Such rows stay hidden from every
+ * preflight listing and offer until a human resolves them through the
+ * pause/unpause endpoints.
+ */
+export function isPausedTask(task: MemoryTask | undefined | null): boolean {
+  return task?.status === "paused" || (task?.paused_reason ?? "") !== "";
+}
+
+/**
  * Options for {@link MemoryServerClient.getTaskByKey} — the exact,
  * deterministic key lookup the daily/weekly pacing gates need (unlike
- * {@link MemoryServerClient.getTasks}, which excludes archived tasks and
- * caps at the newest 50).
+ * {@link MemoryServerClient.getTasks}, which excludes archived and paused
+ * tasks and caps at the newest 50). This is also the paused-aware lookup
+ * existence/dedup checks use: a paused task's key must still resolve, so
+ * it is never re-registered as a duplicate.
  */
 export interface TaskKeyLookupOptions {
   /**
@@ -108,6 +137,18 @@ export interface MemoryServerClientConfig {
 }
 
 export interface MemoryServerClient {
+  /**
+   * The agent-facing task listing every preflight shares: the instance's
+   * tasks with archived AND paused excluded (REHOR-289 — paused tasks are
+   * gone from preflight output by design and return only through the
+   * actual unpause action/endpoint, never via preflight re-offering; the
+   * server applies only the first `exclude_status` value, so paused is
+   * filtered client-side after the fetch; a lingering `paused_reason`
+   * pauses the row equally, covering runner-paused rows written before
+   * that invariant existed). Single page, newest 50.
+   * Existence/dedup checks that must still see paused tasks use
+   * {@link getTaskByKey}; terminal records come from {@link getAllTasks}.
+   */
   getTasks(): Promise<readonly MemoryTask[]>;
   /** Fully paginated, instance-scoped task listing, including terminal records. */
   getAllTasks(): Promise<readonly MemoryTask[]>;
@@ -128,6 +169,12 @@ export interface MemoryServerClient {
     externalKey: string,
     options?: TaskKeyLookupOptions,
   ): Promise<MemoryTask | undefined>;
+  /** Read one named task document through Bot Memory's MCP tools. */
+  getTaskDocument(
+    externalKey: string,
+    name: string,
+    options?: TaskKeyLookupOptions,
+  ): Promise<MemoryTaskDocument | undefined>;
   /**
    * The instance's active tasks (`in_progress`, `pr_open`, `pr_changes`),
    * each status fetched through its own fully paginated
@@ -183,6 +230,8 @@ export class MemoryAuthRejectedError extends PreflightHttpError {
 
 const TASKS_LIMIT = 50;
 const CAPACITY_MAX = 10;
+// Newest first: propose the first version, but accept any version listed here.
+const MCP_PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"] as const;
 /**
  * Upper bound of pages scanned by one exact-key lookup (50 tasks per page —
  * 10 000 tasks). A pathological server must produce an error, not an
@@ -313,6 +362,7 @@ export function createMemoryServerClient(config: MemoryServerClientConfig): Memo
   let activeTasksInFlight: Promise<readonly MemoryTask[]> | undefined;
   let activeTasksUnattributedInFlight: Promise<readonly MemoryTask[]> | undefined;
   const taskKeyLookups = new Map<string, Promise<MemoryTask | undefined>>();
+  const taskDocuments = new Map<string, Promise<MemoryTaskDocument | undefined>>();
   /**
    * Page caches keyed by scope: `""` for the global listing, the
    * `instance_id` value for an instance-scoped listing. Separate caches
@@ -363,7 +413,18 @@ export function createMemoryServerClient(config: MemoryServerClientConfig): Memo
     } catch (error) {
       throw authReject(error);
     }
-    const items = Array.isArray(data?.items) ? [...data.items] : [];
+    // The server applies only the first `exclude_status` value (see
+    // fetchCapacity), so `exclude_status=archived,paused` would not work
+    // server-side — paused tasks are filtered client-side after the
+    // fetch, exactly like the capacity fetch filters active statuses.
+    // Paused tasks are gone from the agent-facing listing by design
+    // (REHOR-289): they leave it only through the actual unpause
+    // action/endpoint, never via preflight re-offering. A lingering
+    // paused_reason pauses the row just the same (see isPausedTask) so
+    // pre-fix runner-paused rows cannot slip back into the listing.
+    const items = (Array.isArray(data?.items) ? [...data.items] : []).filter(
+      (task) => !isPausedTask(task),
+    );
     state?.set("tasks", items);
     return items;
   }
@@ -585,9 +646,180 @@ export function createMemoryServerClient(config: MemoryServerClientConfig): Memo
     ]);
   }
 
+  async function readTaskDocument(
+    externalKey: string,
+    name: string,
+    options: TaskKeyLookupOptions | undefined,
+  ): Promise<MemoryTaskDocument | undefined> {
+    const sourceType = options?.sourceType ?? "jira";
+    const endpoint = `${normalizeMemoryBaseUrl(config.baseUrl).replace(/\/+$/, "")}/mcp`;
+    const fetchImpl: FetchLike = config.fetch ?? fetch;
+    const timeoutMs = config.timeoutMs ?? 10_000;
+    const baseHeaders: Record<string, string> = {
+      accept: "application/json, text/event-stream",
+      "content-type": "application/json",
+    };
+    if (config.token) baseHeaders.Authorization = `Bearer ${config.token}`;
+    if (config.instanceId) baseHeaders["X-Bot-Instance-Id"] = config.instanceId;
+    let sessionId: string | undefined;
+    let protocolVersion: string | undefined;
+    let rpcId = 0;
+
+    const parseResponse = (source: string): Record<string, unknown> => {
+      const data = source
+        .split(/\r?\n/)
+        .filter((line) => line.startsWith("data:"))
+        .map((line) => line.slice(5).trim());
+      const encoded = data.length ? data[data.length - 1] : source.trim();
+      const value: unknown = JSON.parse(encoded);
+      if (!isRecord(value))
+        throw new Error("Bot Memory MCP returned a malformed JSON-RPC response");
+      return value;
+    };
+
+    const request = async (payload: Record<string, unknown>, notification = false) => {
+      const headers = { ...baseHeaders };
+      if (sessionId) headers["mcp-session-id"] = sessionId;
+      if (protocolVersion) headers["mcp-protocol-version"] = protocolVersion;
+      let response: Response;
+      try {
+        response = await fetchImpl(endpoint, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(timeoutMs),
+          redirect: "error",
+        });
+      } catch (error) {
+        throw new Error(
+          `Bot Memory MCP request failed: ${error instanceof Error ? error.name : "transport error"}`,
+        );
+      }
+      if (!response.ok) {
+        if (response.status === 401 || response.status === 403) {
+          throw new MemoryAuthRejectedError(
+            new PreflightHttpError({
+              status: response.status,
+              method: "POST",
+              url: endpoint,
+              route: endpoint,
+              message: `authenticated MCP request rejected (${response.status})`,
+            }),
+          );
+        }
+        throw new Error(`Bot Memory MCP request failed with HTTP ${response.status}`);
+      }
+      const candidateSession = response.headers.get("mcp-session-id");
+      if (candidateSession) sessionId = candidateSession;
+      if (notification || response.status === 202) return undefined;
+      return parseResponse(await response.text());
+    };
+
+    const callTool = async (
+      tool: string,
+      arguments_: Record<string, unknown>,
+    ): Promise<unknown> => {
+      const response = await request({
+        jsonrpc: "2.0",
+        id: ++rpcId,
+        method: "tools/call",
+        params: { name: tool, arguments: arguments_ },
+      });
+      if (!response || "error" in response) throw new Error(`Bot Memory ${tool} call failed`);
+      const result = isRecord(response.result) ? response.result : undefined;
+      if (!result || result.isError === true) throw new Error(`Bot Memory ${tool} call failed`);
+      const content = Array.isArray(result.content) ? result.content : [];
+      const textContent = content.find((item) => isRecord(item) && typeof item.text === "string");
+      if (isRecord(textContent) && typeof textContent.text === "string") {
+        try {
+          return JSON.parse(textContent.text) as unknown;
+        } catch {
+          throw new Error(`Bot Memory ${tool} returned invalid JSON content`);
+        }
+      }
+      // FastMCP (the Python memory-server, 3.4.11) emits no text content for
+      // empty-list and None tool results — {"content":[],"structuredContent":
+      // {"result":[]},"_meta":{"fastmcp":{"wrap_result":true}}} — and the MCP
+      // spec makes `content` optional when `structuredContent` is present, so
+      // an empty document list is a legitimate wire shape, not a failure.
+      // Fall back to the structured payload, unwrapping FastMCP's
+      // {"result": ...} envelope for non-object tool outputs.
+      const structured = isRecord(result.structuredContent) ? result.structuredContent : undefined;
+      if (structured) return Object.hasOwn(structured, "result") ? structured.result : structured;
+      throw new Error(`Bot Memory ${tool} returned no JSON content`);
+    };
+
+    try {
+      const initialized = await request({
+        jsonrpc: "2.0",
+        id: ++rpcId,
+        method: "initialize",
+        params: {
+          protocolVersion: MCP_PROTOCOL_VERSIONS[0],
+          capabilities: {},
+          clientInfo: { name: "rehor-preflight", version: "1" },
+        },
+      });
+      if (!initialized || "error" in initialized)
+        throw new Error("Bot Memory MCP initialization failed");
+      const version = isRecord(initialized.result) ? initialized.result.protocolVersion : undefined;
+      if (typeof version !== "string" || version === "")
+        throw new Error(
+          "Bot Memory MCP initialize result has a missing or invalid protocolVersion",
+        );
+      if (!MCP_PROTOCOL_VERSIONS.some((supported) => supported === version))
+        throw new Error("Bot Memory MCP initialize result has an unsupported protocolVersion");
+      protocolVersion = version;
+      await request({ jsonrpc: "2.0", method: "notifications/initialized" }, true);
+      const listed = await callTool("task_document_list", {
+        external_key: externalKey,
+        source_type: sourceType,
+      });
+      if (!Array.isArray(listed) || listed.some((item) => !isRecord(item)))
+        throw new Error("Bot Memory returned an invalid task document listing");
+      const descriptor = listed.find((item) => item.name === name);
+      if (!descriptor) return undefined;
+      const result = await callTool("task_document_get", {
+        external_key: externalKey,
+        name,
+        source_type: sourceType,
+      });
+      if (
+        !isRecord(result) ||
+        result.name !== name ||
+        result.external_key !== externalKey ||
+        result.source_type !== sourceType ||
+        !Number.isSafeInteger(result.revision) ||
+        !(typeof result.id === "number" || typeof result.id === "string") ||
+        !Object.hasOwn(result, "data")
+      ) {
+        throw new Error("Bot Memory returned an invalid task document");
+      }
+      return result as unknown as MemoryTaskDocument;
+    } finally {
+      if (sessionId && protocolVersion) {
+        try {
+          await fetchImpl(endpoint, {
+            method: "DELETE",
+            headers: {
+              ...baseHeaders,
+              "mcp-session-id": sessionId,
+              "mcp-protocol-version": protocolVersion,
+            },
+            signal: AbortSignal.timeout(Math.min(timeoutMs, 2_000)),
+            redirect: "error",
+          });
+        } catch {
+          // Session expiry is server-managed; close failure does not hide the read result.
+        }
+      }
+    }
+  }
+
   return {
     async getAllTasks() {
-      if (!config.instanceId) throw new Error("Task listing requires a configured instanceId");
+      if (!config.instanceId)
+        throw new PreflightExecutionError({ code: "memory-instance-missing" });
       const tasks: MemoryTask[] = [];
       for (let page = 0; page < TASK_LOOKUP_MAX_PAGES; page += 1) {
         let data: TasksResponse;
@@ -602,16 +834,16 @@ export function createMemoryServerClient(config: MemoryServerClientConfig): Memo
           !Array.isArray(data?.items) ||
           data.items.some((task) => task?.instance_id !== config.instanceId)
         ) {
-          throw new Error("Invalid instance-scoped task page");
+          throw new PreflightExecutionError({ code: "memory-invalid-task-page" });
         }
         tasks.push(...data.items);
         if (typeof data.total === "number") {
           if (tasks.length >= data.total) return tasks;
           if (data.items.length === 0)
-            throw new Error("Task listing ended before its reported total");
+            throw new PreflightExecutionError({ code: "memory-incomplete-task-list" });
         } else if (data.items.length < TASKS_LIMIT) return tasks;
       }
-      throw new Error("Instance task listing exceeded its pagination limit");
+      throw new PreflightExecutionError({ code: "memory-task-page-limit" });
     },
     async listMemories(tag, limit = 100) {
       try {
@@ -673,6 +905,31 @@ export function createMemoryServerClient(config: MemoryServerClientConfig): Memo
         throw error;
       });
       taskKeyLookups.set(signature, lookup);
+      return lookup;
+    },
+    getTaskDocument(
+      externalKey: string,
+      name: string,
+      options?: TaskKeyLookupOptions,
+    ): Promise<MemoryTaskDocument | undefined> {
+      if (
+        typeof externalKey !== "string" ||
+        externalKey === "" ||
+        typeof name !== "string" ||
+        name === ""
+      ) {
+        return Promise.reject(
+          new Error("getTaskDocument requires a non-empty external key and name"),
+        );
+      }
+      const signature = JSON.stringify([externalKey, name, options?.sourceType ?? "jira"]);
+      const inFlight = taskDocuments.get(signature);
+      if (inFlight) return inFlight;
+      const lookup = readTaskDocument(externalKey, name, options).catch((error: unknown) => {
+        taskDocuments.delete(signature);
+        throw error;
+      });
+      taskDocuments.set(signature, lookup);
       return lookup;
     },
     getActiveTasks(options?: ActiveTaskFetchOptions): Promise<readonly MemoryTask[]> {

@@ -1,43 +1,30 @@
-// Planner-owned plan routing for the Fabric project coordinator preflight,
-// ported from project_coordinator.py at Fabric d62cc55 (planner-owned
-// coordinator plans). The preflight answers one `PLANNER: /coord plan`
-// control-ticket comment per run and short-circuits the scan with a planner
-// route before any memory read or project assessment.
-//
-// RUNNER HANDOFF (coordinated with Fabric #191): upstream, the Python
-// preflight writes data/planner-requests/<KEY>-<COMMENT>.json with
-// {control_label, parent_key, docs_base, docs_glob} into a working directory
-// shared with the workflow agent, and the sandbox planner reads it back. The
-// Rehor dispatcher preflight cannot share that filesystem with the agent
-// sandbox, so this port keeps only the legacy top-level payload
-// {"planner": {control_key, comment_id, parent_key}} and performs no file
-// write. The Fabric companion change makes the sandbox side self-sufficient:
-// it binds the routed parent_key to a live Jira read (same staleness checks
-// planner.py applies today) and derives the docs settings from trusted
-// runner env (BOT_PLANNER_DOCS_*), so docs settings never travel through
-// the start prompt.
+// Planner request detection reads only the lightweight request receipt in
+// Jira comments. The current plan and routing data come from the validated
+// planner-plan-v1 Bot Memory task document; old YAML/JSON comment payloads
+// are ignored.
 
+import type { ProjectReposMap } from "../../shared/repos.js";
+import { delegatedImplementation } from "./delegated-implementation.js";
 import { planDigest, plannerTicketSnapshot } from "./plan.js";
 import { issueKey } from "./reads.js";
 import {
   type CommentRecord,
+  HUMAN_ONLY,
+  isPlanRepoLabel,
   keyOf,
   labels,
   parentKey,
-  plannerCoordination,
   plannerFocus,
   plannerReceipt,
   type RecordData,
   record,
+  requiresPlacement,
 } from "./snapshot.js";
 
 const PHASE = /^phase:\d{2}$/;
 const PROPOSAL_ID = /^P-[1-9][0-9]*$/;
 const REMOVED_ID = /^[A-Z][A-Z0-9_]*-[1-9][0-9]*$/;
 const PLAN_TICKET_LABEL = "plan-ticket:";
-const APPLICATION_PREFIX = "Coordinator plan application:";
-// Comment ids are positive decimals without a sign or leading zeros; control
-// keys use the strict uppercase project shape planner_request_path enforces.
 const COMMENT_ID = /^[1-9][0-9]*$/;
 const CONTROL_KEY = /^[A-Z][A-Z0-9_]*-[1-9][0-9]*$/;
 
@@ -53,7 +40,7 @@ function ticketSnapshot(value: unknown): Record<string, RecordData> | undefined 
   return snapshot;
 }
 
-/** The newest planner assignment block and whether it covers current tickets. */
+/** The planner routing state read from Bot Memory task_document_get. */
 export type PlannerPlan = {
   comment_id: string | null;
   assignments: RecordData;
@@ -65,216 +52,340 @@ export type PlannerPlan = {
   questions?: unknown[];
   assumptions?: unknown[];
   tickets?: RecordData[];
+  state_missing?: boolean;
+  reinitialization_required?: boolean;
+  reinitialization_action_id?: string;
 };
 
 /** The planner route the workflow agent receives: one unanswered request. */
 export type PlannerRequest = { control_key: string; comment_id: string; parent_key: string };
 
-/**
- * project_coordinator.current_planner_plan: only the NEWEST planner receipt
- * counts, however invalid — an unreadable or stale newest block means the
- * coordinator must ask for a fresh plan, not fall back to an older one.
- */
+/** Validate the stored plan projection against all direct Epic child tickets. */
 export function currentPlannerPlan(
-  comments: readonly CommentRecord[],
+  document: unknown,
+  controlKey: string,
   children: readonly RecordData[],
   teamFieldId: string,
-  repositoryNames: ReadonlySet<string>,
+  repos: ProjectReposMap,
+  controlTeamId = "",
+  placementEnabled = false,
 ): PlannerPlan {
   const expected = new Set(children.map((issue) => issueKey(issue)));
   let currentHash = planDigest(plannerTicketSnapshot(children, teamFieldId));
-  const stale = (comment: CommentRecord): PlannerPlan => ({
-    comment_id: comment.id,
-    assignments: {},
-    current: false,
-    input_snapshot_hash: null,
-    current_snapshot_hash: currentHash,
-  });
-  for (const comment of [...comments].reverse()) {
-    if (!plannerReceipt(comment)) continue;
-    const proposal = plannerCoordination(comment);
-    if (!proposal) return stale(comment);
-    const marker = `${APPLICATION_PREFIX} ${comment.id} ${planDigest(proposal)}`;
-    const applying = comments.some(
-      (item) => item.botAuthor === true && item.body.split(/\r?\n/).includes(marker),
-    );
-    const assignments = record(proposal.ticket_assignments);
-    const planTickets = Array.isArray(proposal.tickets)
-      ? proposal.tickets.map(record).filter((item): item is RecordData => item !== undefined)
-      : [];
-    const proposals = new Set(
-      planTickets.map((ticket) => String(ticket.id ?? "")).filter((key) => PROPOSAL_ID.test(key)),
-    );
-    const removed = new Set(
-      planTickets
-        .filter((ticket) => ticket.action === "remove_from_epic")
-        .map((ticket) => String(ticket.id ?? ""))
-        .filter((key) => REMOVED_ID.test(key)),
-    );
-    const generated = new Map<string, string>();
-    for (const child of children) {
-      for (const label of labels(child)) {
-        if (label.startsWith(PLAN_TICKET_LABEL))
-          generated.set(label.slice(PLAN_TICKET_LABEL.length), issueKey(child));
-      }
-    }
-    const generatedKeys = new Set(generated.values());
-    const originalChildren = children.filter((child) => !generatedKeys.has(issueKey(child)));
-    const originalKeys = new Set(originalChildren.map((issue) => issueKey(issue)));
-    const rawInputSnapshot = record(proposal.input_ticket_snapshot);
-    const inputSnapshot = rawInputSnapshot ? ticketSnapshot(rawInputSnapshot) : undefined;
-    const liveSnapshot = plannerTicketSnapshot(originalChildren, teamFieldId);
-    currentHash = planDigest(liveSnapshot);
-    const expectedPlanIds = new Set([...originalKeys, ...proposals, ...removed]);
-    const keys = assignments ? Object.keys(assignments) : [];
-    let valid =
-      assignments != null &&
-      keys.length === expectedPlanIds.size &&
-      keys.every((key) => expectedPlanIds.has(key));
-    if (rawInputSnapshot) {
-      if (!inputSnapshot) {
-        valid = false;
-      } else {
-        const sourceKeys = Object.keys(inputSnapshot);
-        const expectedSourceKeys = new Set([...originalKeys, ...removed]);
-        valid =
-          valid &&
-          sourceKeys.length === expectedSourceKeys.size &&
-          sourceKeys.every((key) => expectedSourceKeys.has(key)) &&
-          planDigest(inputSnapshot) === proposal.input_snapshot_hash;
-        const ticketById = new Map(planTickets.map((ticket) => [String(ticket.id ?? ""), ticket]));
-        for (const key of originalKeys) {
-          const source = inputSnapshot[key];
-          const live = record(liveSnapshot[key]);
-          if (!source || !live) {
-            valid = false;
-            continue;
-          }
-          const assignment = record(assignments?.[key]);
-          const planned = ticketById.get(key);
-          const stableFields = ["priority", "issue_type", "team_id", "assignee", "related"];
-          for (const field of stableFields) {
-            if (JSON.stringify(live[field] ?? null) !== JSON.stringify(source[field] ?? null))
-              valid = false;
-          }
-          const originalText =
-            live.summary === source.summary && live.description === source.description;
-          const refinedText =
-            applying &&
-            (planned?.action === "refine" || planned?.action === "split") &&
-            live.summary === String(planned.summary ?? "").trim() &&
-            live.description === String(planned.description ?? "").trim();
-          if (!originalText && !refinedText) valid = false;
-          const dependencies = Array.isArray(assignment?.dependencies)
-            ? assignment.dependencies.map((item) => generated.get(String(item)) ?? String(item))
-            : [];
-          const expectedBlockers = new Set(dependencies.filter((key) => expected.has(key)));
-          const sourceBlockers = new Set(
-            Array.isArray(source.blockers) ? source.blockers.map(String) : [],
-          );
-          const liveBlockers = new Set(
-            Array.isArray(live.blockers) ? live.blockers.map(String) : [],
-          );
-          const same = (left: Set<string>, right: Set<string>) =>
-            left.size === right.size && [...left].every((item) => right.has(item));
-          const approvedLinksOnly =
-            applying &&
-            [...sourceBlockers].every((key) => liveBlockers.has(key)) &&
-            [...liveBlockers].every((key) => sourceBlockers.has(key) || expectedBlockers.has(key));
-          if (!same(liveBlockers, sourceBlockers) && !approvedLinksOnly) valid = false;
-        }
-        for (const key of removed) {
-          if (originalKeys.has(key)) continue;
-          if (!Object.hasOwn(inputSnapshot, key)) valid = false;
-        }
-      }
-    } else {
-      valid = valid && proposal.input_snapshot_hash === currentHash;
-    }
-    if (valid && assignments) {
-      for (const assignment of Object.values(assignments)) {
-        const item = record(assignment);
-        if (
-          !item ||
-          !PHASE.test(String(item.phase ?? "")) ||
-          !repositoryNames.has(item.repository as string) ||
-          !["agent", "human"].includes(String(item.lane ?? "agent"))
-        ) {
-          valid = false;
-          break;
-        }
-      }
-    }
-    const mappedAssignments: RecordData = {};
-    if (assignments) {
-      for (const [planId, rawAssignment] of Object.entries(assignments)) {
-        if (removed.has(planId) && !expected.has(planId)) continue;
-        const ticketKey = generated.get(planId) ?? planId;
-        const item = record(rawAssignment);
-        if (!item) continue;
-        mappedAssignments[ticketKey] = {
-          ...item,
-          dependencies: Array.isArray(item.dependencies)
-            ? item.dependencies.map(
-                (dependency) => generated.get(String(dependency)) ?? String(dependency),
-              )
-            : [],
-        };
-      }
-    }
-    return {
-      comment_id: comment.id,
-      assignments: mappedAssignments,
-      current: valid,
-      // Python dict.get emits null for a missing key; undefined here would
-      // make JSON.stringify drop the field from the project payload.
-      input_snapshot_hash: proposal.input_snapshot_hash ?? null,
-      current_snapshot_hash: rawInputSnapshot
-        ? String(proposal.input_snapshot_hash ?? "")
-        : currentHash,
-      plan_version: proposal.plan_version,
-      diff: Array.isArray(proposal.diff) ? proposal.diff : [],
-      questions: Array.isArray(proposal.questions) ? proposal.questions : [],
-      assumptions: Array.isArray(proposal.assumptions) ? proposal.assumptions : [],
-      tickets: planTickets,
-    };
-  }
-  return {
+  const empty = (): PlannerPlan => ({
     comment_id: null,
     assignments: {},
     current: false,
     input_snapshot_hash: null,
     current_snapshot_hash: currentHash,
+  });
+  const state = record(document);
+  if (
+    state?.schema_version !== 1 ||
+    state.status !== "published" ||
+    state.task_key !== controlKey ||
+    state.control_key !== controlKey ||
+    typeof state.parent_key !== "string" ||
+    typeof state.request_comment_id !== "string" ||
+    !COMMENT_ID.test(state.request_comment_id) ||
+    typeof state.published_comment_id !== "string" ||
+    !COMMENT_ID.test(state.published_comment_id) ||
+    typeof state.plan_version !== "number" ||
+    !Number.isSafeInteger(state.plan_version) ||
+    typeof state.input_snapshot_hash !== "string"
+  )
+    return empty();
+  const validationManifest = record(state.validation_manifest);
+  const placementRequired = placementEnabled && validationManifest?.placement_required === true;
+  const plan = record(state.plan);
+  const sourceSnapshot = ticketSnapshot(state.ticket_snapshot);
+  if (
+    !plan ||
+    !sourceSnapshot ||
+    plan.schema_version !== 1 ||
+    plan.plan_version !== state.plan_version ||
+    plan.epic_key !== state.parent_key ||
+    plan.input_snapshot_hash !== state.input_snapshot_hash ||
+    planDigest(sourceSnapshot) !== state.input_snapshot_hash
+  )
+    return empty();
+  const planTickets = Array.isArray(plan.tickets)
+    ? plan.tickets.map(record).filter((item): item is RecordData => item !== undefined)
+    : [];
+  const byId = new Map(planTickets.map((ticket) => [String(ticket.id ?? ""), ticket]));
+  const phaseCache = new Map<string, number>();
+  const phaseOf = (id: string, visiting = new Set<string>()): number => {
+    const cached = phaseCache.get(id);
+    if (cached !== undefined) return cached;
+    if (visiting.has(id)) return 1;
+    const next = new Set(visiting);
+    next.add(id);
+    const ticket = byId.get(id);
+    const dependencies = Array.isArray(ticket?.dependencies) ? ticket.dependencies.map(String) : [];
+    const phase =
+      1 +
+      Math.max(
+        0,
+        ...dependencies
+          .filter((dependency) => byId.has(dependency))
+          .map((dependency) => phaseOf(dependency, next)),
+      );
+    phaseCache.set(id, phase);
+    return phase;
+  };
+  const assignments: RecordData = {};
+  for (const ticket of planTickets) {
+    const id = String(ticket.id ?? "");
+    const routing = record(ticket.routing);
+    if (!id || !routing) continue;
+    assignments[id] = {
+      phase: `phase:${String(phaseOf(id)).padStart(2, "0")}`,
+      repository: placementRequired ? (routing.repository ?? "") : routing.repository,
+      lane: routing.lane,
+      ...(routing.lane === "agent" && routing.agent ? { agent: routing.agent } : {}),
+      dependencies: Array.isArray(ticket.dependencies) ? ticket.dependencies.map(String) : [],
+      criterion_ids: Array.isArray(ticket.criterion_ids) ? ticket.criterion_ids : [],
+      definition_of_done: Array.isArray(ticket.definition_of_done) ? ticket.definition_of_done : [],
+      touched_modules: Array.isArray(ticket.touched_modules) ? ticket.touched_modules : [],
+    };
+  }
+  const proposals = new Set(
+    planTickets.map((ticket) => String(ticket.id ?? "")).filter((id) => PROPOSAL_ID.test(id)),
+  );
+  const removed = new Set(
+    planTickets
+      .filter((ticket) => ticket.action === "remove_from_epic")
+      .map((ticket) => String(ticket.id ?? ""))
+      .filter((id) => REMOVED_ID.test(id)),
+  );
+  const generated = new Map<string, string>();
+  for (const child of children) {
+    for (const label of labels(child)) {
+      if (
+        label.startsWith(PLAN_TICKET_LABEL) &&
+        (!placementRequired || !Object.hasOwn(sourceSnapshot, issueKey(child)))
+      )
+        generated.set(label.slice(PLAN_TICKET_LABEL.length), issueKey(child));
+    }
+  }
+  const generatedKeys = new Set(generated.values());
+  const originalChildren = children.filter((child) => !generatedKeys.has(issueKey(child)));
+  const originalByKey = new Map(originalChildren.map((issue) => [issueKey(issue), issue]));
+  const originalKeys = new Set(originalByKey.keys());
+  const liveSnapshot = plannerTicketSnapshot(originalChildren, teamFieldId);
+  currentHash = planDigest(liveSnapshot);
+  const expectedPlanIds = new Set([...originalKeys, ...proposals, ...removed]);
+  const assignmentKeys = Object.keys(assignments);
+  let valid =
+    assignmentKeys.length === expectedPlanIds.size &&
+    assignmentKeys.every((key) => expectedPlanIds.has(key));
+  const snapshotKeys = Object.keys(sourceSnapshot);
+  valid =
+    valid &&
+    snapshotKeys.length === new Set([...originalKeys, ...removed]).size &&
+    snapshotKeys.every((key) => originalKeys.has(key) || removed.has(key));
+  const plannedDependencies = (id: string): Set<string> => {
+    const assignment = record(assignments[id]);
+    const dependencies = Array.isArray(assignment?.dependencies)
+      ? assignment.dependencies.map(String)
+      : [];
+    return new Set(
+      dependencies
+        .map((dependency) => generated.get(dependency) ?? dependency)
+        .filter((dependency) => expected.has(dependency)),
+    );
+  };
+  for (const key of originalKeys) {
+    const source = record(sourceSnapshot[key]);
+    const live = record(liveSnapshot[key]);
+    const planned = byId.get(key);
+    if (!source || !live) {
+      valid = false;
+      continue;
+    }
+    const normalized = { ...source };
+    if (planned && (planned.action === "refine" || planned.action === "split")) {
+      if (typeof planned.summary === "string") normalized.summary = planned.summary.trim();
+      if (typeof planned.description === "string") normalized.description = planned.description;
+    }
+    const stableFields = [
+      "summary",
+      "description",
+      "priority",
+      "issue_type",
+      "team_id",
+      "assignee",
+      "related",
+    ];
+    if (
+      stableFields.some(
+        (field) =>
+          JSON.stringify(normalized[field] ?? null) !== JSON.stringify(live[field] ?? null),
+      )
+    )
+      valid = false;
+    if (placementRequired) {
+      const issue = originalByKey.get(key);
+      const assignment = record(assignments[key]);
+      if (issue && requiresPlacement(issue)) {
+        const repos = labels(issue).filter(isPlanRepoLabel);
+        if (repos.length !== 1 || repos[0] !== `repo:${assignment?.repository}`) valid = false;
+      } else if (issue && labels(issue).includes(HUMAN_ONLY) && assignment?.lane !== "human") {
+        valid = false;
+      }
+    }
+    const setEqual = (a: Set<string>, b: Set<string>) =>
+      a.size === b.size && [...a].every((item) => b.has(item));
+    const sourceBlockers = new Set(
+      Array.isArray(source.blockers) ? source.blockers.map(String) : [],
+    );
+    const liveBlockers = new Set(Array.isArray(live.blockers) ? live.blockers.map(String) : []);
+    if (
+      !setEqual(liveBlockers, sourceBlockers) &&
+      !setEqual(liveBlockers, plannedDependencies(key))
+    )
+      valid = false;
+  }
+  for (const key of removed)
+    if (!originalKeys.has(key) && !Object.hasOwn(sourceSnapshot, key)) valid = false;
+  for (const [ticketId, assignment] of Object.entries(assignments)) {
+    const item = record(assignment);
+    const original = originalByKey.get(ticketId);
+    const noRepository =
+      placementRequired &&
+      original &&
+      !requiresPlacement(original) &&
+      item?.lane === "human" &&
+      item.repository === "";
+    if (
+      !item ||
+      !PHASE.test(String(item.phase ?? "")) ||
+      typeof item.repository !== "string" ||
+      (!Object.hasOwn(repos, item.repository) && !noRepository) ||
+      !["agent", "human"].includes(String(item.lane ?? ""))
+    ) {
+      valid = false;
+      break;
+    }
+    const source = record(sourceSnapshot[ticketId]);
+    const delegation = delegatedImplementation(repos, item.repository);
+    if (item.lane === "agent" && (delegation || (placementRequired && item.agent !== undefined))) {
+      const savedRoutes = record(validationManifest?.delegated_implementations);
+      const saved =
+        savedRoutes && Object.hasOwn(savedRoutes, item.repository)
+          ? record(savedRoutes[item.repository])
+          : undefined;
+      if (
+        !delegation ||
+        source?.team_id !== delegation.team_id ||
+        source.assignee ||
+        item.agent !== delegation.agent ||
+        saved?.agent !== delegation.agent ||
+        saved.team_id !== delegation.team_id ||
+        saved.label !== delegation.label
+      )
+        valid = false;
+      continue;
+    }
+    if (
+      source &&
+      item.lane === "agent" &&
+      controlTeamId &&
+      String(source.team_id ?? "") !== controlTeamId
+    ) {
+      valid = false;
+      break;
+    }
+  }
+  const mappedAssignments: RecordData = {};
+  for (const [planId, raw] of Object.entries(assignments)) {
+    if (removed.has(planId) && !expected.has(planId)) continue;
+    const item = record(raw);
+    if (!item) continue;
+    mappedAssignments[generated.get(planId) ?? planId] = {
+      ...item,
+      dependencies: Array.isArray(item.dependencies)
+        ? item.dependencies.map(
+            (dependency) => generated.get(String(dependency)) ?? String(dependency),
+          )
+        : [],
+    };
+  }
+  return {
+    comment_id: state.published_comment_id,
+    assignments: mappedAssignments,
+    current: valid,
+    input_snapshot_hash: state.input_snapshot_hash,
+    current_snapshot_hash: state.input_snapshot_hash,
+    plan_version: state.plan_version,
+    diff: Array.isArray(plan.diff) ? plan.diff : [],
+    questions: Array.isArray(plan.questions) ? plan.questions : [],
+    assumptions: Array.isArray(plan.assumptions) ? plan.assumptions : [],
+    tickets: planTickets,
   };
 }
 
 /**
- * project_coordinator.pending_planner_request: the oldest PLANNER-routed
- * comment without a matching receipt wins. Key and comment-id shapes are
- * validated before routing so a malformed key fails closed like the Python's
- * planner_request_path instead of emitting an unusable route.
+ * Recover a prepared publication before considering the latest Planner
+ * command. An acknowledged or suppressed latest command leaves no route.
  */
 export function pendingPlannerRequest(
   control: RecordData,
   comments: readonly CommentRecord[],
   controlLabel: string,
+  suppressedCommentIds: ReadonlySet<string> = new Set(),
+  plannerDocument?: unknown,
 ): PlannerRequest | null {
   const parent = parentKey(control);
   if (!parent || !labels(control).includes(controlLabel)) return null;
-  const handled = new Set(
-    comments
-      .map((comment) => plannerReceipt(comment))
-      .filter((receipt): receipt is string => receipt !== null),
-  );
+  const controlKey = keyOf(control);
+  const state = record(plannerDocument);
+  const handled = new Set<string>();
+  let recoveryRequestId: string | undefined;
   for (const comment of comments) {
-    if (!COMMENT_ID.test(comment.id) || handled.has(comment.id)) continue;
-    if (plannerFocus(comment) === null) continue;
-    const controlKey = keyOf(control);
-    // planner_request_path validated both shapes before routing; the comment
-    // id already passed COMMENT_ID above, so only the key can still fail.
-    if (!CONTROL_KEY.test(controlKey))
-      throw new Error("Invalid control ticket key or planner comment ID");
-    return { control_key: controlKey, comment_id: comment.id, parent_key: parent };
+    const requestId = plannerReceipt(comment);
+    if (!requestId) continue;
+    const lines = comment.body
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const publicationInput = /^Planner publication input: ([0-9a-f]{64})$/.exec(
+      lines.at(-2) ?? "",
+    )?.[1];
+    const matchesDraft =
+      publicationInput !== undefined &&
+      state?.control_key === controlKey &&
+      state.task_key === controlKey &&
+      state.request_comment_id === requestId &&
+      state.publication_input === publicationInput;
+    if (
+      matchesDraft &&
+      state?.status === "prepared" &&
+      state.schema_version === 1 &&
+      state.parent_key === parent &&
+      comment.botAuthor === true &&
+      COMMENT_ID.test(comment.id)
+    ) {
+      recoveryRequestId = requestId;
+    }
+    // An input-bound Jira comment only completes a request after Bot Memory
+    // commits this publication. A superseded writer can still post a candidate.
+    if (
+      !publicationInput ||
+      (matchesDraft && state?.status === "published" && state.published_comment_id === comment.id)
+    ) {
+      handled.add(requestId);
+    }
   }
-  return null;
+  const isCommand = (comment: CommentRecord) =>
+    COMMENT_ID.test(comment.id) && plannerFocus(comment) !== null;
+  const recovery = comments.find(
+    (comment) => comment.id === recoveryRequestId && isCommand(comment),
+  );
+  const request = recovery ?? [...comments].reverse().find(isCommand);
+  if (!request || (!recovery && (handled.has(request.id) || suppressedCommentIds.has(request.id))))
+    return null;
+  if (!CONTROL_KEY.test(controlKey))
+    throw new Error("Invalid control ticket key or planner comment ID");
+  return { control_key: controlKey, comment_id: request.id, parent_key: parent };
 }

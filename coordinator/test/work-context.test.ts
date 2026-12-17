@@ -183,6 +183,120 @@ describe("task result correlation", () => {
     }
   });
 
+  it("ignores memory rows and foreign results that mirror task identity", () => {
+    const run = parseRehorRun({
+      ...fixture,
+      runtimeId: "opencode",
+      task: { id: "1411", key: "ACTIVE" },
+    });
+    const factory = createEventFactory(run, "memory-context");
+    const tracker = new WorkContextTracker(run);
+    tracker.observe(
+      factory("tool", {
+        name: "bot-memory_task_get",
+        state: "started",
+        input: { external_key: "ACTIVE" },
+      }),
+    );
+    // memory_store rows share the id + external_key shape with tasks but
+    // reference the memories table: their id must not select the cycle task.
+    tracker.observe(
+      factory("tool", {
+        toolUseId: "memory",
+        name: "bot-memory_memory_store",
+        state: "completed",
+        content: '{"id":4358,"external_key":"ACTIVE","category":"learning"}',
+      }),
+    );
+    tracker.observe(
+      factory("tool", {
+        name: "mcp__other__report",
+        state: "completed",
+        content: '{"task_id":777}',
+      }),
+    );
+    expect(
+      tracker.enrichTerminal(factory("terminal", { state: "completed" })).payload.context,
+    ).toMatchObject({ taskId: 1411, externalKey: "ACTIVE" });
+  });
+
+  it("keeps extracting task identity from task_get results", () => {
+    const run = parseRehorRun({ ...fixture, task: null });
+    const factory = createEventFactory(run, "work-context");
+    const tracker = new WorkContextTracker(run);
+    tracker.observe(
+      factory("tool", {
+        toolUseId: "taskish",
+        name: "bot-memory_task_get",
+        state: "completed",
+        content: '{"id":8,"external_key":"ACTIVE"}',
+      }),
+    );
+    expect(
+      tracker.enrichTerminal(factory("terminal", { state: "completed" })).payload.context,
+    ).toMatchObject({ taskId: 8 });
+  });
+
+  it("gates nameless completed events on the started tool's name", () => {
+    const run = parseRehorRun({ ...fixture, task: null });
+    const factory = createEventFactory(run, "work-context");
+    const tracker = new WorkContextTracker(run);
+    // Claude emits completed tool events without a name; only the started
+    // event identifies the tool, so the task-bearing gate must follow it.
+    tracker.observe(
+      factory("tool", {
+        toolUseId: "nameless-task",
+        name: "mcp__bot-memory__task_update",
+        state: "started",
+        input: { external_key: "ACTIVE" },
+      }),
+    );
+    tracker.observe(
+      factory("tool", {
+        toolUseId: "nameless-task",
+        state: "completed",
+        content: '{"id":8,"external_key":"ACTIVE"}',
+      }),
+    );
+    // A non-task-bearing tool's result must stay inert even when nameless.
+    tracker.observe(
+      factory("tool", {
+        toolUseId: "nameless-jira",
+        name: "mcp__mcp-atlassian__jira_get_issue",
+        state: "started",
+        input: { key: "ACTIVE" },
+      }),
+    );
+    tracker.observe(
+      factory("tool", {
+        toolUseId: "nameless-jira",
+        state: "completed",
+        content: '{"id":777,"external_key":"ACTIVE"}',
+      }),
+    );
+    expect(
+      tracker.enrichTerminal(factory("terminal", { state: "completed" })).payload.context,
+    ).toMatchObject({ taskId: 8, externalKey: "ACTIVE" });
+  });
+
+  it("keeps extracting resolved task ids from progress_store results", () => {
+    const run = parseRehorRun({ ...fixture, task: null });
+    const factory = createEventFactory(run, "work-context");
+    const tracker = new WorkContextTracker(run);
+    tracker.observe(
+      factory("tool", {
+        toolUseId: "progress",
+        name: "bot-memory_progress_store",
+        state: "completed",
+        input: { progress: { external_key: "ACTIVE" } },
+        content: '{"id":900,"task_id":8,"cycle_type":"task_work"}',
+      }),
+    );
+    expect(
+      tracker.enrichTerminal(factory("terminal", { state: "completed" })).payload.context,
+    ).toMatchObject({ taskId: 8, externalKey: "ACTIVE" });
+  });
+
   it("preserves progress results without identity", () => {
     const context: TerminalWorkContext = { externalKey: "ACTIVE" };
     extractTaskResult('{"task_id":7,"cycle_type":"pr_review"}', context);

@@ -88,6 +88,9 @@ export const renovateDiscover = defineGitHubPreflight({
       taskKeyPrefix: params.task_key_prefix,
       botLogins: params.bot_logins,
       repoKeys,
+      // All-status paused-key check (REHOR-289): getTasks no longer lists
+      // paused tasks, so unmatched keys are looked up exactly.
+      lookupTask: (externalKey) => deps.memory.getTaskByKey(externalKey),
     });
 
     const listingOutage = totalFetchFailureError(discovery.listings, {
@@ -126,9 +129,10 @@ export const renovateDiscover = defineGitHubPreflight({
       };
     }
 
-    const needsSlot = discovery.autoFix.filter((entry) => entry.existing_status !== "paused");
-    const freeResume = discovery.autoFix.filter((entry) => entry.existing_status === "paused");
-    if (needsSlot.length > 0 && freeResume.length === 0) {
+    // Every AUTO-FIX entry needs a capacity slot: paused tasks never
+    // reach AUTO-FIX (REHOR-289 — the all-status key lookup keeps their
+    // PRs tracked), so there is no free-resume class anymore.
+    if (discovery.autoFix.length > 0) {
       const active = tasks.filter((task) =>
         ACTIVE_TASK_STATUSES.includes(task.status ?? ""),
       ).length;
@@ -137,7 +141,7 @@ export const renovateDiscover = defineGitHubPreflight({
           status: "skip",
           content: appendFetchEvidence(
             `Renovate discovery: at capacity (${active}/${params.max_active}) — ` +
-              `${needsSlot.length} PR(s) pending; will retry when a slot opens`,
+              `${discovery.autoFix.length} PR(s) pending; will retry when a slot opens`,
             evidence,
           ),
         };

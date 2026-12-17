@@ -9,6 +9,10 @@
 
 The [dispatcher](agent-dispatcher-deployment.md) mints short-lived credentials for platform services. These platform credentials are not delivered as ordinary sandbox environment values.
 
+## PR/MR label snapshot credential
+
+`PR_SNAPSHOT_WRITE_TOKEN` is a Tier 1, deployment-owned credential. It allows writes to the shared search cache, not general memory uploads. Provision the same distinct token only to the dispatcher and TypeScript memory server. Set `AGENT_DISPATCHER_PR_SNAPSHOT_MEMORY_ORIGIN` only on the dispatcher, to the private memory-server origin. Do not use the Tier 2 profile secret mechanism or put either setting in sandbox configuration. See [snapshot ingestion](global-search.md#snapshot-ingestion-configuration).
+
 ## Configure a Tier 2 sandbox secret
 
 `sandbox.env` secret references need two deployed pieces: a dispatcher image with rendering support, and the named tier-2 Kubernetes Secret the reference points to. The Secret is provisioned once through private platform configuration; instance repositories then reference it by name only.
@@ -119,7 +123,7 @@ preflights:
 
 Use this only for tier-2 settings the selected preflight and agent may legitimately consume — team field ids, workload-scoped endpoints, feature toggles. Never reference platform credentials: tier-1 Secrets are denied before any request is made, and unlabeled Secrets are rejected.
 
-**Audit the check before routing a secret through it.** Any registered preflight may echo its supplied parameter values into its result content, transcripts, or tool output — the dispatcher guarantees only its own errors, logs, and diagnostics, never preflight content. Review the specific check's implementation (and the agent consuming its output) before referencing a secret in its `with:` map, and keep secret-derived settings inside trusted helpers whenever the check does not need them in its output.
+**Audit the check before routing a secret through it.** Any registered preflight may echo supplied parameter values into its result content, transcripts, or tool output. The dispatcher logs preflight error content and caught exception messages verbatim, including explicit partial-failure `errorDetails`; these may expose secrets in internal cluster logs. It does not log prompts or start/skip content wholesale. Review the specific check's implementation (and the agent consuming its output) before referencing a secret in its `with:` map, and keep secret-derived settings inside trusted helpers whenever the check does not need them in its output.
 
 **Slack webhook URLs are the reviewed exception.** The obsint report preflights (`obsint-jenkins-status`, `obsint-weekly-status-update`) accept webhook URLs through their optional `webhook` / `weeklyStatusWebhook` parameters, rendered with the same per-entry machinery as every other `with:` reference: fresh read per entry, post-render schema validation (non-empty after trim, https URL), rotation-ledger recording, and never logged or included in preflight results or diagnostics. Their registered code is platform-reviewed: the value flows only into the shared Slack client's webhook configuration and is never echoed into start/skip content or warnings. A with-parameter webhook wins over the dispatcher-side Slack wiring; absent parameters keep the wiring, and no wiring at all degrades the report instead of failing the preflight. These parameters govern only the preflights' direct sends — the Friday combined announcement and the compact watchduty reports, delivered straight from the dispatcher with no AI session. The Monday agent-side fallback takes the opposite path: its `message-composer` session sends through the sandbox environment's `SLACK_WEBHOOK_URL` / `WEEKLY_STATUS_SLACK_WEBHOOK_URL` secret references, never through these `with:` parameters.
 

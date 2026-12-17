@@ -16,6 +16,8 @@ func TestPolicyAllowed(t *testing.T) {
 		{"gh", []string{"pr", "list", "--repo", "org/repo"}},
 		{"gh", []string{"api", "repos/org/repo/pulls/1/comments"}},
 		{"gh", []string{"repo", "sync", "fork/repo", "--source", "org/repo"}},
+		{"gh", []string{"repo", "fork", "org/repo", "--clone=false"}},
+		{"gh", []string{"repo", "fork", "org/repo", "--clone=false", "--remote=false"}},
 		{"gh", []string{"release", "create", "v1.0"}},
 		{"gh", []string{"auth", "setup-git"}},
 		{"gh", []string{"auth", "status"}},

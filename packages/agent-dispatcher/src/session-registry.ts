@@ -52,6 +52,42 @@ export type SessionRegistryClient = {
   listOpen(): Promise<SessionRegistryRecord[]>;
 };
 
+/** Total attempts for the final record update; default 3. */
+const finalizeAttempts = 3;
+/** Delay between final record update attempts; default one second. */
+const finalizeDelayMs = 1_000;
+
+/** Boundedly retry the idempotent final registry update (REHOR-289).
+ *
+ * Marking the record completed is a plain field patch keyed by the run ID —
+ * idempotent server-side — and every attempt mints a fresh credential, so a
+ * transient credential-request or memory failure at settlement is worth
+ * retrying: without it the record stays open on the live pod (the startup
+ * reconciler skips its own holder) until a restart with a new hostname. The
+ * bound keeps session drain deadlines intact; a persistent outage still
+ * reports one failure to the caller. */
+export async function finalizeSessionRecord(options: {
+  registry: SessionRegistryClient;
+  runId: string;
+  /** Session settlement summary stored in the record's detail field. */
+  detail?: unknown;
+  /** Total update attempts; default 3. Injectable for tests. */
+  attempts?: number;
+  /** Delay between attempts in milliseconds; default 1000. */
+  delayMs?: number;
+}): Promise<boolean> {
+  const attempts = Math.max(1, options.attempts ?? finalizeAttempts);
+  const delayMs = options.delayMs ?? finalizeDelayMs;
+  for (let attempt = 0; ; attempt++) {
+    const updated = await options.registry.update(options.runId, {
+      state: "completed",
+      ...(options.detail !== undefined ? { detail: options.detail } : {}),
+    });
+    if (updated || attempt + 1 >= attempts) return updated;
+    await sleep(delayMs);
+  }
+};
+
 type RegistryJson = Record<string, unknown>;
 
 const asString = (value: unknown): string => (typeof value === "string" ? value : "");

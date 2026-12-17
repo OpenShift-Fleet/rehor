@@ -20,6 +20,17 @@ test("envelope preserves original prompt and all script names/statuses, not scri
   assert.deepEqual(INPUT_ENVIRONMENT, { REHOR_INPUT_SOURCE: "sandbox", REHOR_INPUT_FILE: INPUT_FILE_PATH });
 });
 
+test("envelope carries dispatcher-verified identity outside the prompt", () => {
+  const result = buildInputEnvelope({
+    ...start("prepared prompt"),
+    runnerContext: { verifiedJiraAccountId: "jira-account-123" },
+  }, runId);
+  assert.equal(result.status, "built");
+  assert.equal(result.envelope.prompt, "prepared prompt");
+  assert.equal(result.envelope.metadata.verifiedJiraAccountId, "jira-account-123");
+  assert.equal(result.envelope.prompt.includes("jira-account-123"), false);
+});
+
 test("empty starts skip; non-start or malformed results are invalid", () => {
   for (const prompt of ["", " \n\t"]) assert.equal(buildInputEnvelope(start(prompt), runId).status, "skipped");
   for (const value of [undefined, { action: "skip", transcript: "not work", scripts: [] }, { action: "error", transcript: "error", scripts: [] }, { action: "no-scripts", scripts: [] }, { action: "start", prompt: 2, scripts: [] }, { action: "start", prompt: "x", scripts: [{}] }]) {

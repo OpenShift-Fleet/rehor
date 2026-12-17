@@ -22,20 +22,29 @@ export {
   preflightEntrySchema,
   shorthandEntrySchema,
 } from "./core/entry.js";
-
+export type {
+  PreflightExecutionDiagnostic,
+  RenderedExecutionDiagnostic,
+} from "./core/execution-diagnostic.js";
+export {
+  knownExecutionDiagnostic,
+  normalizeExecutionDiagnostic,
+  PreflightExecutionError,
+  renderExecutionDiagnostic,
+} from "./core/execution-diagnostic.js";
 export type { PreflightDefinition } from "./core/preflight.js";
-
 export type { Preflight, PreflightRegistry } from "./core/registry.js";
 export { createPreflightRegistry, definePreflight } from "./core/registry.js";
-
 export type {
+  CoordinatorRunnerContext,
   InvalidPreflightEntry,
   PreflightErrorResult,
   PreflightExecutionResult,
+  PreflightLogDiagnostic,
   PreflightSkipResult,
   PreflightStartResult,
 } from "./core/results.js";
-
+export { isPreflightLogDiagnostic, thrownMessage } from "./core/results.js";
 export type {
   ConfigValidationResult,
   DeferredParameterIssue,
@@ -48,10 +57,16 @@ export {
   validateConfig,
   validateResolvedParams,
 } from "./core/validate.js";
+export { FetchFailureError } from "./shared/failure-policy.js";
+export { httpExecutionDiagnostic } from "./shared/http.js";
 
 // --- run context (the one shared type re-exported; dispatcher-facing) ---
 
 export type { JenkinsInstance, JenkinsInstances } from "./shared/jenkins.js";
+export type {
+  PullRequestSnapshot,
+  PullRequestSnapshotWriter,
+} from "./shared/pull-request-snapshot.js";
 export type {
   JiraWiring,
   MemoryServerWiring,

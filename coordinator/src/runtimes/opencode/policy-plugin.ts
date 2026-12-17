@@ -1,3 +1,4 @@
+import { OPEN_CODE_CATALOG_GATE_BRIDGE } from "./catalog-gate-bridge";
 import { OPEN_CODE_CODE_MODE_BRIDGE } from "./code-mode-bridge";
 
 /** V2 Effect plugin. Directory policy belongs in the runner-owned global config. */
@@ -38,6 +39,7 @@ export default {
       }
     }));
 ${OPEN_CODE_CODE_MODE_BRIDGE}
+${OPEN_CODE_CATALOG_GATE_BRIDGE}
   }),
 };
 `;

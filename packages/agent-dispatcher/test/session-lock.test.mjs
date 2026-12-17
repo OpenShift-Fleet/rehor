@@ -167,7 +167,7 @@ test("failed renewal is logged once, the session continues, and release still ha
 });
 
 test("failed release is logged without affecting the session result", async () => {
-  const { fetchImpl } = harness({
+  const { requests, fetchImpl } = harness({
     "/api/locks/acquire": { status: 200, body: { acquired: true, lock_token: "tok-1", holder: "pod-a", acquired_at: "x", expires_at: "y" } },
     "/api/locks/renew": { status: 200, body: { renewed: true, expires_at: "y" } },
     "/api/locks/release": { status: 200, body: { released: false } },
@@ -175,10 +175,57 @@ test("failed release is logged without affecting the session result", async () =
   const { entries, log } = logs();
   const outcome = await withSessionLock({
     lock: client(fetchImpl), key: "k", holder: "pod-a", ttlMs: 30_000, log,
+    releaseRetryDelayMs: 0,
     run: async () => "result",
   });
   assert.deepEqual(outcome, { status: "ran", result: "result" });
+  // A persistently failing release is retried exactly the bounded number
+  // of attempts and still logs exactly one failure (REHOR-289).
+  const releases = requests.filter((request) => request.url.endsWith("/release"));
+  assert.equal(releases.length, 3);
+  for (const request of releases) assert.deepEqual(request.body, { key: "k", lock_token: "tok-1" });
   assert.deepEqual(entries, [{ event: "sandbox.lock", status: "failure", data: { release: true } }]);
+});
+
+test("transient release failure recovers on retry with a fresh bearer and no failure log", async () => {
+  // A credential or memory hiccup fails the first settlement attempt; the
+  // exact-token retry against idempotent storage succeeds.
+  let releaseCalls = 0;
+  const { requests, fetchImpl } = harness({
+    "/api/locks/acquire": { status: 200, body: { acquired: true, lock_token: "tok-1", holder: "pod-a", acquired_at: "x", expires_at: "y" } },
+    "/api/locks/renew": { status: 200, body: { renewed: true, expires_at: "y" } },
+    "/api/locks/release": () => (releaseCalls++ === 0 ? { status: 500, body: {} } : { status: 200, body: { released: true } }),
+  });
+  const { entries, log } = logs();
+  const outcome = await withSessionLock({
+    lock: client(fetchImpl), key: "k", holder: "pod-a", ttlMs: 30_000, log,
+    releaseRetryDelayMs: 0,
+    run: async () => "result",
+  });
+  assert.deepEqual(outcome, { status: "ran", result: "result" });
+  const releases = requests.filter((request) => request.url.endsWith("/release"));
+  assert.equal(releases.length, 2);
+  for (const request of releases) assert.deepEqual(request.body, { key: "k", lock_token: "tok-1" });
+  // Each attempt mints its own credential; nothing is treated as a failure.
+  for (const request of releases) assert.equal(request.headers.authorization, "Bearer synthetic-bearer");
+  assert.deepEqual(entries, []);
+});
+
+test("a successful first release attempt never retries", async () => {
+  const { requests, fetchImpl } = harness({
+    "/api/locks/acquire": { status: 200, body: { acquired: true, lock_token: "tok-1", holder: "pod-a", acquired_at: "x", expires_at: "y" } },
+    "/api/locks/renew": { status: 200, body: { renewed: true, expires_at: "y" } },
+    "/api/locks/release": { status: 200, body: { released: true } },
+  });
+  const { entries, log } = logs();
+  const outcome = await withSessionLock({
+    lock: client(fetchImpl), key: "k", holder: "pod-a", ttlMs: 30_000, log,
+    releaseRetryDelayMs: 0,
+    run: async () => "result",
+  });
+  assert.deepEqual(outcome, { status: "ran", result: "result" });
+  assert.equal(requests.filter((request) => request.url.endsWith("/release")).length, 1);
+  assert.deepEqual(entries, []);
 });
 
 test("a thrown session error still releases the lock and propagates", async () => {

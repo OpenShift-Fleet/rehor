@@ -136,6 +136,20 @@ export function readProfileGatewayEnabled(env: NodeJS.ProcessEnv): boolean {
   throw new Error(`${profileGatewayFlagVariable}, when set, must be exactly "true" or "false"`);
 }
 
+export function readRegistryGatewayEnabled(env: NodeJS.ProcessEnv): boolean {
+  const value = env.AGENT_DISPATCHER_REGISTRY_GATEWAY_ENABLED;
+  if (value === undefined || value === "false") return false;
+  if (value === "true") return true;
+  throw new Error('AGENT_DISPATCHER_REGISTRY_GATEWAY_ENABLED, when set, must be exactly "true" or "false"');
+}
+
+export function readLightwellGatewayEnabled(env: NodeJS.ProcessEnv): boolean {
+  const value = env.AGENT_DISPATCHER_LIGHTWELL_GATEWAY_ENABLED;
+  if (value === undefined || value === "false") return false;
+  if (value === "true") return true;
+  throw new Error('AGENT_DISPATCHER_LIGHTWELL_GATEWAY_ENABLED, when set, must be exactly "true" or "false"');
+}
+
 const sessionLockTtlVariable = "AGENT_DISPATCHER_SESSION_LOCK_TTL_MS";
 
 // Cluster-wide per-agent session mutex (REHOR-218): whole milliseconds for
@@ -182,9 +196,8 @@ const preflightStateDirVariable = "AGENT_DISPATCHER_PREFLIGHT_STATE_DIR";
 
 // Writable directory holding one JSON state file per agent instance — the
 // cross-run preflight bookkeeping (throttle timestamps, weekly markers).
-// Deployment-owned; absent wiring leaves the self-throttling preflights
-// unwired (they fail closed with an execution error). Fail-closed parsing:
-// only a non-empty string is accepted.
+// Deployment-owned; when absent, supported preflights use their own
+// process-local caches. Fail-closed parsing: only a non-empty string is accepted.
 export function readPreflightStateDir(env: NodeJS.ProcessEnv): string | undefined {
   const value = env[preflightStateDirVariable];
   if (value === undefined) return undefined;

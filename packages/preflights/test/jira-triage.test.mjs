@@ -36,7 +36,9 @@ test("no active tasks returns start with the priority-2 pointer", async () => {
   assert.equal(result.status, "start");
   assert.match(result.content, /No active tasks → Priority 2 \(new Jira work\)/);
   assert.match(result.content, /done pending archival: TEST-D/);
-  assert.match(result.content, /paused: TEST-P/);
+  // Paused tasks are fully gone from preflight output (REHOR-289) — no
+  // paused: line, nothing surfaced.
+  assert.doesNotMatch(result.content, /paused/i);
 });
 
 test("active task with feedback returns start", async () => {
@@ -105,7 +107,7 @@ test("jira-triage (unlike sprint/kanban) counts investigation_posted tasks as in
   assert.match(result.content, /INTERRUPTED/);
 });
 
-test("paused and done tasks are listed with the triage formatting", async () => {
+test("done tasks are listed with the triage formatting; paused tasks are not", async () => {
   const ctx = createTestContext({
     tasks: [
       activeTask({
@@ -121,7 +123,10 @@ test("paused and done tasks are listed with the triage formatting", async () => 
   });
   const result = await runTriage(ctx);
   assert.equal(result.status, "skip");
-  assert.match(result.content, /PAUSED: TEST-P:waiting on humans/);
+  // REHOR-289: paused tasks never appear in preflight output — the
+  // shared getTasks listing excludes them.
+  assert.doesNotMatch(result.content, /PAUSED/);
+  assert.doesNotMatch(result.content, /TEST-P/);
   assert.match(result.content, /DONE \(archive\?\): TEST-D/);
 });
 

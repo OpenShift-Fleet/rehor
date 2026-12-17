@@ -22,7 +22,7 @@ Welcome! I'll be helping you set up your Rehor bot instance. This is a 3-phase p
 
 1. **Instance Setup** (we're here) — configure and scaffold your bot repo
 2. **Konflux CI/CD** — register with Konflux and build your container image
-3. **Deployment** — deploy via app-interface and verify
+3. **Dispatcher Setup** — enroll the OpenCode profile, verify secrets and run a dispatcher smoke
 
 I've created sub-tickets for each phase in this issue so you can track progress as we go.
 
@@ -38,31 +38,26 @@ To get started, I need some details about your instance:
 - **Bot identity** — a fun, human-readable name for your bot (used as `BOT_INSTANCE_ID` \
 in the memory server). Examples: *Řehoř Hrubý z Jelení*, *Phoenix*, *Arclight*. \
 Doesn't have to be your team name — get creative!
-- **Jira project key** — the project your bot will pick up tickets from
+- **Jira project key** — project your bot will pick up tickets from; required for `jira-kanban`
 - **Infrastructure: shared or dedicated?** — see FAQ below. (Default: shared)
 
 ### Required — Workflow-specific
-- **Board name or ID** (required for `jira-sprint` and `jira-kanban`) — the Jira board \
-the bot will work from (e.g., `My Board` or board ID `123`)
+- **Workflow** — `jira-sprint` or `jira-kanban`
 
 ### Optional (defaults applied if not specified)
-- Workflow type — default: `jira-sprint` (also available: `jira-kanban`)
 - Default branch — default branch of your instance repo: `main` \
 (let us know if your org uses `master` or another branch)
-- KEDA schedule — default: weekdays 9am–6pm ET. See FAQ below.
+- Active hours and timezone — default: weekdays 9am–6pm America/New_York. See FAQ below.
 - Fork accounts — default: `platex-rehor-bot` (GitHub), \
 `platform-experience-services-bot` (GitLab). See FAQ below.
-- Slack notifications — provide a Slack webhook URL if you want the bot to post status updates to a channel
+- Optional runner capabilities — e.g. `node`, `go`, or `browser`
+- Workload-scoped credentials — tell us which capability needs a credential, but **never paste a credential or webhook URL into Jira**. Secret name/key are added only after private Tier-2 provisioning.
 
 ### Heads up for Phase 2 & 3
 These aren't needed yet, but good to start thinking about:
 - **Konflux tenant** — do you have an existing Konflux tenant namespace, or will we create one?
-- **GCP project** — a GCP project with Vertex AI API enabled is required for deployment. \
-If you're using shared infrastructure, the existing project covers you. \
-If dedicated, you'll need your own — start the request early if needed.
-- **Dedicated proxy** — dedicated infrastructure requires a dedicated proxy deployment for your \
-credentials. Create a ticket in the **REHOR** Jira project so the Rehor team can collaborate \
-on setup — this adds lead time, so start early.
+- **Runner image** — Konflux publishes the image referenced by the profile; the profile stays pending until the exact image/tag is available.
+- **Tier-2 Secret provisioning** — workload-scoped credentials require a private app-interface `ExternalSecret`, a target Secret labeled `rehor.dev/secret-tier: "2"`, and dispatcher get-only RBAC. This can add lead time.
 
 Please provide these details and I'll put together an onboarding plan for your approval.
 
@@ -71,12 +66,10 @@ Please provide these details and I'll put together an onboarding plan for your a
 ### FAQ
 
 **Shared vs. dedicated infrastructure?**
-Most teams use the shared Rehor infrastructure: shared proxy, bot accounts, namespace, \
-GCP project, and memory server. This works across orgs. \
-You only need **dedicated infrastructure** if your team needs a separate \
-GCP project (typically for billing separation) or separate Jira/GitHub/GitLab credentials. \
-Dedicated means your own GCP project, proxy, and bot accounts — but the memory server \
-stays shared unless your agent handles sensitive data.
+Most teams use the shared dispatcher, supported model/service routes, memory service, \
+and fork accounts. This works across orgs. **Dedicated setup** is for teams needing \
+distinct identity, provider, or service-gateway routes; coordinate those with the Rehor \
+platform team. It does not mean generating a separate legacy OpenShift Deployment.
 
 **What's the difference between repo name and bot identity?**
 The **repo name** (e.g., `hcc-framework-agent-dev`) is the name of your instance GitHub repo \
@@ -93,16 +86,15 @@ appropriate access to your org and repos — the bot will attempt to auto-fork. 
 dedicated infrastructure, you'll need to provide your own bot accounts with fork access \
 to your repos.
 
-**What is the KEDA schedule?**
-KEDA (Kubernetes Event-Driven Autoscaling) controls when your bot runs. By default, \
-the bot scales up on weekdays 9am–6pm ET and scales to zero outside that window. \
-This saves resources when your team isn't working. You can customize the schedule \
-to match the hours your team is active, including across geographies.
+**How does the schedule work?**
+The dispatcher uses the profile's timezone and cron windows to gate new dispatches. \
+The default is weekdays 9am–6pm America/New_York. You can provide active hours and \
+a timezone to match when your team works; in-flight sessions are allowed to finish.
 
 **Can we change these settings later?**
-Yes — nothing here is permanent. Settings like workflow type, KEDA schedule, Slack \
-notifications, and board configuration can all be updated after onboarding. We actively \
-encourage teams to explore new workflows, skills, and configurations as your needs evolve.
+Yes — profile settings like workflow, schedule, runner capabilities, registered \
+preflights, image tag, and Tier-2 secret references can be updated after onboarding. \
+Secret values and Vault paths remain in private platform configuration, never Jira or Git.
 """
 
 

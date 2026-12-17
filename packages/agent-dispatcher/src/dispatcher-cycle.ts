@@ -1,5 +1,5 @@
-import { createHash } from "node:crypto";
-import type { JenkinsInstances, SlackWebhookConfig } from "@rehor/preflights";
+import { isPreflightLogDiagnostic, normalizeExecutionDiagnostic, thrownMessage, type JenkinsInstances, type PreflightExecutionDiagnostic, type SlackWebhookConfig } from "@rehor/preflights";
+import { agentId } from "./agent-identity.js";
 import { discoverAgentProfiles, ProfileYamlError } from "./agent-profiles.js";
 import type { AgentProfile } from "./agent-profiles.js";
 import { parseConfigRepositories, syncConfigRepositories } from "./config-repositories.js";
@@ -53,6 +53,7 @@ export type DispatcherCycleOptions = {
   preflightStateDir?: string;
   /** Slack webhook channels; see {@link TsPreflightWiring.slackWebhooks}. */
   slackWebhooks?: SlackWebhookConfig;
+  writePullRequestSnapshot?: TsPreflightWiring["writePullRequestSnapshot"];
   /** Jenkins endpoints and idp job overrides; see {@link TsPreflightWiring.jenkins}. */
   jenkins?: { instances: JenkinsInstances; idpJobs?: readonly string[] };
   /**
@@ -91,11 +92,6 @@ const intervalMs = 5 * 60_000;
 
 /** Best-effort per-profile preflight error log; isolated from logger failures. */
 const defaultLogger = isolateLifecycleLogger(createLifecycleLogger());
-
-/** Stable, opaque ID; length-safe encoding avoids repository/profile collisions. */
-function agentId(repositoryUrl: string, profileName: string): string {
-  return createHash("sha256").update(JSON.stringify([repositoryUrl, profileName])).digest("hex");
-}
 
 /** Sanitized instance identity shared by preflight records: fixed
  * identifiers only, with the opaque agentId for correlation. */
@@ -139,8 +135,8 @@ function decisionDiagnostics(decision: WorkPreflightResult): PreflightDiagnostic
 }
 
 /**
- * Execute one dispatcher cycle. Only statuses and opaque IDs leave this function;
- * preflight output, prompts, paths, environment and exception details do not.
+ * Execute one dispatcher cycle. Preflight error text is logged verbatim and may
+ * contain sensitive data; start/skip content and prompts are not logged.
  * Session completion is deliberately not awaited. As with SessionDispatcher,
  * reservations are process-local and unknown outcomes stay reserved.
  */
@@ -155,14 +151,15 @@ export async function runDispatcherCycle(options: DispatcherCycleOptions): Promi
   const logger = options.logger ? isolateLifecycleLogger(options.logger) : defaultLogger;
   // A preflight error must identify its owner: fixed identifiers only (the
   // human-meaningful profile name and config repository, plus the opaque
-  // agentId for correlation with cycle results). Transcripts never enter
-  // logs; configuration diagnostics carry structured declaration-literal
-  // detail, and per-entry records name the preflight id only.
+  // agentId for correlation with cycle results). Transcripts never enter logs.
   type PreflightErrorDetails = {
     reason: "configuration" | "execution";
     configurationField?: PreflightWiringField;
     diagnostics?: readonly PreflightDiagnostic[];
     preflightId?: string;
+    logDiagnostic?: PreflightExecutionDiagnostic;
+    preflightMessage?: string;
+    errorDetails?: readonly string[];
   };
   const logPreflightError = (profile: string, repository: string, agentId: string, details: PreflightErrorDetails): void => {
     logger.log("preflight.error", "failure", {
@@ -171,6 +168,9 @@ export async function runDispatcherCycle(options: DispatcherCycleOptions): Promi
       ...(details.configurationField !== undefined ? { configurationField: details.configurationField } : {}),
       ...(details.diagnostics !== undefined ? { diagnostics: details.diagnostics } : {}),
       ...(details.preflightId !== undefined ? { preflightId: details.preflightId } : {}),
+      ...(details.logDiagnostic !== undefined ? { logDiagnostic: details.logDiagnostic } : {}),
+      ...(details.preflightMessage !== undefined ? { preflightMessage: details.preflightMessage } : {}),
+      ...(details.errorDetails !== undefined ? { errorDetails: details.errorDetails } : {}),
     });
   };
   // Best-effort monotonic clock for record durations; never fails a cycle.
@@ -194,10 +194,12 @@ export async function runDispatcherCycle(options: DispatcherCycleOptions): Promi
   // Mint once per cycle so every profile shares one short-lived credential.
   // null marks a minting failure: fail every profile rather than run unauthenticated.
   let memoryToken: string | null | undefined;
+  let memoryError: string | undefined;
   try {
     memoryToken = options.memoryCredential ? await options.memoryCredential() : undefined;
-  } catch {
+  } catch (error) {
     memoryToken = null;
+    memoryError = thrownMessage(error);
   }
   let repositories;
   try {
@@ -281,6 +283,7 @@ export async function runDispatcherCycle(options: DispatcherCycleOptions): Promi
             logPreflightError(profile.name, repository.url, id, {
               reason: errorReason,
               configurationField: required.field,
+              ...(required.field === "memory credential" && memoryError !== undefined ? { preflightMessage: memoryError } : {}),
             });
             return "error" as const;
           }
@@ -322,6 +325,7 @@ export async function runDispatcherCycle(options: DispatcherCycleOptions): Promi
             ...(repos !== undefined ? { repos } : {}),
             ...(options.preflightStateDir ? { stateDir: options.preflightStateDir } : {}),
             ...(options.slackWebhooks ? { slackWebhooks: options.slackWebhooks } : {}),
+            ...(options.writePullRequestSnapshot ? { writePullRequestSnapshot: options.writePullRequestSnapshot } : {}),
             ...(options.jenkins ? { jenkins: options.jenkins } : {}),
             ...(botJiraEmail !== undefined ? { jiraEmail: botJiraEmail } : {}),
             // The profile's approved unit only — never the merged
@@ -341,25 +345,53 @@ export async function runDispatcherCycle(options: DispatcherCycleOptions): Promi
           // One record per preflight entry: id, outcome, and the owner
           // identity. Entry content and transcripts never enter the record;
           // the engine returns no per-entry durations, so none are logged.
+          const entryDiagnostics: Array<{ script: typeof decision.scripts[number]; diagnostic?: PreflightExecutionDiagnostic }> = [];
           for (const script of decision.scripts) {
-            logger.log("preflight.run", "success", { preflightId: script.name, decision: script.status, ...identity });
+            const logDiagnostic = script.logDiagnostic;
+            entryDiagnostics.push({ script, diagnostic: normalizeExecutionDiagnostic(logDiagnostic) });
+            logger.log("preflight.run", "success", {
+              preflightId: script.name,
+              decision: script.status,
+              ...(typeof logDiagnostic === "string" && isPreflightLogDiagnostic(logDiagnostic) ? { logDiagnostic } : {}),
+              ...identity,
+            });
           }
-          // Errored entries are logged independently of the aggregate
-          // decision — start, skip, or all-error — with the preflight id
-          // only; entry content never enters the record.
+          // Partial failures carry explicit error-only detail, never start/skip content.
           const failedEntries = decision.scripts.filter((script) => script.status === "error");
-          for (const script of failedEntries) {
-            logPreflightError(profile.name, repository.url, id, { reason: "execution", preflightId: script.name });
+          for (const { script, diagnostic } of entryDiagnostics) {
+            let logDiagnostic = diagnostic;
+            if (logDiagnostic?.pullRequest) {
+              const repository = logDiagnostic.pullRequest.repository.toLowerCase();
+              const configured = script.name === "fabric-review-queue" && Object.values(repos ?? {}).some((entry) => {
+                const upstream = typeof entry.upstream === "string" ? entry.upstream : "";
+                const match = /^https:\/\/github\.com\/([a-z\d-]+\/[a-z\d_.-]+?)\/?$/i.exec(upstream);
+                return match?.[1].replace(/\.git$/i, "").toLowerCase() === repository;
+              });
+              if (!configured) {
+                const { pullRequest: _discarded, ...withoutContext } = logDiagnostic;
+                logDiagnostic = withoutContext;
+              }
+            }
+            if (logDiagnostic || script.status === "error" || script.errorDetails?.length) {
+              logPreflightError(profile.name, repository.url, id, {
+                reason: "execution", preflightId: script.name,
+                ...(logDiagnostic ? { logDiagnostic } : script.status === "error" ? { logDiagnostic: { code: "error-result" as const } } : {}),
+                ...(script.status === "error" ? { preflightMessage: script.content } : {}),
+                ...(script.errorDetails?.length ? { errorDetails: script.errorDetails } : {}),
+              });
+            }
           }
           // The aggregate record covers configuration failures (structured
           // diagnostics, once) and error decisions with no entry records;
           // an all-error execution decision is fully described by its
           // per-entry records.
-          if (decision.action === "error" && (decision.reason === "configuration" || failedEntries.length === 0)) {
+          if (decision.action === "error" && (decision.reason === "configuration" || failedEntries.length === 0 || decision.errorDetails?.length)) {
             const diagnostics = decisionDiagnostics(decision);
             logPreflightError(profile.name, repository.url, id, {
               reason: decision.reason ?? "execution",
               ...(diagnostics !== undefined ? { diagnostics } : {}),
+              ...(decision.reason !== "configuration" && failedEntries.length === 0 ? { logDiagnostic: { code: "execution-failed" as const } } : {}),
+              ...(decision.errorDetails?.length ? { errorDetails: decision.errorDetails } : {}),
             });
           }
           if (options.signal?.aborted) return "shutdown" as const;
@@ -384,10 +416,8 @@ export async function runDispatcherCycle(options: DispatcherCycleOptions): Promi
           ...(status === "error" && errorReason !== undefined ? { reason: errorReason } : {}),
           ...identity,
         });
-      } catch {
-        // A thrown preflight or per-profile wiring failure: log the owner
-        // identity with the same fixed fields, never the exception detail.
-        logPreflightError(profile.name, repository.url, id, { reason: "execution" });
+      } catch (error) {
+        logPreflightError(profile.name, repository.url, id, { reason: "execution", logDiagnostic: { code: "execution-failed" }, preflightMessage: thrownMessage(error) });
         profileResults.push({ agentId: id, status: "error" });
         logger.log("preflight.cycle", "success", { decision: "error", reason: "execution", durationMs: elapsed(profileStartedAt), ...identity });
       }

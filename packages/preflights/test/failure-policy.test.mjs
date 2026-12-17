@@ -89,6 +89,7 @@ test("zero successes with attempts escalates naming the route and every reason",
     "GitHub route https://proxy.example/devbot-proxy/github is not usable: " +
       "2 PR fetches attempted, 0 succeeded (org/a#1: HTTP 503; org/b#2: network or timeout failure)",
   );
+  assert.deepEqual(error.errorDetails, ["org/a#1: upstream detail", "org/b#2: upstream detail"]);
 });
 
 test("a single failed attempt uses the singular fetch word", () => {

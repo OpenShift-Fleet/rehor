@@ -1,6 +1,8 @@
 import { performance } from "node:perf_hooks";
 import { fstatSync, writeSync } from "node:fs";
 import { pino } from "pino";
+import { Code } from "@connectrpc/connect";
+import { isPreflightLogDiagnostic, renderExecutionDiagnostic, type PreflightLogDiagnostic, type RenderedExecutionDiagnostic } from "@rehor/preflights";
 import type { PreflightDiagnostic } from "./preflight-diagnostics.js";
 import type { PreflightWiringField } from "./preflight-engine-ts.js";
 
@@ -16,6 +18,7 @@ const EVENTS = [
   "preflight.cycle",
   "preflight.error",
   "preflight.run",
+  "preflight.pr_snapshot",
   "sandbox.session",
   "sandbox.cleanup",
   "sandbox.env",
@@ -44,7 +47,19 @@ const CATEGORIES = [
   "internal",
 ] as const;
 const SESSION_STAGES = ["input", "policy", "workspace", "provider", "sandbox", "readiness", "write", "runner", "complete"] as const;
-const SESSION_ERROR_CODES = ["invalid_argument", "not_found", "permission_denied", "unauthenticated", "deadline_exceeded", "unavailable", "cancelled", "readiness_timeout", "other"] as const;
+const SESSION_ERROR_CODES = ["invalid_argument", "not_found", "permission_denied", "unauthenticated", "deadline_exceeded", "unavailable", "cancelled", "readiness_timeout", "resource_exhausted", "other"] as const;
+/**
+ * Canonical Connect RPC status names, derived from the SDK's Code enum so the
+ * vocabulary stays canonical (exactly as Connect spells it in error-message
+ * prefixes) rather than a hand-maintained catalog of failure modes.
+ */
+const RPC_STATUS_BY_CODE = new Map<number, string>(
+  Object.entries(Code)
+    .filter((entry): entry is [string, number] => typeof entry[1] === "number")
+    .map(([name, value]) => [value, name.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`).slice(1)]),
+);
+const CONNECT_RPC_STATUSES = [...RPC_STATUS_BY_CODE.values()];
+
 const RECONCILE_REASONS = ["never-provisioned", "workspace-gone", "sandbox-gone", "reconciled-terminal", "adopted", "adopt-timeout", "record-failure", "startup-timeout"] as const;
 const PREFLIGHT_REASONS = ["configuration", "execution"] as const;
 /** Fixed explanation for a busy cycle record; never derived from transcripts. */
@@ -90,7 +105,15 @@ export type DiscoveryDiagnostic = {
   revision?: string;
   line?: number;
 };
-export type LifecycleDetails = { stage?: SessionStage; errorCode?: SessionErrorCode };
+export type LifecycleDetails = {
+  stage?: SessionStage;
+  errorCode?: SessionErrorCode;
+  /** Canonical Connect RPC status for a gateway error, even when the semantic
+   * errorCode falls back to "other". */
+  rpcStatus?: string;
+  /** Redacted, bounded gateway status message; never local error text. */
+  errorMessage?: string;
+};
 
 export interface LogOptions {
   durationMs?: number;
@@ -134,6 +157,19 @@ export interface LogOptions {
   preflightId?: string;
   /** Outcome of a preflight entry run or a dispatcher-cycle profile. */
   decision?: LifecycleDecision;
+  /** Per-cycle PR/MR snapshot write counts and representative HTTP status. */
+  snapshotCounts?: { attempted: number; rejected: number; skipped: number };
+  snapshotHttpStatus?: number;
+  /** Canonical Connect RPC status for a gateway error, even when the semantic
+   * errorCode falls back to "other". */
+  rpcStatus?: string;
+  /** Redacted, bounded gateway status message; never local error text. */
+  errorMessage?: string;
+  /** Fixed Jenkins code or structured execution diagnostic; never a result message. */
+  logDiagnostic?: PreflightLogDiagnostic;
+  /** Raw error-only text, potentially sensitive; accepted only on preflight failures. */
+  preflightMessage?: string;
+  errorDetails?: readonly string[];
   discovery?: DiscoveryDiagnostic;
 }
 
@@ -268,7 +304,55 @@ export function repositoryLogValue(value: unknown): string | undefined {
   return parsed.href.length <= 2048 ? parsed.href : undefined;
 }
 
-/** Emits only fixed lifecycle identifiers and categories; never accepts message text. */
+/** Canonical snake_case status name for a Connect code, exactly as Connect
+ * itself spells it in error-message prefixes; undefined for unknown codes. */
+export function connectRpcStatus(code: number): string | undefined {
+  return RPC_STATUS_BY_CODE.get(code);
+}
+
+/** Bound for gateway status messages. Redaction runs before truncation so a
+ * credential spanning the cap cannot survive in part. */
+const MAX_ERROR_MESSAGE_LENGTH = 256;
+const REDACTED = "[REDACTED]";
+/**
+ * Scoped secret redaction patterns, mirroring the coordinator runtime and bot
+ * logger pattern sets: authorization headers, bearer tokens, URL userinfo and
+ * query credentials, secret-shaped key/value pairs, and known token prefixes.
+ */
+const SECRET_PATTERNS: readonly (readonly [RegExp, string])[] = [
+  [/((?:authorization|proxy-authorization)\s*:\s*(?:bearer|basic)\s+)[^\s,;]+/gi, `$1${REDACTED}`],
+  [/\b(bearer\s+)[^\s,;]+/gi, `$1${REDACTED}`],
+  [/(https?:\/\/)([^/\s@]+)@/gi, `$1${REDACTED}@`],
+  [/([?&](?:api[-_]?key|access[-_]?token|authorization|password|secret|token)=)[^&#\s]+/gi, `$1${REDACTED}`],
+  [/((?:["']?(?:api[-_]?key|access[-_]?token|auth(?:orization)?|password|secret|token)["']?)\s*[:=]\s*["']?)[^"',\s}&]+/gi, `$1${REDACTED}`],
+  [/\b(?:sk|rk|pk)-[A-Za-z0-9_-]{8,}\b/g, REDACTED],
+  [/\b(?:gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{22,})\b/g, REDACTED],
+  [/\bglpat-[A-Za-z0-9-]{20,}\b/g, REDACTED],
+  [/\bsk-ant-[A-Za-z0-9_-]{20,}\b/g, REDACTED],
+  [/https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9/_-]+/g, "[REDACTED_SLACK_WEBHOOK]"],
+  [/\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g, REDACTED],
+  [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, "[REDACTED PRIVATE KEY]"],
+];
+
+/**
+ * Sanitize a gateway RPC status message for lifecycle logging. Only the
+ * Connect rawMessage (never the SDK-prefixed form, stacks, headers, or
+ * response bodies) may reach this; callers redact session-known credential
+ * values before logging. Control characters reject the value outright — they
+ * cannot appear in a well-formed status and could hide log injection — and
+ * credential-shaped patterns are redacted before the length bound applies.
+ * Anything that fails validation yields undefined: the field is omitted
+ * rather than partially logged.
+ */
+export function sessionErrorMessageLogValue(value: unknown): string | undefined {
+  if (typeof value !== "string" || value === "" || DIAGNOSTIC_CONTROLS.test(value)) return undefined;
+  let safe = value;
+  for (const [pattern, replacement] of SECRET_PATTERNS) safe = safe.replace(pattern, replacement);
+  if (safe.length > MAX_ERROR_MESSAGE_LENGTH) safe = `${safe.slice(0, MAX_ERROR_MESSAGE_LENGTH)}…`;
+  return safe === "" ? undefined : safe;
+}
+
+/** Error text is deliberately unredacted on preflight.error; other events retain their restrictions. */
 export function createLifecycleLogger(deps: {
   write?: (line: string) => void;
   now?: () => number;
@@ -310,6 +394,14 @@ export function createLifecycleLogger(deps: {
       const diagnostics = options?.diagnostics === undefined ? undefined : diagnosticsLogValue(options.diagnostics);
       const preflightId = options?.preflightId;
       const decision = options?.decision;
+      const snapshotCounts = options?.snapshotCounts;
+      const snapshotHttpStatus = options?.snapshotHttpStatus;
+      const rpcStatus = options?.rpcStatus;
+      const errorMessage = options?.errorMessage === undefined ? undefined : sessionErrorMessageLogValue(options.errorMessage);
+      const logDiagnostic = options?.logDiagnostic;
+      const preflightMessage = options?.preflightMessage;
+      const errorDetails = options?.errorDetails;
+      const execution = typeof logDiagnostic === "object" ? renderExecutionDiagnostic(logDiagnostic) : undefined;
       const discovery = options?.discovery;
       if (duration !== undefined && (typeof duration !== "number" || !Number.isFinite(duration))) return;
       if (category !== undefined && !isMember(CATEGORIES, category)) return;
@@ -338,6 +430,19 @@ export function createLifecycleLogger(deps: {
       if (options?.diagnostics !== undefined && diagnostics === undefined) return;
       if (preflightId !== undefined && (typeof preflightId !== "string" || !PREFLIGHT_ID.test(preflightId))) return;
       if (decision !== undefined && !isMember(DECISIONS, decision)) return;
+      if ((snapshotCounts !== undefined || snapshotHttpStatus !== undefined) && event !== "preflight.pr_snapshot") return;
+      if (snapshotCounts !== undefined && (
+        ![snapshotCounts.attempted, snapshotCounts.rejected, snapshotCounts.skipped]
+          .every((count) => Number.isSafeInteger(count) && count >= 0)
+        || snapshotCounts.rejected > snapshotCounts.attempted
+      )) return;
+      if (snapshotHttpStatus !== undefined && (!Number.isSafeInteger(snapshotHttpStatus) || snapshotHttpStatus < 200 || snapshotHttpStatus > 599)) return;
+      if (rpcStatus !== undefined && !isMember(CONNECT_RPC_STATUSES, rpcStatus)) return;
+      if (options?.errorMessage !== undefined && errorMessage === undefined) return;
+      if (logDiagnostic !== undefined && !isPreflightLogDiagnostic(logDiagnostic)) return;
+      if (typeof logDiagnostic === "object" && (execution === undefined || event !== "preflight.error" || status !== "failure")) return;
+      if (preflightMessage !== undefined && (typeof preflightMessage !== "string" || event !== "preflight.error" || status !== "failure")) return;
+      if (errorDetails !== undefined && (!Array.isArray(errorDetails) || !errorDetails.every((item) => typeof item === "string") || event !== "preflight.error" || status !== "failure")) return;
       if (discovery !== undefined && (
         discovery.file !== "instance.yaml"
         || !isMember(["duplicate-yaml-key", "invalid-yaml"], discovery.category)
@@ -345,7 +450,7 @@ export function createLifecycleLogger(deps: {
         || (discovery.line !== undefined && (!Number.isSafeInteger(discovery.line) || discovery.line < 1))
       )) return;
 
-      const record: { event: LifecycleEvent; status: LifecycleStatus } & LogOptions = { event, status };
+      const record: { event: LifecycleEvent; status: LifecycleStatus; message?: string; pullRequest?: RenderedExecutionDiagnostic["pullRequest"] } & LogOptions = { event, status };
       if (duration !== undefined) record.durationMs = Math.round(Math.min(MAX_DURATION_MS, Math.max(0, duration)));
       if (category !== undefined) record.category = category;
       if (stage !== undefined) record.stage = stage;
@@ -369,6 +474,20 @@ export function createLifecycleLogger(deps: {
       if (diagnostics !== undefined) record.diagnostics = diagnostics;
       if (preflightId !== undefined) record.preflightId = preflightId;
       if (decision !== undefined) record.decision = decision;
+      if (snapshotCounts !== undefined) {
+        const { attempted, rejected, skipped } = snapshotCounts;
+        record.snapshotCounts = { attempted, rejected, skipped };
+      }
+      if (snapshotHttpStatus !== undefined) record.snapshotHttpStatus = snapshotHttpStatus;
+      if (rpcStatus !== undefined) record.rpcStatus = rpcStatus;
+      if (errorMessage !== undefined) record.errorMessage = errorMessage;
+      if (typeof logDiagnostic === "string") record.logDiagnostic = logDiagnostic;
+      if (execution !== undefined) {
+        record.message = execution.message;
+        if (execution.pullRequest !== undefined) record.pullRequest = execution.pullRequest;
+      }
+      if (preflightMessage !== undefined) record.message = preflightMessage;
+      if (errorDetails !== undefined) record.errorDetails = errorDetails;
       if (discovery !== undefined) {
         const { file, category, revision, line } = discovery;
         record.discovery = { file, category, revision, line };

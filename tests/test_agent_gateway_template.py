@@ -39,6 +39,8 @@ DUMMY = {
 
 GATEWAY_ENV = {
     "AGENT_HTTP_GATEWAY_ENABLED": "false",
+    "AGENT_HTTP_REGISTRY_GATEWAY_ENABLED": "false",
+    "AGENT_HTTP_LIGHTWELL_GATEWAY_ENABLED": "false",
 }
 
 
@@ -94,6 +96,9 @@ def env_map(container_spec):
 def test_gateway_parameters_default_inert():
     params = {p["name"]: p for p in load_template()["parameters"]}
     assert params["AGENT_HTTP_GATEWAY_ENABLED"]["value"] == "false"
+    assert params["AGENT_HTTP_REGISTRY_GATEWAY_ENABLED"]["value"] == "false"
+    assert params["AGENT_HTTP_LIGHTWELL_GATEWAY_ENABLED"]["value"] == "false"
+    assert params["LIGHTWELL_SECRET_NAME"]["value"] == "lightwell-python-credentials"
     assert params["SERVICE_GATEWAY_URL"]["value"] == ""
     # The dropped gRPC/forward endpoints and cert must not resurface.
     for name in (
@@ -222,6 +227,7 @@ def test_oauth_services_sidecar_contract():
     assert "projects" not in sar and "projects" not in delegate
     assert "--cookie-secret-file=/etc/secrets/session_secret" in args
     assert "--client-id=system:serviceaccount:test-ns:devbot-proxy" in args
+    assert not any(arg.startswith("--skip-auth-regex=") for arg in args)
     mounts = {m["name"]: m for m in sidecar["volumeMounts"]}
     assert mounts["oauth-proxy-cookie-secret"]["mountPath"] == "/etc/secrets"
     assert mounts["oauth-proxy-cookie-secret"]["readOnly"] is True
@@ -255,6 +261,31 @@ def test_proxy_gateway_env_contract():
         "GATEWAY_FORWARD_TLS_KEY",
     ):
         assert name not in env
+
+
+def test_lightwell_credentials_are_proxy_only():
+    spec = proxy_deployment(render_objects(LIGHTWELL_SECRET_NAME="custom-lightwell"))
+    proxy = container(spec, "proxy")
+    env = {e["name"]: e for e in proxy["env"]}
+    assert env["LIGHTWELL_USERNAME"]["valueFrom"]["secretKeyRef"] == {
+        "name": "custom-lightwell",
+        "key": "lightwell-username",
+        "optional": True,
+    }
+    assert env["LIGHTWELL_TOKEN"]["valueFrom"]["secretKeyRef"] == {
+        "name": "custom-lightwell",
+        "key": "lightwell-token",
+        "optional": True,
+    }
+    for c in spec["containers"]:
+        if c["name"] == "proxy":
+            continue
+        assert "LIGHTWELL" not in yaml.safe_dump(c)
+        assert "custom-lightwell" not in yaml.safe_dump(c)
+    dispatcher = DISPATCHER_TEMPLATE.read_text()
+    assert "LIGHTWELL_SECRET_NAME" not in dispatcher
+    assert "lightwell-username" not in dispatcher
+    assert "lightwell-token" not in dispatcher
 
 
 def test_no_gateway_certificate_volume_dependency():
@@ -407,3 +438,23 @@ def test_dispatcher_profile_gateway_flag_default_false_and_deployment_owned():
     entry = env["AGENT_DISPATCHER_PROFILE_GATEWAY_ENABLED"]
     assert entry["value"] == "${AGENT_DISPATCHER_PROFILE_GATEWAY_ENABLED}"
     assert "valueFrom" not in entry  # plain GitOps flag, not a secret
+
+
+def test_dispatcher_registry_gateway_flag_default_false_and_deployment_owned():
+    template = yaml.safe_load(DISPATCHER_TEMPLATE.read_text())
+    flag = "AGENT_DISPATCHER_REGISTRY_GATEWAY_ENABLED"
+    params = {p["name"]: p for p in template["parameters"]}
+    assert params[flag]["value"] == "false"
+    deployment = next(o for o in template["objects"] if o["kind"] == "Deployment")
+    containers = deployment["spec"]["template"]["spec"]["containers"]
+    assert env_map(containers[0])[flag] == "${" + flag + "}"
+
+
+def test_dispatcher_lightwell_gateway_flag_default_false_and_deployment_owned():
+    template = yaml.safe_load(DISPATCHER_TEMPLATE.read_text())
+    flag = "AGENT_DISPATCHER_LIGHTWELL_GATEWAY_ENABLED"
+    params = {p["name"]: p for p in template["parameters"]}
+    assert params[flag]["value"] == "false"
+    deployment = next(o for o in template["objects"] if o["kind"] == "Deployment")
+    containers = deployment["spec"]["template"]["spec"]["containers"]
+    assert env_map(containers[0])[flag] == "${" + flag + "}"

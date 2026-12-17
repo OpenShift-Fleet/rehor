@@ -1,3 +1,4 @@
+import { thrownMessage } from "../core/results.js";
 import { isPreflightHttpError } from "./http.js";
 
 /**
@@ -64,6 +65,7 @@ export class FetchTracker {
   private attemptCount = 0;
   private successCount = 0;
   private readonly failureList: FetchFailure[] = [];
+  private readonly detailList: string[] = [];
 
   /** Fetches attempted — items that existed and were reached for. */
   get attempted(): number {
@@ -80,6 +82,11 @@ export class FetchTracker {
     return this.failureList;
   }
 
+  /** Log-only caught error messages; unlike evidence, these may be sensitive. */
+  get errorDetails(): readonly string[] {
+    return this.detailList;
+  }
+
   recordSuccess(): void {
     this.attemptCount += 1;
     this.successCount += 1;
@@ -88,6 +95,7 @@ export class FetchTracker {
   recordFailure(item: string, error: unknown): void {
     this.attemptCount += 1;
     this.failureList.push({ item, reason: describeFetchFailure(error) });
+    this.detailList.push(`${item}: ${thrownMessage(error)}`);
   }
 }
 
@@ -116,6 +124,16 @@ export interface RouteFailureOptions {
   readonly route: string;
 }
 
+/** Preserves detailed causes separately from the stable owner-facing summary. */
+export class FetchFailureError extends Error {
+  constructor(
+    message: string,
+    readonly errorDetails: readonly string[],
+  ) {
+    super(message);
+  }
+}
+
 /**
  * The total-failure escalation: an `Error` naming the required route when
  * fetches were attempted but none succeeded — a shared transport, auth,
@@ -133,9 +151,10 @@ export function totalFetchFailureError(
   const reasons = tracker.failures
     .map((failure) => `${failure.item}: ${failure.reason}`)
     .join("; ");
-  return new Error(
+  return new FetchFailureError(
     `${options.system} route ${options.route} is not usable: ` +
       `${tracker.attempted} ${options.noun} ${fetchWord} attempted, 0 succeeded (${reasons})`,
+    tracker.errorDetails,
   );
 }
 

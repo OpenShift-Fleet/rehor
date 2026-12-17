@@ -2,16 +2,27 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   createPreflightRunContext,
+  FetchFailureError,
+  httpExecutionDiagnostic,
+  isPreflightLogDiagnostic,
+  knownExecutionDiagnostic,
+  normalizeExecutionDiagnostic,
+  PreflightExecutionError,
+  renderExecutionDiagnostic,
+  thrownMessage,
   validateConfig,
   validateResolvedParams,
   workflowDefaults,
   type JenkinsInstances,
   type PreflightExecutionResult,
+  type PreflightLogDiagnostic,
   type PreflightRegistry,
   type PreflightRunContextOptions,
+  type CoordinatorRunnerContext,
   type SlackWebhookConfig,
 } from "@rehor/preflights";
 import { createPopulatedRegistry } from "@rehor/preflights/preflights";
+import { agentId } from "./agent-identity.js";
 import type { AgentProfile } from "./agent-profiles.js";
 import { preflightConfigurationDiagnostics, type PreflightDiagnostic } from "./preflight-diagnostics.js";
 import { createPreflightTransport, PreflightDeadlineError } from "./preflight-transport.js";
@@ -34,12 +45,14 @@ export type WorkPreflightScriptResult = {
   name: string;
   status: "start" | "skip" | "error";
   content: string;
+  logDiagnostic?: PreflightLogDiagnostic;
+  errorDetails?: readonly string[];
 };
 
 export type WorkPreflightResult =
   | { action: "no-scripts"; scripts: [] }
-  | { action: "start"; prompt: string; scripts: WorkPreflightScriptResult[] }
-  | { action: "skip" | "error"; transcript: string; scripts: WorkPreflightScriptResult[]; reason?: "configuration" | "execution"; diagnostics?: PreflightDiagnostic[] };
+  | { action: "start"; prompt: string; scripts: WorkPreflightScriptResult[]; runnerContext?: CoordinatorRunnerContext; onSandboxProvisioned?: () => void }
+  | { action: "skip" | "error"; transcript: string; scripts: WorkPreflightScriptResult[]; reason?: "configuration" | "execution"; diagnostics?: PreflightDiagnostic[]; errorDetails?: readonly string[] };
 
 /**
  * The dispatcher runs reviewed `@rehor/preflights` implementations against
@@ -67,6 +80,8 @@ export type TsPreflightWiring = {
   instanceId: string;
   /** Memory-server route and the per-cycle minted bearer token. */
   memory: { baseUrl: string; token: string };
+  /** Dispatcher-only optional writer; never forwarded to a sandbox. */
+  writePullRequestSnapshot?: PreflightRunContextOptions["writePullRequestSnapshot"];
   /**
    * Services-gateway base URL: the single authenticated route whose
    * `/jira`, `/github`, and `/gitlab` path prefixes carry external-system
@@ -79,9 +94,8 @@ export type TsPreflightWiring = {
   repos?: ProjectReposMap;
   /**
    * Writable directory for persistent cross-run preflight state (throttle
-   * timestamps, weekly markers), one JSON file per instance. Absent wiring
-   * leaves self-throttling preflights unwired — they fail closed with an
-   * execution error rather than re-running throttled work every cycle.
+   * timestamps, weekly markers), one JSON file per instance. When absent,
+   * individual preflights may use their own process-local cache.
    */
   stateDir?: string;
   /**
@@ -110,7 +124,7 @@ export type TsPreflightWiring = {
    * Jenkins instance endpoints (and optional idp job-name overrides),
    * rendered deployment configuration. The corporate Jenkins hosts need
    * no credentials; absent wiring leaves the watchduty preflights
-   * unwired — they fail closed with an execution error.
+   * unwired — the Jenkins check skips with a fixed diagnostic.
    */
   jenkins?: { instances: JenkinsInstances; idpJobs?: readonly string[] };
 };
@@ -237,17 +251,21 @@ export async function runTsPreflight(options: TsPreflightOptions): Promise<WorkP
   // One run context per invocation, shared by all entries: task/capacity
   // fetches happen once per run and per-run bookkeeping state accumulates.
   const proxy = options.wiring.proxyBaseUrl;
+  const writeSnapshot = options.wiring.writePullRequestSnapshot;
   let context;
-  let transport;
+  let transport: ReturnType<typeof createPreflightTransport>;
   try {
     transport = createPreflightTransport({
       memoryBaseUrl: wiring.wiring.memory.baseUrl,
       token: wiring.wiring.memory.token,
       ...(proxy !== undefined ? { proxyBaseUrl: proxy } : {}),
     });
+    const cacheAgentId = agentId(options.repositoryUrl, options.profile.name);
     context = createPreflightRunContext({
       instanceId: wiring.wiring.instanceId,
+      agentId: cacheAgentId,
       memory: { ...wiring.wiring.memory, fetch: transport.memoryFetch },
+      ...(writeSnapshot ? { writePullRequestSnapshot: (snapshot) => transport.runScoped((signal) => writeSnapshot(snapshot, signal)) } : {}),
       ...(proxy ? { jira: { baseUrl: proxy, fetch: transport.gatewayFetch }, proxy: { baseUrl: proxy, fetch: transport.gatewayFetch } } : {}),
       ...(options.wiring.repos ? { repos: options.wiring.repos } : {}),
       ...(options.wiring.stateDir ? { persistentState: { dir: options.wiring.stateDir } } : {}),
@@ -263,11 +281,13 @@ export async function runTsPreflight(options: TsPreflightOptions): Promise<WorkP
           }
         : {}),
     });
-  } catch {
-    return failure("Preflight run context could not be created", "configuration");
+  } catch (error) {
+    return { ...failure("Preflight run context could not be created", "configuration"), errorDetails: [thrownMessage(error)] };
   }
 
   const results: WorkPreflightScriptResult[] = [];
+  const runnerContexts: CoordinatorRunnerContext[] = [];
+  const provisionCallbacks: (() => void)[] = [];
   for (const [index, entry] of validation.entries.entries()) {
     if (options.signal?.aborted) break;
     const preflight = registry.get(entry.id);
@@ -301,11 +321,9 @@ export async function runTsPreflight(options: TsPreflightOptions): Promise<WorkP
           onResolved: (reference, value) => { options.secretLedger!.observe(index, reference, value); },
         });
       } catch (error) {
-        // Fixed-message SecretRenderError only: rendered values, transport
-        // detail, and exception text never enter the result.
         const message = error instanceof SecretRenderError ? error.message : "Preflight secret rendering failed";
         const reason = error instanceof SecretRenderError && error.failure === "transport" ? "execution" : "configuration";
-        return renderFailure(message, reason);
+        return { ...renderFailure(message, reason), errorDetails: [thrownMessage(error)] };
       }
       // Abort while the reader was pending: never validate or execute the
       // entry; the cancelled result below carries the run's outcome.
@@ -323,13 +341,33 @@ export async function runTsPreflight(options: TsPreflightOptions): Promise<WorkP
     try {
       outcome = await transport.runEntry(() => preflight.run(context, params), options.signal, entryTimeoutMs);
     } catch (error) {
-      // A thrown preflight is an execution error of that entry only; the
-      // exception detail (URLs, upstream messages) never enters the result.
+      const diagnostic = error instanceof PreflightDeadlineError
+        ? { code: "execution-timeout" }
+        : error instanceof PreflightExecutionError && renderExecutionDiagnostic(error.diagnostic)
+          ? error.diagnostic : httpExecutionDiagnostic(error) ?? { code: "execution-failed" };
       outcome = { status: "error", content: error instanceof PreflightDeadlineError
         ? `${entry.id} timed out after ${entryTimeoutMs}ms`
-        : `${entry.id} failed to execute` };
+        : thrownMessage(error), logDiagnostic: diagnostic as PreflightLogDiagnostic,
+        ...(error instanceof FetchFailureError ? { errorDetails: error.errorDetails } : error instanceof PreflightDeadlineError ? { errorDetails: [thrownMessage(error)] } : {}) };
     }
-    results.push({ name: entry.id, status: outcome.status, content: outcome.content });
+    if (outcome.status === "start" && outcome.onSandboxProvisioned)
+      provisionCallbacks.push(outcome.onSandboxProvisioned);
+    const candidateLogDiagnostic = outcome.logDiagnostic;
+    const logDiagnostic = typeof candidateLogDiagnostic === "string" && isPreflightLogDiagnostic(candidateLogDiagnostic) ? candidateLogDiagnostic
+      : normalizeExecutionDiagnostic(candidateLogDiagnostic)
+        ?? (outcome.status === "error" ? knownExecutionDiagnostic(entry.id, outcome.content) ?? { code: "error-result" as const } : undefined);
+    if (outcome.status === "start" && outcome.runnerContext !== undefined) {
+      if (entry.id !== "fabric-project-state")
+        return failure("Unexpected coordinator runner context source", "execution", results);
+      runnerContexts.push(outcome.runnerContext);
+    }
+    results.push({
+      name: entry.id,
+      status: outcome.status,
+      content: outcome.content,
+      ...(isPreflightLogDiagnostic(logDiagnostic) ? { logDiagnostic } : {}),
+      ...(Array.isArray(outcome.errorDetails) && outcome.errorDetails.every((item) => typeof item === "string") ? { errorDetails: outcome.errorDetails } : {}),
+    });
   }
   if (options.signal?.aborted) {
     return { action: "error", transcript: `${identity}: Preflight cancelled`, scripts: results, reason: "execution" };
@@ -355,13 +393,25 @@ export async function runTsPreflight(options: TsPreflightOptions): Promise<WorkP
         options.secretLedger.bindStartEntries(results.flatMap((result, position) => (result.status === "start" ? [position] : [])));
       } catch (error) {
         const message = error instanceof SecretRenderError ? error.message : "Preflight secret values changed during the run";
-        return failure(message, "execution", results);
+        return { ...failure(message, "execution", results), errorDetails: [thrownMessage(error)] };
       }
     }
     // The prompt carries start content only; skip and error content stays in
     // the per-entry script results for the cycle report.
     const prompt = ok.filter((result) => result.status === "start").map((result) => result.content).filter(Boolean).join("\n\n");
-    return { action: "start", prompt, scripts: results };
+    if (runnerContexts.some((context) => !/^[A-Za-z0-9:_-]{1,128}$/.test(context.verifiedJiraAccountId)))
+      return failure("Invalid dispatcher-verified Jira account ID", "execution", results);
+    const accountIds = new Set(runnerContexts.map((context) => context.verifiedJiraAccountId));
+    if (accountIds.size > 1)
+      return failure("Conflicting dispatcher-verified Jira account IDs", "execution", results);
+    const runnerContext = runnerContexts[0];
+    return {
+      action: "start", prompt, scripts: results,
+      ...(runnerContext ? { runnerContext } : {}),
+      ...(provisionCallbacks.length ? { onSandboxProvisioned: () => {
+        for (const callback of provisionCallbacks) callback();
+      } } : {}),
+    };
   }
   const summary = results
     .filter((result) => result.status === "error")

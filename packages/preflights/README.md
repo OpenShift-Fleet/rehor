@@ -73,7 +73,7 @@ The registered ids — one registration line each in `createPopulatedRegistry` (
 | ------------ | -------------------------------------------------- | --------------------- | ------------------------------------------------------------------------------- |
 | fabric-konflux-bot-prs | Konflux bot PR consolidation candidates per repo | —           | `bot_author` (`"red-hat-konflux[bot]"`)                                          |
 | fabric-pr-label | labeled GitHub PRs awaiting the Jira claim step | —                  | `pr_label` (`"dev-bot"`), `gh_user_name` (`""`)                                  |
-| fabric-project-state | coordinator project snapshot (Jira scope + PR-only changes + planner routing) | `controlLabel`, `implementationLabel`, `teamFieldId` | `project` (`"RHCLOUD"`), `includeBacklog` (`false`)              |
+| fabric-project-state | coordinator project snapshot (Jira scope + PR-only changes + planner routing) | `controlLabel`, `implementationLabel`, `teamFieldId` | `project` (`"RHCLOUD"`), `includeBacklog` (`false`), `placement_required` (`false`) |
 | fabric-review-queue | one labeled PR needing review, resume, approval, or a feedback check | `review_label`, `bot_login` | —                                                              |
 | gh-pr-status | GitHub PR status of the active tasks               | —                     | `suppress_terminal_if_addressed` (`false`), `task_key_prefix` (—), `review_bot_author` + `review_bot_markers` (pair, —) |
 | gl-mr-status | GitLab MR status of the active tasks               | —                     | `suppress_terminal_if_addressed` (`false`)                                       |
@@ -81,33 +81,87 @@ The registered ids — one registration line each in `createPopulatedRegistry` (
 | hcc-quality-jira-feedback | new human Jira feedback on ongoing quality tasks | — | `task_prefixes` (`["merge-violation", "test-scan"]`) |
 | hcc-test-anti-pattern-scan | test-file discovery for anti-pattern analysis | `scan_only_repos` | `max_repos_per_scan` (3), `max_files_per_repo` (20), `task_prefix` (`"test-scan"`), `patterns` (`["**/*.spec.ts", "**/*.test.ts"]`), `framework_indicators` (`["playwright.config.ts", "playwright.config.js", "playwright.config.mjs"]`), `exclude_substrings` (`["node_modules/", "dist/", "build/", ".playwright/", "playwright-report/", "test-results/"]`) |
 | hcc-weekly-report | weekly-report task dispatch (generate / feedback / merge) | `repo` | `branch_pattern` (`"hcc-team-weekly-report"`), `merge_hour_utc` (10)             |
-| jira-sprint  | active-task triage + sprint/backlog candidate search | `label`             | `include_backlog` (false), `email` (—), `interrupted_retry_minutes` (30)         |
+| jira-sprint  | active-task triage + sprint/backlog candidate search | `label`             | `include_backlog` (false), `email` (—), `interrupted_retry_minutes` (30), `blocked_retry_minutes` (—)         |
 | jira-kanban  | active-task triage + kanban candidate search        | `project`, `label`    | `statuses` (`["New", "Backlog", "To Do"]`), `jql_extra` (—), `email` (—), `interrupted_retry_minutes` (30) |
 | jira-triage  | active-task triage only                            | —                     | `interrupted_retry_minutes` (30)                                                 |
 | onboarding   | onboarding candidates + phase advancement          | `label`               | `project` (`"REHOR"`)                                                             |
 | renovate-discover | failing Renovate PRs not yet tracked          | —                     | `task_key_prefix` (`"renovate-fix:"`), `repo_keys` (—), `bot_logins` (`["renovate[bot]", "renovate", "app/renovate"]`), `max_active` (10) |
 | renovate-pr-status | Renovate workflow PR/CI/feedback status      | —                     | `task_key_prefix` (`"renovate-fix:"`)                                             |
 
+The Fabric project-state preflight uses the dispatcher's authenticated Jira
+route to read `/myself`. When it starts a Coordinator run, it places the
+verified `accountId` in the input envelope's `metadata.verifiedJiraAccountId`,
+separate from prompt text, so runner-side helpers can identify Coordinator
+comments without calling Jira REST from the sandbox. No deployment setting or
+Vault key is needed.
+
 ### `fabric-review-queue`
 
-Port of the Fabric review-only workflow preflight `01-review-queue.py` (parity reference: Fabric commit `37d5263`): scans the instance's GitHub repositories for the one labeled PR needing a review, resume, verification command, feedback check, contextual `/review-bot` reply, or lifecycle transition. `start` content is the JSON object `{"work": …, "discovery_errors": […]}` with the same fields and values the Python preflight emitted — the migrated agent runner parses it unchanged. Field insertion order follows the Python dict order, so the serialized form differs from `json.dumps` only in separator whitespace. Skip and error contents use the Python message formats verbatim (`No labeled PR needs review or feedback handling`, `Waiting for organization-member review approvals on <repo>#<n> (<state>)`, `Review instance at task capacity (<active>/10)`, `; `-joined per-PR discovery errors). All GitHub traffic rides the run context's proxy route; the memory-server task listing is instance-scoped and fully paginated. Requires `review_label` and `bot_login` (the proxy identity must match `bot_login`).
+Scans the configured GitHub repositories for labeled PRs needing a review,
+resume, verification, feedback handling, or lifecycle reconciliation. GitHub
+calls use the run context proxy; the configured `bot_login` must match its
+identity. The preflight reads the PR's `review-ledger-v1` Bot Memory task
+document and passes a runner restore reference. Findings, risk assessment,
+revision, and update count live in that validated document; PR comments carry
+human-readable summaries only. It never restores state from an old comment
+payload or a legacy local file.
 
-Deliberate deviations from the Python reference — every one of them fail-closed (skip/error outcomes only, never a different start shape):
+- The first authorized review of a PR with no prior review activity or task
+  document starts with `update_count: 0` and an empty ledger. An interrupted
+  first review can resume at the same revision if its task was claimed before
+  any ledger or publication was saved.
+- An existing task with a saved document is sent to the runner to validate and
+  restore that state before review, verification, or feedback work.
+- If an existing task has prior review activity but the document is missing,
+  preflight posts one idempotent PR comment asking for `/review-bot re-review`
+  and skips that PR. After the explicit request receives the usual
+  organization-member approval, preflight sets `ledger_reinitialize`; the
+  runner starts a fresh ledger and publishes a new status review. It does not
+  reuse the old review ID or import old comment data.
+- A document that exists but fails schema or semantic validation blocks the
+  cycle. The runner must not silently replace it with an empty ledger.
+- If the runner records a publication validation blocker before saving a
+  publication, preflight skips automatic work for that exact head and base.
+  A new `/review-bot re-review` from an organization member can request the
+  usual approval. A different revision is evaluated normally.
 
-- **Ledger hand-off** — Python decoded the tracked status review and wrote a runner-local `work.ledger_path` file. The dispatcher preflight cannot place a file in the runner's sandbox, so a restored ledger is signaled with `work.ledger_restore = "runner"` (plus `ledger_restore_pending` for a matching pending publication): the runner restores the same GitHub payload itself through the Fabric `restore-review-ledger` skill and its `restore_review_ledger.py` CLI (draft #191 contract). That consumer is invoked with `work.repo`, `work.number`, `work.head_sha`, `work.base_sha`, `work.task_key`, and `work.status_review_id` (appending `--pending` for `ledger_restore_pending`), and it validates the review id against the task's `metadata.review_id` — so every restored start also carries `status_review_id`, a deliberate deviation from Python, which emits that field only on command_reply work. The consumed `update_count` is the CLI's own decoded value; the preflight's `update_count`, `pr_summary`, and `risk_assessment` are still decoded with Python's exact validation (`review_ledger.py`'s marker, zlib, schema, and public-ledger rules are ported in `fabric-review-queue/ledger.ts`) and match what the runner restores. The emitted hand-off fields are pinned by a static contract test covering every input the CLI validates (task-key shape, `status_review_id` matching the task's tracked id, pinned head/base, and the `--pending` condition); the Fabric CLI itself was verified against this port's starts in a one-time differential run (stubbed `gh` and Bot Memory, including the `--pending` retry and a stale-review-id rejection). No Fabric code is vendored here and CI runs no Python. A legacy `metadata.ledger_path` from the pre-migration runtime is not readable from the dispatcher, and the two work kinds react differently. Review, resume, and feedback work without a durable payload asks for ledger-recovery consent, exactly like Python when the legacy file is unreadable; a pending-publication payload without a tracked `review_id` does the same (Python could restore that body directly; the CLI requires the tracked review, so such work asks for recovery consent instead — strictly safer, never looser). A **verify** command is different: Python never offers ledger recovery to verification, and neither does this port. Without a durable payload the command waits as a skip that names the PR, the concrete cause (no durable payload, or a legacy local ledger file this dispatcher cannot reach), and the recovery path (a member-approved re-review rebuilds the durable ledger) — a deliberate reporting enrichment over Python's uniform wait message. The outcome stays Python's permanent wait: no ledger is fabricated, the review is not restarted, and no recovery request is posted.
-- **Reused-approval and reused-head parity (ABA)** — approvals, recovery consent, resumes, and pending publications now dispatch exactly like the Python preflight. That mirroring keeps Python's evidence model, which is only as strong as REST snapshots: an approval id binds to repo, number, head, base, and the re-review trigger — not to the task's review history — so a `yes` reply stays valid for that id even after the branch moved away and returned (A→B→A), and a same-SHA resume or pending publication is trusted because the head/base pair matches. Neither PR snapshots nor the available REST label events prove the pair never changed and returned between polls. The behavior matches the legacy workflow and the existing risk remains — this port provides the same guarantee the Python preflight did, not a stronger one. A durable revision-event epoch (a GraphQL timeline capability) would be a deliberate strengthening beyond parity; it must be validated through the stage proxy first and added behind its own contract tests. Today no `/graphql` request is made.
-- **Hardened inputs** — malformed issue-comment feeds, malformed review-label events, and unknown task statuses are per-PR errors rather than soft skips, and a PR comment scan that cannot complete drops the candidate instead of posting an approval request. Membership-verification failures follow Python: a failure inside an approval or recovery decision is a per-PR `verification_unavailable` wait that keeps scanning, while a failure during a command scan drops the candidate with an error, like Python's `_inspect_labeled_pr` catch.
-- **Cross-instance guard** — a globally tracked task for the same PR key suppresses re-review even when it belongs to another instance (Python's instance-scoped listing could not see it).
-- **Error repetition** — Python's multi-pass re-scan (after approval waits) re-appends cached per-PR scan errors on every pass, so its `discovery_errors` can repeat entries; this port scans once and reports each error once.
-- **Python goldens** — `test/fixtures/fabric-review-queue-golden.json` holds the expected outcomes, work objects, and consent-comment bodies the Fabric `review_queue.py` (commit `37d5263`) produced for nine approval, resume, recovery, and pending-publication scenarios under stubbed memory/gh/membership boundaries. The golden tests replay each stored scenario through this port and require identical start/skip/error outcomes, identical work fields (modulo the `ledger_restore` hand-off above), and byte-identical consent-comment bodies. The goldens were generated once from the Fabric reference (see the fixture README for provenance and regeneration); CI runs no Python and no Fabric source is vendored in this repository.
+Approvals for revision changes and explicit re-reviews remain bound to the PR,
+head/base SHAs, and request. Paused and archived tasks stay skipped. The
+preflight also scans human comments and review threads, respects task
+watermarks, and reconciles merged/closed PR state.
 
-Deployment validation still required before rollout (these cannot be established by the mocked contract tests):
+Deployment validation still required before rollout (these cannot be
+established by mocked contract checks):
 
-1. **Live PATCH through the stage proxy** — rebind one approval comment on a test PR: `PATCH /repos/{owner}/{repo}/issues/comments/{id}` with a `{"body": …}` JSON payload must return 200 through the `/github` proxy route (the upstream credential needs issue-comment write permission; PR conversation comments are issue comments, not pulls review comments). The mocked 403 contract test only proves the fail-closed handling.
-2. **Live consent-comment writes** — one `POST /repos/{owner}/{repo}/issues/{n}/comments` and one approval-label add/remove, confirming the same credential's write scope end to end.
-3. **Live membership semantics** — `GET /orgs/{org}/members/{user}` must answer 204/404 through the proxy for a known member/non-member pair (a private-membership 302 or any other status fails closed by design).
-4. **GraphQL timeline capability** — not implemented and not required for Python-parity dispatch; no `/graphql` request is made. The reused-approval/reused-head ABA surface above is legacy parity and the existing risk remains. If a durable revision-event epoch is ever wanted, first validate one GraphQL timeline query for `headRefOid`/`committedDate` revision events through the stage proxy, then add the capability behind its own contract tests.
-5. **Runner-side restore in a real sandbox** — the restoration CLI was exercised only in a one-time differential run with stubbed `gh` and Bot Memory; rollout must confirm the actual sandbox can run `restore_review_ledger.py` (the `$HOME/app` layout, the `bot.memory_mcp` task read with `BOT_INSTANCE_ID`, and `gh` PR/review reads from inside the sandbox).
+1. Confirm GitHub issue-comment writes and label add/remove work through the
+   stage proxy with the deployed credential.
+2. Confirm organization membership reads return the expected 204/404 responses
+   through the proxy.
+3. Run `restore_review_ledger.py` inside the real sandbox and confirm it can
+   read Bot Memory task documents and the pinned PR/review data.
+4. Confirm Bot Memory task-document create/get/update permissions and instance
+   scoping in the deployed environment.
+
+### `fabric-project-state`
+
+Builds the coordinator's Jira project snapshot and routes fresh planner
+requests. The planner agent creates the control ticket's Bot Memory task on
+first use; preflight only reads task records and documents. The current plan
+is read from the validated
+`planner-plan-v1` Bot Memory task document; Jira comments contain the rendered
+summary and request receipts only. When a task has prior planner activity but
+its document is missing, the preflight starts one coordinator update asking
+for a fresh `PLANNER: /coord plan` request. It does not rebuild a plan from
+historical comment payloads. The update uses a stable action ID so repeated
+scans do not post duplicate requests. A new task with no prior planner activity
+uses the normal initial planning path.
+
+With `placement_required: true`, the preflight routes new plan requests to the
+Coordinator for child ticket placement. A first-line `/coord placement approve`
+or `/coord placement check` after the proposal runs placement verification. The
+latest verified Coordinator receipt for that command determines whether to resume
+the original Planner request. Status and other project assessment continue while
+placement waits.
 
 ### `gh-pr-status`
 
@@ -200,10 +254,11 @@ Triages active tasks (new human Jira feedback, interrupted work) and searches fo
 - `include_backlog` (default `false`) — also search the backlog (not in an open sprint) when the open-sprint passes yield fewer than 10 candidates.
 - `email` (optional) — the bot's Jira identity; when set, tickets already assigned to the bot are also collected as candidates.
 - `interrupted_retry_minutes` (default `30`) — cooldown a task blocked on external input waits out before it counts as interrupted again.
+- `blocked_retry_minutes` (optional, opt-in) — paces unchanged blocked ACTIVE-task resumes (#720): a blocked resume is reoffered at most once per window until its recorded blockers change or the window expires. Paused tasks are never paced because they are never visible: the shared `getTasks` listing excludes paused tasks (REHOR-289), and the candidate searches check unmatched keys with the all-status `getTaskByKey` lookup, so a paused task's ticket — which keeps its not-started Jira status and would be re-offered every cycle — is neither offered nor registered as a new task. Paused state is an absolute veto on start: no candidate offer, no blocked-retry or interrupted gate, no fresh Jira feedback, and no fail-open fallback can start a paused task. The only wake path is a human unpause in the dashboard; once the task is active again, its ticket is offered like any other candidate. An exclusion note names the withheld candidate keys.
 
 ### `jira-kanban`
 
-The same active-task triage as `jira-sprint`, with a kanban candidate search instead of sprint queries: candidates are scoped to a project and a configurable not-started status list. Same start/skip decision.
+The same active-task triage as `jira-sprint`, with a kanban candidate search instead of sprint queries: candidates are scoped to a project and a configurable not-started status list. Same start/skip decision. Paused tasks never appear as new work (REHOR-289): the shared `getTasks` listing excludes them, their tickets are withheld from the candidate listings through the same all-status key check as `jira-sprint`, and no `paused:` line is rendered — the only wake path is a human unpause in the dashboard.
 
 - `project` (required, nonblank) — Jira project the candidate search is scoped to.
 - `label` (required, nonblank) — team label; candidate queries filter on it.
@@ -229,9 +284,9 @@ Finds new onboarding tickets by label and checks active onboarding tasks for new
 
 Port of the Renovate workflow's `01-renovate-discover.py`: scans the instance's GitHub-hosted repositories for open, non-draft Renovate-authored PRs whose check rollup has a `FAILURE` and whose branch is not conflicted, then separates untracked work from tasks already covered by the status preflight. `start` when at least one untracked PR is actionable; `skip` otherwise, so a quiet cycle creates no sandbox.
 
-Tasks are keyed `renovate-fix:<repo-key>#<number>` (`task_key_prefix` configurable). A task with an active status (`in_progress`, `pr_open`, `pr_changes`), or a paused task whose `paused_reason` is neither empty nor `transient:*`, is treated as tracked and stays out of AUTO-FIX. Paused `transient:*` tasks (and tasks with no recorded reason, for backwards compatibility) re-enter AUTO-FIX with `resume:paused`; terminal `done` tasks re-enter with `resume:done` so the agent re-activates the existing task instead of duplicating it. The start content carries the head ref/owner/repo and cross-repository flag the agent stores in task metadata.
+Tasks are keyed `renovate-fix:<repo-key>#<number>` (`task_key_prefix` configurable). A task with an active status (`in_progress`, `pr_open`, `pr_changes`) is treated as tracked and stays out of AUTO-FIX; terminal `done` tasks re-enter with `resume:done` so the agent re-activates the existing task instead of duplicating it. Paused tasks are invisible to the shared `getTasks` listing (REHOR-289): discovery checks unmatched keys with the all-status `getTaskByKey` lookup, so a paused task's PR stays tracked — offered to no one, re-registered by no one — until a human unpause in the dashboard revives it. The start content carries the head ref/owner/repo and cross-repository flag the agent stores in task metadata.
 
-The task list is fetched once per run and shared with `renovate-pr-status` (declare discovery first). If the task API is unavailable, discovery `skip`s rather than risk treating tracked or paused work as new; memory authorization rejections remain `error`. Active capacity is counted from that same task list — not a separate capacity call that could fail open — and new work is withheld at `max_active`. Paused retries proceed at capacity because they do not consume a new slot. GitHub listing/detail failures follow the shared failure policy: isolated failures are skipped with UNFETCHABLE evidence, a run where every attempted fetch of a class failed is an `error` naming the required route.
+The task list is fetched once per run and shared with `renovate-pr-status` (declare discovery first). If the task API is unavailable, discovery `skip`s rather than risk treating tracked or paused work as new; memory authorization rejections remain `error`. Active capacity is counted from that same task list — not a separate capacity call that could fail open — and new work is withheld at `max_active`. GitHub listing/detail failures follow the shared failure policy: isolated failures are skipped with UNFETCHABLE evidence, a run where every attempted fetch of a class failed is an `error` naming the required route.
 
 - `task_key_prefix` (default `"renovate-fix:"`, nonblank) — external-key prefix of this workflow's tasks. Both Renovate preflights must use the same value.
 - `repo_keys` (optional, nonempty) — restrict discovery to these keys of the instance `project-repos.json`; unset scans every mapped repo. Non-GitHub and unresolvable entries are skipped.
@@ -245,9 +300,10 @@ Port of the Renovate workflow's `02-gh-pr-status.py`, the workflow-specific laye
 - CI failures always retry, even when `last_addressed` would suppress them — a partially fixed CI run needs another session.
 - A conflict on the Renovate PR alone is suppressed (Renovate rebases on its own), unless the task also has new human feedback. Once `metadata.fix_pr` exists, a fix-PR conflict stays visible because rebasing it is the bot's job.
 - After `metadata.fix_pr` exists, CI, conflicts, reviews, and comments come from the fix PR; the Renovate PR remains the MERGED/CLOSED lifecycle signal. If the fix PR cannot be read, the task stays in CI FAILING instead of falling through to green Renovate checks.
-- Paused tasks with new human feedback are promoted into a `### BLOCKED FEEDBACK` section (Priority 1), except when the Renovate PR is already merged/closed.
 
-`start` when any active bucket is actionable or any blocked feedback exists; `skip` otherwise. The preflight does not create tasks or start work on its own; the workflow prompt decides which one item to claim.
+Paused tasks never appear here (REHOR-289): the shared `getTasks` listing excludes them, so even fresh human feedback on a paused task emits no start — the only wake path is a human unpause in the dashboard.
+
+`start` when any active bucket is actionable; `skip` otherwise. The preflight does not create tasks or start work on its own; the workflow prompt decides which one item to claim.
 
 - `task_key_prefix` (default `"renovate-fix:"`, nonblank) — must match `renovate-discover`.
 
@@ -339,7 +395,7 @@ onboarding: missing required parameter "label"
 
 - `instanceId` — the agent instance the run is for (required, non-empty).
 - `runId` — per-run identity for logging; defaults to a generated UUID.
-- `memory` — a memory-server client or its config (`baseUrl`, optional bearer `token`, `instanceId`, `timeoutMs`, injectable `fetch`). A client built from config shares the run's state, so task and capacity fetches happen once per run, shared by every preflight; the context's instance id flows into the `instance_id` query unless the config names its own.
+- `memory` — a memory-server client or its config (`baseUrl`, optional bearer `token`, `instanceId`, `timeoutMs`, injectable `fetch`). A client built from config shares the run's state, so task and capacity fetches happen once per run, shared by every preflight; the context's instance id flows into the `instance_id` query unless the config names its own. The client's `getTasks` is the agent-facing listing every preflight shares, and it excludes archived AND paused tasks (REHOR-289 — the server applies only the first `exclude_status` value, so paused is filtered client-side after the fetch): paused tasks are gone from preflight output by design and return only through the actual unpause action/endpoint, never via preflight re-offering. `getTaskByKey` remains the all-status exact lookup existence/dedup checks use — a paused task's key still resolves, so it is never re-registered as a duplicate — and `getAllTasks` returns the fully paginated all-status instance listing including terminal records.
 - `jira` — a Jira REST client or its config, optional; the Jira preflights return an `error` result when no client is wired.
 - `proxy` — the auth-proxy route: a base-URL string or `{ baseUrl, fetch? }`. External-system clients compose their path prefixes (`/github`, `/jira`, `/gitlab`) on top of it, pagination and redirects stay bound to that route, and the proxy is the sole credential source for the destination: alternative credential headers are stripped on every pathname route, and client-supplied credentials are rejected or stripped in the known supported carriers — the recognized authentication query parameters and JSON, form-encoded, or multipart request bodies (a POST without a Content-Type counts as form-encoded), with body inspection bounded at 1 MiB and malformed or ambiguous multipart shapes failing closed. A preflight that needs an external system treats an absent or failing route as an execution error, never a silent skip.
 - `repos` — the instance's `project-repos.json` map for bare repo-name resolution; defaults to `{}` (no resolution).

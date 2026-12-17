@@ -62,7 +62,9 @@ const (
 	httpGatewayAddr = "127.0.0.1:8454"
 
 	// Enable flag (deployment contract), default false.
-	httpEnableEnv = "AGENT_HTTP_GATEWAY_ENABLED"
+	httpEnableEnv          = "AGENT_HTTP_GATEWAY_ENABLED"
+	httpRegistryEnableEnv  = "AGENT_HTTP_REGISTRY_GATEWAY_ENABLED"
+	httpLightwellEnableEnv = "AGENT_HTTP_LIGHTWELL_GATEWAY_ENABLED"
 
 	// Bounded shutdown grace for the HTTP gateway, applied even if clients
 	// stay connected.
@@ -85,14 +87,18 @@ const (
 // value outside the accepted true/false spellings is malformed and fails
 // early so a typo cannot silently disable or half-enable the gateway.
 func httpGatewayEnabled() (bool, error) {
-	v := strings.ToLower(strings.TrimSpace(os.Getenv(httpEnableEnv)))
+	return readGatewayEnabled(httpEnableEnv)
+}
+
+func readGatewayEnabled(name string) (bool, error) {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv(name)))
 	switch v {
 	case "", "false", "0", "no", "off":
 		return false, nil
 	case "true", "1", "yes", "on":
 		return true, nil
 	default:
-		return false, fmt.Errorf("%s: malformed boolean value %q (want true or false)", httpEnableEnv, v)
+		return false, fmt.Errorf("%s: malformed boolean value %q (want true or false)", name, v)
 	}
 }
 
@@ -210,7 +216,19 @@ func httpGatewayConfig(avail backendAvailability, executorUpstream string) execu
 // the same outer authentication, with their credentials injected on the
 // upstream leg by the core.
 func httpGatewayHandler(avail backendAvailability, executorUpstream string) (http.Handler, error) {
+	registryMirror, err := readGatewayEnabled(httpRegistryEnableEnv)
+	if err != nil {
+		return nil, err
+	}
+	lightwellGateway, err := readGatewayEnabled(httpLightwellEnableEnv)
+	if err != nil {
+		return nil, err
+	}
 	cfg := httpGatewayConfig(avail, executorUpstream)
+	cfg.RegistryMirror = registryMirror
+	cfg.LightwellGateway = lightwellGateway
+	cfg.LightwellUsername = os.Getenv("LIGHTWELL_USERNAME")
+	cfg.LightwellToken = os.Getenv("LIGHTWELL_TOKEN")
 	applyPathnameDestinations(&cfg)
 	return executor.NewHTTPGateway(cfg)
 }

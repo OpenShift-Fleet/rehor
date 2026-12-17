@@ -7,7 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
-import { DeletionOutcome, NetworkEnforcementMode, NetworkTlsMode, ProviderReadinessState, ProviderProfileSchema, SandboxPhase, SandboxPolicySchema, SandboxRestartPolicy } from "@nvidia/openshell-sdk/raw";
+import { DeletionOutcome, NetworkBinarySchema, NetworkEnforcementMode, NetworkTlsMode, ProviderReadinessState, ProviderProfileSchema, SandboxPhase, SandboxPolicySchema, SandboxRestartPolicy } from "@nvidia/openshell-sdk/raw";
 import { SandboxSession } from "../dist/sandbox-session.js";
 import { readSandboxRetentionMs } from "../dist/config.js";
 import { createPublicEgressRule } from "../dist/egress-policy.js";
@@ -22,6 +22,9 @@ const image = "registry.example.test/team/runner:latest";
 const absent = () => { throw new ConnectError("private error", Code.NotFound); };
 const profileEgress = [{ host: "api.example.com", port: 443 }];
 const profileGateway = "https://team-gateway.example.test:8454/";
+const profileReadWrite = ["/dev/shm"];
+const profileBinaries = ["/usr/bin/curl"];
+const binary = (path) => create(NetworkBinarySchema, { path });
 
 function fixture(options = {}) {
   const calls = [];
@@ -35,7 +38,8 @@ function fixture(options = {}) {
   let providerStatusFailures = options.providerStatusFailures ?? 0;
   const raw = {
     async createWorkspace(request) {
-      const created = { metadata: { id: randomUUID(), name: request.name, labels: request.labels } };
+      if (options.workspaceCreateFailure) throw options.workspaceCreateFailure;
+      const created = { metadata: { id: options.malformedWorkspace ? "not-a-uuid" : randomUUID(), name: request.name, labels: request.labels } };
       if (options.delayedCreate === "workspace") {
         setTimeout(() => { workspace = created; }, 25);
         throw new ConnectError("private create error", Code.Unavailable);
@@ -366,6 +370,165 @@ test("invalid and denied profile requests fail at policy construction before any
   }
 });
 
+test("profile filesystem paths are scoped to each sandbox and preserve other policy", async () => {
+  const runId = randomUUID();
+  const f = fixture();
+  const runtime = { kind: "private", source: "/opt/rehor/app", parent: "/tmp" };
+  const session = new SandboxSession({ raw: f.raw, memory: f.memory, runtime });
+  assert.equal((await session.run(image, decision, {}, undefined, { runId })).outcome, "passed");
+  assert.equal((await session.run(image, decision, {}, undefined, { runId, profileReadWrite: ["/dev/shm", "/var/cache/tool"] })).outcome, "passed");
+  assert.equal((await session.run(image, decision, {}, undefined, { runId })).outcome, "passed");
+  assert.equal((await session.run(image, decision, {}, undefined, { runId, profileReadWrite: [] })).outcome, "passed");
+  assert.equal((await session.run(image, decision, {}, undefined, { runId, profileReadWrite: ["/tmp"] })).outcome, "passed");
+  const policies = f.calls.filter(({ name }) => name === "createSandbox").map(({ request }) => request.spec.policy);
+  assert.deepEqual(policies[0].filesystem.readWrite, ["/tmp"]);
+  assert.deepEqual(policies[1], { ...policies[0], filesystem: { ...policies[0].filesystem, readWrite: ["/tmp", "/dev/shm", "/var/cache/tool"] } });
+  assert.deepEqual(policies[2], policies[0]);
+  assert.deepEqual(policies[3], policies[0]);
+  assert.deepEqual(policies[4], policies[0]);
+});
+
+test("invalid and protected profile filesystem paths fail before gateway resources or credentials", async (t) => {
+  for (const [name, paths, code] of [
+    ...[null, {}, "x", ["/"], ["relative"], ["/tmp/../etc"], ["/tmp//x"], ["/tmp/"], ["/tmp/*"], ["/tmp/[a]"], ["/tmp/$HOME"], ["/tmp/a\nb"], ["/tmp/a\\b"], ["/dev/shm", "/dev/shm"], [1], Array.from({ length: 33 }, (_, i) => `/tmp/${i}`), [`/${"a".repeat(4096)}`]].map((paths, i) => [`invalid ${i}`, paths, "invalid_argument"]),
+    ...["/home", "/home/botuser/app", "/home/botuser/app/file", "/usr", "/usr/bin", "/lib", "/etc", "/var", "/var/log/app", "/proc", "/dev/urandom"].map((path) => [path, [path], "permission_denied"]),
+  ]) {
+    await t.test(name, async () => {
+      const f = fixture();
+      const result = await f.session.run(image, decision, {}, undefined, { profileReadWrite: paths });
+      assert.equal(result.stage, "policy");
+      assert.equal(result.errorCode, code);
+      assert.equal(result.completion, "not-created");
+      assert.equal(result.cleanup, "not-needed");
+      assert.equal(f.minted(), 0);
+      assert.deepEqual(f.calls, []);
+    });
+  }
+});
+
+test("profile filesystem grant still requires effective filesystem policy at readiness", async () => {
+  const f = fixture({ enrichPolicy: (policy) => { policy.filesystem.readWrite = policy.filesystem.readWrite.filter((path) => path !== "/dev/shm"); } });
+  const result = await f.session.run(image, decision, {}, undefined, { profileReadWrite });
+  assert.equal(result.stage, "readiness");
+  assert.equal(result.completion, "gone");
+  assert.equal(result.cleanup, "deleted");
+  assert.ok(!f.calls.some(({ name }) => name === "execSandbox"));
+});
+
+test("gateway read-only additions cannot be overridden by profile write grants", async (t) => {
+  for (const [readOnly, paths] of [
+    ...["/dev", "/dev/shm", "/dev/shm/child", "/some/../dev", "/some/*"].map((path) => [path, profileReadWrite]),
+    ["/custom", ["/custom/writable"]], ["/custom/writable/child", ["/custom/writable"]],
+  ]) {
+    await t.test(readOnly, async () => {
+      const f = fixture({ enrichPolicy: (policy) => policy.filesystem.readOnly.push(readOnly) });
+      const result = await f.session.run(image, decision, {}, undefined, { profileReadWrite: paths });
+      assert.equal(result.stage, "readiness");
+      assert.equal(result.completion, "gone");
+      assert.equal(result.cleanup, "deleted");
+      assert.ok(!f.calls.some(({ name }) => name === "execSandbox"));
+    });
+  }
+});
+
+test("profile filesystem paths coexist with profile egress and gateway", async () => {
+  const f = fixture({ publicEgress: true, profileGatewayEnabled: true });
+  // A path outside the reviewed egress toolset forces append onto the
+  // create()-built public_egress and profile_egress rules, exercising the
+  // readiness serialization path.
+  const result = await f.session.run(image, decision, {}, undefined, { profileReadWrite, profileEgress, profileGateway, profileBinaries: [...profileBinaries, "/opt/team/helper"] });
+  assert.equal(result.outcome, "passed");
+  const policy = f.calls.find(({ name }) => name === "createSandbox").request.spec.policy;
+  assert.ok(policy.filesystem.readWrite.includes("/dev/shm"));
+  assert.ok(policy.networkPolicies.profile_egress);
+  assert.ok(Object.values(policy.networkPolicies).some((rule) => rule.endpoints?.some((endpoint) => endpoint.host === "team-gateway.example.test")));
+  for (const path of ["/usr/bin/curl", "/opt/team/helper"]) {
+    assert.ok(Object.values(policy.networkPolicies).every((rule) => rule.binaries.some((entry) => entry.path === path)), path);
+  }
+});
+
+test("profile filesystem grant rejects overlapping read-only runtime before allocation", async () => {
+  const f = fixture();
+  const session = new SandboxSession({ raw: f.raw, memory: f.memory, runtime: { kind: "private", source: "/dev/shm/app", parent: "/tmp" } });
+  const result = await session.run(image, decision, {}, undefined, { profileReadWrite });
+  assert.equal(result.stage, "policy");
+  assert.equal(result.errorCode, "permission_denied");
+  assert.deepEqual(f.calls, []);
+  assert.equal(f.minted(), 0);
+});
+
+test("profile filesystem grant preserves profile egress readiness verification", async () => {
+  const f = fixture({
+    publicEgress: true,
+    enrichPolicy: ({ networkPolicies }) => {
+      const key = Object.keys(networkPolicies).find((name) => name.startsWith("_provider_"));
+      networkPolicies[key].endpoints.push(networkPolicies.public_egress.endpoints[0]);
+    },
+  });
+  const result = await f.session.run(image, decision, {}, undefined, { profileEgress, profileReadWrite });
+  assert.equal(result.stage, "readiness");
+  assert.equal(result.completion, "gone");
+  assert.ok(!f.calls.some(({ name }) => name === "execSandbox"));
+});
+
+test("profile binaries are appended to every sandbox policy rule without changing anything else", async () => {
+  const runId = randomUUID();
+  const options = {
+    memoryRuntime: true,
+    modelProxyUrl: new URL("https://model-gateway.example.test/v1"),
+    serviceGatewayUrl: new URL("https://service-gateway.example.test:8454"),
+    registryGatewayEnabled: true,
+    lightwellGatewayEnabled: true,
+  };
+  const baseline = fixture(options);
+  assert.equal((await new SandboxSession({ raw: baseline.raw, memory: baseline.memory, ...options }).run(image, decision, {}, undefined, { runId })).outcome, "passed");
+  const basePolicy = baseline.calls.find(({ name }) => name === "createSandbox").request.spec.policy;
+  const f = fixture(options);
+  const result = await new SandboxSession({ raw: f.raw, memory: f.memory, ...options }).run(image, decision, {}, undefined, { runId, profileBinaries });
+  assert.equal(result.outcome, "passed");
+  assert.equal(result.completion, "gone");
+  const policy = f.calls.find(({ name }) => name === "createSandbox").request.spec.policy;
+  assert.deepEqual(Object.keys(policy.networkPolicies), Object.keys(basePolicy.networkPolicies));
+  for (const [name, rule] of Object.entries(policy.networkPolicies)) {
+    const reference = basePolicy.networkPolicies[name];
+    assert.deepEqual(rule, { ...reference, binaries: [...reference.binaries, binary("/usr/bin/curl")] }, name);
+  }
+  assert.deepEqual(policy.filesystem, basePolicy.filesystem);
+  assert.deepEqual(policy.networkPolicies.memory_health.binaries, [{ path: "/usr/bin/python3.12" }, { path: "/usr/local/bin/node" }, { path: "/usr/local/nvm/versions/node/*/bin/node" }, binary("/usr/bin/curl")]);
+  assert.deepEqual(policy.networkPolicies.service_gateway_lightwell.binaries, [{ path: "/usr/local/bin/uv" }, binary("/usr/bin/curl")]);
+  assert.ok(f.calls.some((call) => call.name === "execSandbox" && call.request.requestId === result.runnerRequestId));
+});
+
+test("absent or empty profile binaries leave the sandbox policy unchanged", async () => {
+  const runId = randomUUID();
+  const f = fixture();
+  const session = new SandboxSession({ raw: f.raw, memory: f.memory });
+  assert.equal((await session.run(image, decision, {}, undefined, { runId })).outcome, "passed");
+  assert.equal((await session.run(image, decision, {}, undefined, { runId, profileBinaries: [] })).outcome, "passed");
+  assert.equal((await session.run(image, decision, {}, undefined, { runId, profileBinaries: undefined })).outcome, "passed");
+  const policies = f.calls.filter(({ name }) => name === "createSandbox").map(({ request }) => request.spec.policy);
+  assert.deepEqual(policies[1], policies[0]);
+  assert.deepEqual(policies[2], policies[0]);
+});
+
+test("invalid profile binaries fail before gateway resources or credentials", async (t) => {
+  for (const [name, paths] of [
+    ...[null, {}, "x", ["/"], ["relative"], ["/tmp/../etc"], ["/tmp//x"], ["/tmp/"], ["/tmp/*"], ["/usr/bin/curl", "/usr/bin/curl"], [1], Array.from({ length: 33 }, (_, i) => `/usr/bin/tool-${i}`), [`/${"a".repeat(4096)}`]].map((paths, i) => [`invalid ${i}`, paths]),
+  ]) {
+    await t.test(name, async () => {
+      const f = fixture();
+      const result = await f.session.run(image, decision, {}, undefined, { profileBinaries: paths });
+      assert.equal(result.stage, "policy");
+      assert.equal(result.outcome, "unknown");
+      assert.equal(result.errorCode, "invalid_argument");
+      assert.equal(result.completion, "not-created");
+      assert.equal(result.cleanup, "not-needed");
+      assert.equal(f.minted(), 0);
+      assert.deepEqual(f.calls, []);
+    });
+  }
+});
+
 test("a missing or changed effective profile rule prevents input delivery and runner execution", async (t) => {
   for (const [name, mutate] of [
     ["missing rule", (rules) => { delete rules.profile_egress; }],
@@ -399,6 +562,10 @@ test("only sessions with profile egress reject endpoints in the reserved provide
   const globalOnly = fixture({ publicEgress: true, enrichPolicy });
   const globalResult = await globalOnly.session.run(image, decision, {});
   assert.equal(globalResult.outcome, "passed");
+
+  const filesystemOnly = fixture({ publicEgress: true, enrichPolicy });
+  const filesystemResult = await filesystemOnly.session.run(image, decision, {}, undefined, { profileReadWrite });
+  assert.equal(filesystemResult.outcome, "passed");
 });
 
 // Deterministic serialization for the fallback-parity baseline: object keys
@@ -440,6 +607,8 @@ test("an admitted profile gateway pins the service_gateway rules to the per-prof
     modelProxyUrl: new URL("https://model-gateway.example.test/v1"),
     memoryRuntime: true,
     profileGatewayEnabled: true,
+    registryGatewayEnabled: true,
+    lightwellGatewayEnabled: true,
   };
   const f = fixture(options);
   const result = await new SandboxSession({ raw: f.raw, memory: f.memory, ...options }).run(image, decision, {}, undefined, { profileGateway });
@@ -448,13 +617,17 @@ test("an admitted profile gateway pins the service_gateway rules to the per-prof
   const policy = f.calls.find((call) => call.name === "createSandbox").request.spec.policy;
   assert.deepEqual(Object.keys(policy.networkPolicies), [
     "memory_health", "memory_runtime", "service_gateway_jira", "service_gateway_executor",
-    "service_gateway_screenshots", "service_gateway_git", "model_proxy",
+    "service_gateway_screenshots", "service_gateway_git", "service_gateway_registry", "service_gateway_lightwell", "model_proxy",
   ]);
   for (const name of ["service_gateway_jira", "service_gateway_executor", "service_gateway_screenshots", "service_gateway_git"]) {
     const endpoint = policy.networkPolicies[name].endpoints[0];
     assert.equal(endpoint.host, "team-gateway.example.test", name);
     assert.equal(endpoint.port, 8454, name);
     assert.deepEqual(endpoint.credentialBinding, { provider: result.provider.name }, name);
+  }
+  for (const endpoint of [...policy.networkPolicies.service_gateway_registry.endpoints, ...policy.networkPolicies.service_gateway_lightwell.endpoints]) {
+    assert.equal(endpoint.host, "team-gateway.example.test");
+    assert.equal(endpoint.port, 8454);
   }
   // Memory and model rules stay pinned to the deployment coordinates.
   assert.equal(policy.networkPolicies.memory_health.endpoints[0].host, "memory.example.test");
@@ -667,6 +840,25 @@ test("onProvisioned reports generated names right after sandbox creation, before
   assert.equal(info.profileName, result.profile.name);
   assert.ok(callsSoFar.includes("createSandbox"), "reported after sandbox creation");
   assert.equal(callsSoFar.includes("execSandbox"), false, "reported before any exec");
+});
+
+test("preflight provisioning callback runs only after verified sandbox creation", async () => {
+  const f = fixture();
+  const callsAtProvisioning = [];
+  const preflight = {
+    ...decision,
+    onSandboxProvisioned: () => callsAtProvisioning.push(f.calls.map(({ name }) => name)),
+  };
+
+  const cancelled = await f.session.run(image, preflight, {}, AbortSignal.abort());
+  assert.equal(cancelled.completion, "not-created");
+  assert.deepEqual(callsAtProvisioning, []);
+
+  const run = await f.session.run(image, preflight, {});
+  assert.equal(run.outcome, "passed");
+  assert.equal(callsAtProvisioning.length, 1);
+  assert.ok(callsAtProvisioning[0].includes("createSandbox"));
+  assert.ok(!callsAtProvisioning[0].includes("execSandbox"));
 });
 
 test("an external run ID is honored for names and labels", async () => {
@@ -1069,6 +1261,57 @@ test("ambiguous create recovered by deterministic name and owned identity; never
   assert.equal(result.errorCode, "unavailable");
   assert.equal(f.calls.filter((call) => call.name === "createSandbox").length, 1);
   assert.equal(f.calls.filter((call) => call.name === "execSandbox").length, 0);
+});
+
+test("workspace create rejection classifies resource exhaustion with the exact status and message", async () => {
+  // Production incident: the Gateway rejects workspace creates with Connect
+  // Code.ResourceExhausted and this fixed status message; the session record
+  // must carry the exact code and the verbatim message, not the "other"
+  // fallback that hid the quota exhaustion.
+  const incident = "caller has reached the durable mutation admission limit; unresolved requests require reconciliation";
+  const f = fixture({ workspaceCreateFailure: new ConnectError(incident, Code.ResourceExhausted) });
+  const result = await f.session.run(image, decision, {});
+  assert.equal(result.stage, "workspace");
+  assert.equal(result.errorCode, "resource_exhausted");
+  assert.equal(result.rpcStatus, "resource_exhausted");
+  assert.equal(result.errorMessage, incident);
+  // Record handling is unchanged: an uncertain create still reconciles and
+  // retains its admission semantics.
+  assert.equal(result.outcome, "unknown");
+  assert.equal(result.completion, "unknown");
+  assert.equal(result.cleanup, "unknown");
+});
+
+test("unmapped gateway codes keep the errorCode fallback but carry the canonical status", async () => {
+  const f = fixture({ workspaceCreateFailure: new ConnectError("workspace already exists", Code.AlreadyExists) });
+  const result = await f.session.run(image, decision, {});
+  assert.equal(result.errorCode, "other");
+  assert.equal(result.rpcStatus, "already_exists");
+  assert.equal(result.errorMessage, "workspace already exists");
+});
+
+test("gateway status messages are redacted before they reach the session record", async () => {
+  const f = fixture({
+    workspaceCreateFailure: new ConnectError(
+      `upstream rejected bearer ${token} at https://user:secretpw@gateway.example.test/v1?token=${token}`,
+      Code.ResourceExhausted,
+    ),
+  });
+  const result = await f.session.run(image, decision, { BOT_MEMORY_TOKEN: token });
+  assert.equal(result.errorCode, "resource_exhausted");
+  assert.ok(!result.errorMessage.includes(token), "credential value must not survive redaction");
+  assert.ok(!result.errorMessage.includes("secretpw"), "URL userinfo must not survive redaction");
+  assert.ok(result.errorMessage.includes("bearer [REDACTED]"));
+});
+
+test("non-RPC failures keep the fallback classification without any message", async () => {
+  const f = fixture({ malformedWorkspace: true });
+  const result = await f.session.run(image, decision, {});
+  assert.equal(result.stage, "workspace");
+  assert.equal(result.errorCode, "other");
+  assert.equal(result.rpcStatus, undefined);
+  assert.equal(result.errorMessage, undefined);
+  assert.equal(result.outcome, "unknown");
 });
 
 test("delayed workspace create stays unknown and retains its agent reservation", async () => {

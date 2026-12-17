@@ -1,0 +1,77 @@
+openapi: 3.0.3
+info:
+  title: Rehor Memory Server Internal API
+  version: 1.0.0
+paths:
+  /api/internal/pull-requests:
+    post:
+      operationId: updatePullRequestSnapshot
+      summary: Internal PR/MR label snapshot ingestion
+      description: >-
+        Requires the dedicated PR_SNAPSHOT_WRITE_TOKEN bearer secret on the server and
+        dispatcher. Disabled when unset. Browser-originated requests are rejected.
+        Atomically replaces the full label set without changing task progress.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PullRequestSnapshot' }
+      responses:
+        '200':
+          description: Snapshot replaced
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [updated]
+                properties:
+                  updated: { type: boolean }
+                additionalProperties: false
+        '400':
+          description: Invalid or incomplete snapshot
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '403':
+          description: Missing or invalid bearer secret, or browser-originated write
+        '404':
+          description: Task not found
+        '409':
+          description: PR/MR belongs to another task or is not currently referenced by the requested task; associations are not reassigned
+        '413':
+          description: Request exceeds 64 KiB
+        '503':
+          description: Snapshot ingestion is disabled on this server
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  schemas:
+    PullRequestSnapshot:
+      type: object
+      required: [external_key, source_type, host, repository, number, url, labels]
+      properties:
+        external_key: { type: string, minLength: 1, maxLength: 500 }
+        source_type: { type: string, minLength: 1, maxLength: 500 }
+        host: { type: string, enum: [github, gitlab] }
+        repository: { type: string, minLength: 1, maxLength: 500 }
+        number: { type: integer, minimum: 1, maximum: 2147483647 }
+        url: { type: string, format: uri }
+        title: { type: string, maxLength: 2000, nullable: true }
+        state: { type: string, maxLength: 50, nullable: true }
+        is_draft: { type: boolean, nullable: true }
+        labels:
+          type: array
+          maxItems: 100
+          items: { type: string, minLength: 1, maxLength: 500 }
+      additionalProperties: false
+
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string }

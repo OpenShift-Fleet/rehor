@@ -16,11 +16,11 @@ class TestIntakeComment:
         assert "shared or dedicated" in COMMENT
 
     def test_optional_fields(self):
-        assert "Workflow type" in COMMENT
-        assert "KEDA schedule" in COMMENT
+        assert "Active hours and timezone" in COMMENT
         assert "Fork accounts" in COMMENT
+        assert "never paste a credential" in COMMENT
 
     def test_phase_2_3_heads_up(self):
         assert "Konflux tenant" in COMMENT
-        assert "GCP project" in COMMENT
-        assert "Dedicated proxy" in COMMENT
+        assert "Runner image" in COMMENT
+        assert "Tier-2 Secret provisioning" in COMMENT

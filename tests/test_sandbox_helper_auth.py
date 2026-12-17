@@ -14,7 +14,7 @@ import httpx
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-CLIENTS = (".claude/skills/jira_mcp.py", ".claude/skills/memory_mcp.py", "bot/memory_mcp.py")
+CLIENTS = (".claude/skills/jira_mcp.py", "bot/memory_mcp.py")
 MARKER = "openshell:resolve:env:v1_BOT_MEMORY_TOKEN"
 INSTANCE = "fleetshift-bot-例-é"
 
@@ -137,11 +137,10 @@ def test_sandbox_rejects_non_placeholder_config(value, tmp_path, monkeypatch):
         mcp_headers("memory", "https://service.example/mcp")
 
 
-@pytest.mark.parametrize("path", [".claude/skills/memory_mcp.py", "bot/memory_mcp.py"])
-def test_sandbox_helper_imports_from_private_home_without_pythonpath(path, tmp_path):
+def test_sandbox_helper_imports_from_private_home_without_pythonpath(tmp_path):
+    path = "bot/memory_mcp.py"
     app = tmp_path / "app"
-    (app / ".claude/skills").mkdir(parents=True)
-    (app / "bot").mkdir()
+    (app / "bot").mkdir(parents=True)
     for relative in ("bot/__init__.py", "bot/sandbox_transport.py", path):
         shutil.copyfile(ROOT / relative, app / relative)
     (app / ".mcp.json").write_text(

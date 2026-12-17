@@ -1,14 +1,11 @@
 ---
 name: generate-instance
 description: >
-  Generate all scaffolding files for a new Rehor bot instance runner repo.
-  Creates instance config, deploy template, setup script, README, and
-  gitmodules. Output is a directory tree ready to push as a new repo.
+  Generate dispatcher-managed instance scaffolding with native OpenCode profile,
+  registered workflow preflights, and Tier-2 secret references.
 when_to_use: >
-  During the onboarding scaffolding phase, after requirements have been gathered
-  and the runner repo has been created (or will be created from these files).
-  Invoke with a JSON requirements blob containing team name, repos, workflow,
-  envs, label, schedule, fork accounts, and tech stack detection results.
+  During onboarding scaffolding after requirements and target repositories are
+  approved. The generator does not provision secrets or publish the runner image.
 user-invocable: true
 allowed-tools:
   - "Bash(python3 .claude/skills/generate-instance/generate_instance.py *)"
@@ -16,45 +13,55 @@ allowed-tools:
 ---
 
 ```bash
-python3 .claude/skills/generate-instance/generate_instance.py '<json_requirements>' <output_dir> 2>&1
+python3 .claude/skills/generate-instance/generate_instance.py --stdin <output_dir> 2>&1 <<'REHOR_INSTANCE_REQUIREMENTS'
+<json_requirements>
+REHOR_INSTANCE_REQUIREMENTS
 ```
 
-Generates the full instance repo directory tree at `<output_dir>`.
+Use the same here-document with `--stdin --validate-only` to exercise input validation and template rendering without writing files. This checks a temporary output only; inspect and validate the actual generated tree before review or publication. Stdin mode avoids shell quoting failures for `${{ secret('name', 'key') }}` references.
 
-### Validate-only mode
+## Profile contract
 
-```bash
-python3 .claude/skills/generate-instance/generate_instance.py --validate-only '<json_requirements>' 2>&1
+The generator creates `instance/<config_name>/agent/instance.yaml` for a dispatcher-managed OpenCode runner. It always sets:
+
+- `runtime: opencode`
+- `env.BOT_EXECUTION_ENGINE: coordinator`
+- a stable `env.BOT_INSTANCE_ID`
+- an explicit provider and runner image repository/tag
+- required registered Jira and PR/MR preflights for the selected workflow
+- `envs: []` when no optional runner presets were requested
+
+The default image repository and tag are `quay.io/pending-konflux-tenant/<instance_name>` and `pending-konflux-build`. They are deliberate Phase 2 placeholders, not deployable image references. Replace both with the actual Konflux image repository and released tag before dispatcher enrollment or any deployment-readiness claim.
+
+Requirements can provide `provider`, optional `model`, `image_repository`, `image_tag`, `instance_id`, `schedule`, `sandbox_env`, and additional `preflights`. The `jira-kanban` workflow requires `jira_project`. Workflow preflights are generated automatically; additional entries must reference preflights already registered in the dispatcher.
+
+## Tier-2 secrets
+
+`sandbox_env` maps runner environment names to non-secret literals or dispatcher secret references:
+
+```json
+{
+  "sandbox_env": {
+    "SLACK_WEBHOOK_URL": "${{ secret('team-agent-slack', 'url') }}"
+  }
+}
 ```
 
-Runs the full pipeline (input validation → template rendering → output validation) without writing files. Exits 0 if all checks pass, 1 with errors if any fail. Use this to test template changes.
+Credential-shaped names (`TOKEN`, `SECRET`, `PASSWORD`, `CREDENTIAL`, `API_KEY`, `WEBHOOK`) reject literal values. References accept only literal quoted Secret names and keys; this generator does not provision or verify Kubernetes Secrets. Before using one, confirm the target Secret is ESO-synced, labeled `rehor.dev/secret-tier: "2"`, the dispatcher supports rendering, and dispatcher RBAC grants `get` on that Secret only. Never put secret values, Vault paths, Tier-1 credentials, or unresolved secret placeholders in generated files. Tier-2 references in extra preflight `with` values are also supported, but only for registered checks whose schemas and implementations were reviewed for value leakage.
 
-## Input Validation
+See [`dispatcher-secrets.md`](../../../../../docs/dispatcher-secrets.md) and [`instance-config.md`](../../../../../docs/presets/instance-config.md) for the full contract.
 
-Input is validated against `schema.json` (JSON Schema). Invalid input is rejected before rendering. The schema enforces required fields, types, enums, and naming patterns.
-
-## Templates
-
-Templates live in `templates/` and use Jinja2 with custom delimiters (`<< >>` for variables, `<% %>` for blocks) to avoid conflicts with OpenShift `${{VAR}}` syntax. Edit the `.j2` files directly to change generated output — no Python changes needed for most modifications.
-
-| Template | Generates |
-|---|---|
-| `deploy-template.yaml.j2` | `deploy/template.yaml` — OpenShift Deployment, NetworkPolicy, KEDA ScaledObject |
-| `readme.md.j2` | `README.md` |
-| `claude.md.j2` | `instance/.../agent/CLAUDE.md` |
-| `setup.sh.j2` | `setup.sh` |
-
-## Requirements JSON Example
+## Requirements JSON example
 
 ```json
 {
   "instance_name": "my-team-agent-dev",
-  "config_name": "my-config",
+  "config_name": "my-team-config",
   "team_name": "My Team",
+  "instance_id": "my-team-agent",
   "workflow": "jira-sprint",
-  "envs": ["node", "slack"],
-  "bot_name": "devbot-myteam",
-  "bot_label": "rehor-ai-myteam",
+  "bot_label": "rehor-ai-my-team",
+  "envs": ["node"],
   "repos": [
     {
       "name": "my-frontend",
@@ -62,78 +69,53 @@ Templates live in `templates/` and use Jinja2 with custom delimiters (`<< >>` fo
       "host": "github"
     }
   ],
-  "resources": {
-    "cpu_request": "1",
-    "cpu_limit": "2",
-    "memory_request": "2Gi",
-    "memory_limit": "4Gi"
+  "schedule": {
+    "triggers": [
+      {
+        "timezone": "America/New_York",
+        "start": "0 9 * * 1-5",
+        "end": "0 18 * * 1-5"
+      }
+    ]
   },
-  "keda_schedule": {
-    "timezone": "America/New_York",
-    "start": "0 9 * * 1-5",
-    "end": "0 18 * * 1-5"
-  },
-  "github_org": "MyOrg",
   "repo_url": "https://github.com/MyOrg/my-team-agent-dev",
-  "target_branch": "main",
-  "claude_md_strategy": "append",
-  "tech_stacks": [{"repo": "my-frontend", "personas": ["frontend"], "envs": ["node"]}]
+  "target_branch": "main"
 }
 ```
 
-## Generated Files
+## Generated files
 
-```
+```text
 <output_dir>/
 ├── .gitmodules
-├── deploy/
-│   └── template.yaml
-├── fork-manifest.json       ← used by /auto-fork --from-manifest
-├── instance/
-│   └── <config_name>/
-│       └── agent/
-│           ├── CLAUDE.md          (when strategy != "ignore")
-│           ├── instance.yaml
-│           ├── mcp.json
-│           ├── project-repos.json
-│           └── personas/
-│               └── <persona>/
-│                   ├── mcp.json   (empty stub)
-│                   └── prompt.md
+├── README.md
+├── fork-manifest.json
 ├── setup.sh
-└── README.md
+└── instance/
+    └── <config_name>/
+        └── agent/
+            ├── AGENTS.md
+            ├── instance.yaml
+            ├── mcp.json
+            ├── project-repos.json
+            ├── personas/
+            └── skills/
 ```
 
-The output JSON includes a `fork_manifest` field with the path to `fork-manifest.json`.
+No legacy `deploy/template.yaml`, KEDA Deployment template, or generated `CLAUDE.md` is written. The output JSON lists all generated paths and, when supplied, the fork manifest path.
 
-**Note**: `.tekton/` pipeline files are NOT generated here. They are created by the Konflux UI after the Component is registered and must be merged separately.
+The generated `.gitmodules` declares `dev-bot`, but this file-copy generator cannot create a Git gitlink. After copying scaffolding into the runner repository, add `dev-bot` at the exact verified commit used by the onboarding runner and commit the gitlink. Do not follow remote `master` or use `git submodule update --remote`.
 
-## Resource Defaults
+## Validation
 
-Resources are tiered based on whether `browser` is in the `envs` list:
+- Inspect the actual `instance.yaml`, `AGENTS.md`, `mcp.json`, and `project-repos.json`.
+- Parse generated YAML/JSON and verify the profile path equals `instance/<config_name>`.
+- Verify workflow, provider/model, image reference, unique instance ID, coordinator runtime, and registered preflights.
+- Verify Tier-2 references use only provisioned Secret names/keys and contain no secret values or Vault paths.
+- Update placeholder image repository/tag after Konflux produces the runner image; do not enroll the placeholder profile.
+- Rerun generation with identical inputs and compare final artifacts before claiming idempotence.
+- Build the runner from the repository root with `docker build -f dev-bot/Dockerfile.runner -t <runner-image>:<tag> .`. Konflux pipeline files are added after Component registration.
 
-| Field | Without `browser` | With `browser` |
-|-------|-------------------|----------------|
-| `cpu_request` | `1` | `1` |
-| `cpu_limit` | `2` | `4` |
-| `memory_request` | `2Gi` | `4Gi` |
-| `memory_limit` | `4Gi` | `6Gi` |
-| `ephemeral_request` | `4Gi` | `4Gi` |
-| `ephemeral_limit` | `8Gi` | `8Gi` |
+## Input safety
 
-Override any value via the `resources` object in the requirements JSON.
-
-## Prerequisites
-
-- A bot account must be able to fork the runner repo before the scaffolding PR can be opened. For public repos, Read access is sufficient. For private repos, the bot account needs at least Read access as a collaborator. Defaults: `platex-rehor-bot` (GitHub), `platform-experience-services-bot` (GitLab). Teams using custom fork accounts should specify them in the config. The workflow posts instructions asking the team to add the bot as a collaborator.
-- The scaffolding PR is opened from a fork of the runner repo (via `/auto-fork`), not pushed directly.
-
-## Critical Gotchas
-
-- **NetworkPolicy proxy label**: Must be `devbot-proxy`, NOT `proxy`
-- **DNS port**: OpenShift DNS is 5353, not 53
-- **managedResourceTypes**: Must include `ScaledObject.keda.sh` for KEDA
-- **BOT_REPLICAS**: String `"0"`, not integer — KEDA manages scaling
-- **Fork URL generation**: GH forks → `https://github.com/<fork_account>/<repo>.git`; GL forks → `https://gitlab.cee.redhat.com/<fork_account>/<repo>.git`. Both SSH and HTTPS input URLs are parsed correctly. Custom fork repo names supported via `fork_name` field. HTTPS is required — the bot authenticates via `gh`/`glab` credential helpers, not SSH keys.
-- **Memory server label**: `app.kubernetes.io/name: memory-server` (not `devbot-memory-server`)
-- **Proxy ports**: 3128 (HTTP), 9090 (executor), 8443 (Vertex), 8444 (Jira MCP), 8446 (GH release upload), 8450 (OpenAI-compatible gateway)
+The schema rejects unknown properties and path traversal. Repo, profile, and persona paths must remain inside the generated tree. Keep `config_name`, profile image details, and `BOT_CONFIG_PATH` consistent across onboarding phases.

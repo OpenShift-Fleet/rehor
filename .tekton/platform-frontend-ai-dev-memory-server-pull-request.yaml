@@ -28,19 +28,13 @@ spec:
   - name: image-expires-after
     value: 5d
   - name: dockerfile
-    value: memory-server/Dockerfile
+    value: packages/memory-server/Containerfile
   - name: path-context
     value: .
-  - name: PGSQL_USER
-    value: devbot_test
-  - name: PGSQL_PASSWORD
-    value: devbot_test
-  - name: PGSQL_HOSTNAME
-    value: localhost
-  - name: PGSQL_PORT
-    value: '5432'
-  - name: PGSQL_DATABASE
-    value: devbot_migration_test
+  - name: hermetic
+    value: "false"
+  - name: prefetch-input
+    value: '{"type": "npm", "path": "."}'
   pipelineSpec:
     description: |
       This pipeline is ideal for building container images from a Containerfile while reducing network traffic.
@@ -122,16 +116,6 @@ spec:
       type: string
       default: .
       description: Target directories to scan with SAST tools. Multiple values should be separated with commas.
-    - name: PGSQL_USER
-      type: string
-    - name: PGSQL_PASSWORD
-      type: string
-    - name: PGSQL_HOSTNAME
-      type: string
-    - name: PGSQL_PORT
-      type: string
-    - name: PGSQL_DATABASE
-      type: string
     - name: source-date-epoch
       type: string
       default: ''
@@ -193,110 +177,6 @@ spec:
         workspace: workspace
       - name: basic-auth
         workspace: git-auth
-    - name: clone-repository-oci-ta
-      params:
-      - name: url
-        value: $(params.git-url)
-      - name: revision
-        value: $(params.revision)
-      - name: ociStorage
-        value: $(params.output-image).git
-      runAfter:
-      - init
-      taskRef:
-        params:
-        - name: name
-          value: git-clone-oci-ta
-        - name: bundle
-          value: quay.io/konflux-ci/tekton-catalog/task-git-clone-oci-ta:0.2.5@sha256:510daad5648d37936b9b2c599a35c8e59b7389de8e1a4e58f6c6d079957d730d
-        - name: kind
-          value: task
-        resolver: bundles
-      workspaces:
-      - name: basic-auth
-        workspace: git-auth
-    - name: run-migration-tests
-      params:
-      - name: SOURCE_ARTIFACT
-        value: $(tasks.clone-repository-oci-ta.results.SOURCE_ARTIFACT)
-      - name: PGSQL_USER
-        value: $(params.PGSQL_USER)
-      - name: PGSQL_PASSWORD
-        value: $(params.PGSQL_PASSWORD)
-      - name: PGSQL_HOSTNAME
-        value: $(params.PGSQL_HOSTNAME)
-      - name: PGSQL_PORT
-        value: $(params.PGSQL_PORT)
-      - name: PGSQL_DATABASE
-        value: $(params.PGSQL_DATABASE)
-      runAfter:
-      - clone-repository-oci-ta
-      taskSpec:
-        sidecars:
-        - name: postgresql
-          image: docker.io/pgvector/pgvector:pg15
-          env:
-          - name: POSTGRES_DB
-            value: $(params.PGSQL_DATABASE)
-          - name: POSTGRES_USER
-            value: $(params.PGSQL_USER)
-          - name: POSTGRES_PASSWORD
-            value: $(params.PGSQL_PASSWORD)
-          computeResources: {}
-        params:
-        - name: SOURCE_ARTIFACT
-          type: string
-        - name: PGSQL_USER
-          type: string
-        - name: PGSQL_PASSWORD
-          type: string
-        - name: PGSQL_HOSTNAME
-          type: string
-        - name: PGSQL_PORT
-          type: string
-        - name: PGSQL_DATABASE
-          type: string
-        volumes:
-        - name: workdir
-          emptyDir: {}
-        stepTemplate:
-          volumeMounts:
-          - mountPath: /var/workdir
-            name: workdir
-            readOnly: false
-        steps:
-        - name: use-trusted-artifact
-          image: quay.io/redhat-appstudio/build-trusted-artifacts:latest@sha256:9b180776a41d9a22a1c51539f1647c60defbbd55b44bbebdd4130e33512d8b0d
-          args:
-          - use
-          - $(params.SOURCE_ARTIFACT)=/var/workdir
-        - name: run-tests
-          image: registry.access.redhat.com/ubi9/python-312:latest
-          workingDir: /var/workdir/memory-server
-          securityContext:
-            runAsUser: 0
-          script: |
-            #!/bin/bash
-            set -ex
-
-            echo "Waiting for PostgreSQL..."
-            for i in $(seq 1 30); do
-              if bash -c "echo > /dev/tcp/$(params.PGSQL_HOSTNAME)/$(params.PGSQL_PORT)" 2>/dev/null; then
-                echo "PostgreSQL is ready"
-                break
-              fi
-              echo "Attempt $i/30 — waiting..."
-              sleep 2
-            done
-
-            pip install --quiet ".[test]"
-            JIRA_URL=https://redhat.atlassian.net \
-            PGSQL_HOSTNAME=$(params.PGSQL_HOSTNAME) \
-            PGSQL_PORT=$(params.PGSQL_PORT) \
-            PGSQL_USER=$(params.PGSQL_USER) \
-            PGSQL_PASSWORD=$(params.PGSQL_PASSWORD) \
-            PGSQL_DATABASE=$(params.PGSQL_DATABASE) \
-            python -m pytest tests/ -v -p no:cacheprovider --ignore=tests/test_cycle_runs.py --ignore=tests/test_memory_upload.py --ignore=tests/test_slack_digest.py
     - name: prefetch-dependencies
       params:
       - name: input
@@ -672,7 +552,7 @@ spec:
         - ReadWriteOnce
         resources:
           requests:
-            storage: 1Gi
+            storage: 4Gi
       status: {}
   - name: git-auth
     secret:

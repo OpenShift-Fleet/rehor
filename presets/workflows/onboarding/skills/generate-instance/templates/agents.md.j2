@@ -1,0 +1,17 @@
+# << instance_name >> — Instance Instructions
+
+## Target Repositories
+<% for r in repos %>
+- **<< r.name >>**: `<< r.url >>`
+<% endfor %>
+<% if tech_stacks %>
+
+## Detected Tech Stacks
+<% for ts in tech_stacks %>
+- **<< ts.repo | default("?") >>**: envs=[<< ts.envs | default([]) | join(", ") >>], personas=[<< ts.personas | default([]) | join(", ") >>]
+<% endfor %>
+<% endif %>
+
+## Team Conventions
+
+<!-- Add team-specific conventions after scaffolding. -->

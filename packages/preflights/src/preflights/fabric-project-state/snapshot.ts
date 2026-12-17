@@ -20,6 +20,8 @@ export const field = (issue: RecordData, name: string): unknown => {
 };
 export const keyOf = (issue: unknown): string =>
   text(issue) || text(record(issue)?.key) || text(record(issue)?.issue_key);
+export const isPlanRepoLabel = (label: string): boolean =>
+  label.startsWith("repo:") && !label.includes("/");
 export const parentKey = (issue: RecordData): string =>
   keyOf(field(issue, "parent")) || keyOf(field(issue, "epic_key"));
 export const statusName = (issue: RecordData): string => {
@@ -36,6 +38,11 @@ export const labels = (issue: RecordData): string[] => {
   }
   return value;
 };
+
+export const COMPLETE = new Set(["done", "closed", "resolved", "release pending"]);
+export const HUMAN_ONLY = "dev-bot-human-only";
+export const requiresPlacement = (issue: RecordData): boolean =>
+  !COMPLETE.has(statusName(issue).toLowerCase()) && !labels(issue).includes(HUMAN_ONLY);
 
 export const COORD_STATES = new Set(
   ["needs-plan", "active", "blocked", "complete"].map((state) => `dev-bot-coordinator:${state}`),
@@ -100,6 +107,10 @@ function extractTeam(raw: unknown, allowScalar = true): string {
 export const teamId = (issue: RecordData, fieldId: string): string => {
   const fields = record(issue.fields);
   const holder = fields && Object.hasOwn(fields, fieldId) ? fields : issue;
+  // Child issues can omit an unset custom field from the Jira response. The
+  // control ticket's Team field is required separately, but a missing child
+  // Team is equivalent to unassigned and is surfaced with a suggested Team.
+  if (!Object.hasOwn(holder, fieldId)) return "";
   assertNumber(holder, fieldId, holder[fieldId]);
   // The Fabric Python reads team fields from mcp-atlassian 0.23.1 output,
   // where every customfield_* value arrives wrapped as {"value": processed}
@@ -309,12 +320,12 @@ export function isOwnComment(comment: CommentRecord): boolean {
 
 // PLANNER_COMMAND mirrors Python's re.IGNORECASE; the character classes stay
 // literal space/tab so other whitespace cannot smuggle in a route.
-const PLANNER_COMMAND = /^planner:[ \t]*\/coord[ \t]+plan(?:[ \t]+(.+))?$/i;
+const PLANNER_COMMAND = /^(?:planner:[ \t]*)?\/coord[ \t]+plan(?:[ \t]+(.+))?$/i;
 const PLANNER_RECEIPT_HEADING = "planner: planner update -";
 // Python's receipt marker is case-sensitive (no re.IGNORECASE on this one).
 const PLANNER_RECEIPT_LINE = /^Planner request comment: ([1-9][0-9]*)$/;
 
-/** project_coordinator.planner_focus: only a first-line PLANNER route requests a plan. */
+/** A first-line /coord plan command requests a plan. */
 export function plannerFocus(comment: CommentRecord): string | null {
   if (comment.botAuthor === true || (comment.botAuthor === false && !comment.authorId)) return null;
   const lines = pySplitlines(comment.body.trim());
@@ -336,39 +347,34 @@ export function plannerReceipt(comment: CommentRecord): string | null {
   return marker ? marker[1] : null;
 }
 
-const PLANNER_HEADING = "planner: planner update - technical plan";
-const COORDINATION_BLOCK = /```planner-coordination\s*([\s\S]*?)\s*```/i;
-
-/** project_coordinator.planner_coordination: the planner's machine-readable assignments. */
-export function plannerCoordination(comment: CommentRecord): RecordData | null {
-  if (!plannerReceipt(comment)) return null;
-  // Python reads the first line of the UNtrimmed body here, so a leading
-  // blank line hides the heading even though planner_receipt trims first.
-  const first = pySplitlines(comment.body)[0] ?? "";
-  if (!first.trim().toLowerCase().startsWith(PLANNER_HEADING)) return null;
-  const match = COORDINATION_BLOCK.exec(comment.body);
-  if (!match) return null;
-  try {
-    const parsed: unknown = JSON.parse(match[1]);
-    return record(parsed) ?? null;
-  } catch (error) {
-    if (!(error instanceof SyntaxError)) throw error;
-    return null;
-  }
-}
-
-/** project_coordinator.is_coordination_feedback: user comments routed to this bot. */
+/** The Coordinator handles user comments by default. */
 export function isCoordinationFeedback(comment: CommentRecord): boolean {
-  const lines = pySplitlines(comment.body.trim());
-  const routed =
-    lines.length > 0 && lines[0].trim().toLowerCase().startsWith(COORDINATOR_ROLE_PREFIX);
-  if (comment.botAuthor !== undefined) return routed && !comment.botAuthor && !!comment.authorId;
   return (
-    routed &&
+    !!comment.authorId &&
+    !!comment.body.trim() &&
     !isOwnComment(comment) &&
     plannerFocus(comment) === null &&
     plannerReceipt(comment) === null
   );
+}
+
+/** Match Fabric's request_comment and coordinator_request_line for placement. */
+export function isPlacementCommand(comment: CommentRecord): boolean {
+  if (!/^[1-9][0-9]*$/.test(comment.id) || !isCoordinationFeedback(comment)) return false;
+  const [first] = pySplitlines(comment.body.trim());
+  const command = first
+    .trim()
+    .replace(/^coordinator:/i, "")
+    .trim();
+  return /^\/coord[ \t]+placement[ \t]+(?:approve|check)$/i.test(command);
+}
+
+/** Placement receipts are the last line of a verified Coordinator comment. */
+export function placementMarker(comment: CommentRecord): string | undefined {
+  if (comment.botAuthor !== true) return undefined;
+  return /^Coordinator action: (placement-(?:proposal|ready|result)-[1-9][0-9]*(?:-[1-9][0-9]*)?)$/.exec(
+    pySplitlines(comment.body.trim()).at(-1)?.trim() ?? "",
+  )?.[1];
 }
 
 /** The newest planner receipt marker id on the control ticket, for wake detection. */
@@ -402,8 +408,7 @@ export function fingerprint(
       parent: parentKey(control),
       team: teamId(control, teamFieldId),
       labels: sorted(labels(control).filter((label) => !COORD_STATES.has(label))),
-      // Ignore planner traffic, coordinator reports, and unprefixed user
-      // comments: only coordination feedback and a new planner receipt wake.
+      // User feedback and the newest planner receipt wake the Coordinator.
       comments: comments.filter(isCoordinationFeedback).map(({ id, body }) => ({ id, body })),
       latest_planner_receipt: latestPlannerReceipt(comments),
     },

@@ -7,6 +7,7 @@ import type { JiraClient, JiraClientConfig } from "./jira.js";
 import { createJiraClient } from "./jira.js";
 import type { MemoryServerClient, MemoryServerClientConfig } from "./memory-server.js";
 import { createMemoryServerClient } from "./memory-server.js";
+import type { PullRequestSnapshotWriter } from "./pull-request-snapshot.js";
 import type { ProjectReposMap } from "./repos.js";
 import type { SlackClient, SlackClientConfig } from "./slack.js";
 import { createSlackClient, isSlackClient } from "./slack.js";
@@ -72,8 +73,12 @@ export type ProxyWiring = string | ProxyRouteConfig;
 export interface PreflightRunContext extends RunContextContract {
   /** Unique id of this preflight run; used for logging, not semantics. */
   readonly runId: string;
+  /** Opaque dispatcher repository/profile identity for process-local caches. */
+  readonly agentId?: string;
   /** Memory-server client with task/capacity fetches cached per run. */
   readonly memory: MemoryServerClient;
+  /** Dispatcher-owned write capability, absent unless enabled by deployment. */
+  readonly writePullRequestSnapshot?: PullRequestSnapshotWriter;
   /** Jira REST client when wired; jira preflights error without one. */
   readonly jira?: JiraClient;
   /**
@@ -107,10 +112,9 @@ export interface PreflightRunContext extends RunContextContract {
    */
   readonly jenkins?: JenkinsClient;
   /**
-   * Persistent cross-run state (throttle timestamps, weekly markers) when
-   * wired; one store per agent instance. Preflights that self-throttle
-   * treat an unwired store as an execution error — an unpersisted
-   * throttle marker would re-run throttled work every cycle.
+   * Explicit persistent cross-run state (throttle timestamps, weekly
+   * markers) when wired; one store per agent instance. Individual
+   * preflights may provide a process-local fallback when absent.
    */
   readonly persistentState?: PersistentStateStore;
   /**
@@ -150,14 +154,17 @@ export type PersistentStateWiring = PersistentStateStore | PersistentStateConfig
 
 export interface PreflightRunContextOptions {
   readonly instanceId: string;
+  /** Opaque repository/profile identity; standalone callers may omit it. */
+  readonly agentId?: string;
   /** Per-run identity; defaults to a generated UUID. */
   readonly runId?: string;
   readonly memory: MemoryServerWiring;
+  readonly writePullRequestSnapshot?: PullRequestSnapshotWriter;
   /** Auth-proxy route for external-system clients; see {@link PreflightRunContext.proxy}. */
   readonly proxy?: ProxyWiring;
   /** Jira REST client or its config; the jira preflights require one. */
   readonly jira?: JiraWiring;
-  /** Jenkins client or its config; the watchduty preflights require one. */
+  /** Jenkins client or its config; watchduty skips its Jenkins check when absent. */
   readonly jenkins?: JenkinsWiring;
   /** Slack webhook client or its config; reporting preflights degrade without one. */
   readonly slack?: SlackWiring;
@@ -232,8 +239,12 @@ export function createPreflightRunContext(
     options.jiraEmail !== undefined && nonBlank(options.jiraEmail) ? options.jiraEmail : undefined;
   return {
     instanceId: options.instanceId,
+    ...(options.agentId !== undefined ? { agentId: options.agentId } : {}),
     runId: options.runId ?? randomUUID(),
     memory,
+    ...(options.writePullRequestSnapshot
+      ? { writePullRequestSnapshot: options.writePullRequestSnapshot }
+      : {}),
     jira,
     jenkins,
     slack,

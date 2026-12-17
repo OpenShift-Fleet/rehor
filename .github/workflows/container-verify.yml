@@ -39,7 +39,12 @@ on:
       # proxy image inputs
       - "proxy/**"
       # memory-server image inputs
-      - "memory-server/**"
+      - "packages/memory-server/**"
+      - "dashboard/**"
+      - "shared/**"
+      - "package.json"
+      - "package-lock.json"
+      - "nx.json"
       # shared
       - "docker-compose.yml"
       - ".github/workflows/container-verify.yml"
@@ -64,7 +69,12 @@ on:
       # proxy image inputs
       - "proxy/**"
       # memory-server image inputs
-      - "memory-server/**"
+      - "packages/memory-server/**"
+      - "dashboard/**"
+      - "shared/**"
+      - "package.json"
+      - "package-lock.json"
+      - "nx.json"
       # shared
       - "docker-compose.yml"
       - ".github/workflows/container-verify.yml"
@@ -204,7 +214,7 @@ jobs:
 
       - name: Build memory-server image
         run: |
-          docker build -f memory-server/Dockerfile -t memory-server:verify .
+          docker build -f packages/memory-server/Containerfile -t memory-server:verify .
 
       - name: Start memory-server container
         run: |

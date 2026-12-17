@@ -123,6 +123,40 @@ function harness() {
 }
 
 describe("Code Mode event identity and work context", () => {
+  it("does not let visible bridge memory rows hijack the task link", () => {
+    const h = harness();
+    h.send(step());
+    for (const e of opened()) h.send(e);
+    h.recover(
+      metadata([
+        call(0, "completed", {
+          content: [{ type: "text", text: '{"id":143,"external_key":"REHOR-143"}' }],
+        }),
+        call(1, "completed", {
+          name: "bot-memory_memory_store",
+          input: { category: "learning", external_key: "REHOR-143" },
+          content: [
+            { type: "text", text: '{"id":4358,"external_key":"REHOR-143","category":"learning"}' },
+          ],
+        }),
+      ]),
+    );
+    // The memory_store bridge row is normalized and visible to the tracker…
+    const memoryEvent = h.events.find(
+      (e) =>
+        e.kind === "tool" &&
+        e.payload.state === "completed" &&
+        e.payload.toolName === "bot-memory_memory_store",
+    );
+    expect(memoryEvent).toBeDefined();
+    expect(memoryEvent?.payload.workContextAvailable).toBe(true);
+    // …but its memories-table id must not become the cycle's task id.
+    const tracker = new WorkContextTracker(run);
+    for (const e of h.events) tracker.observe(e);
+    const terminal = tracker.enrichTerminal(h.factory("terminal", { state: "completed" }));
+    expect(terminal.payload.context).toMatchObject({ taskId: 143, externalKey: "REHOR-143" });
+  });
+
   it.each([{ value: "opaque" }, { value: ["opaque"] }, { value: null }])(
     "preserves raw non-record bridge input %j",
     ({ value }) => {

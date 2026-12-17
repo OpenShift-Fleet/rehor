@@ -80,6 +80,21 @@ for (const entry of golden.cases) {
   });
 }
 
+test("a Fullsend trigger label matches the Fabric Python approval digest", () => {
+  const entry = golden.cases.find(({ name }) => name === "scenario-handedoff");
+  assert.ok(entry);
+  const rest = structuredClone(entry.rest);
+  rest[0].fields.labels.push("repo:demo", "repo:org/demo");
+  const snapshot = planSnapshot(rest, entry.team_field_id, entry.implementation_label);
+  assert.deepEqual(snapshot["RHCLOUD-3"].repo_labels, ["repo:demo"]);
+  // Captured by running ticket_plan_snapshot and ticket_plan_digest against
+  // the same fixture and labels at Fabric PR #254 head 5553946e057f.
+  assert.equal(
+    planDigest(snapshot),
+    "5e440ffc9d456355ff77c4e6e17525ef20e96d740e33c8f84a348798225b76c4",
+  );
+});
+
 test("normalized links contribute to the plan hash when they carry a relationship", () => {
   const byName = new Map(golden.cases.map((entry) => [entry.name, entry]));
   const noLinks = byName.get("description-null");

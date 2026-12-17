@@ -45,8 +45,13 @@ export async function runJiraTriagePreflight(
 
   const tasks = await ctx.memory.getTasks();
   const capacity = await ctx.memory.getCapacity();
-  const active = tasks.filter((task) => ACTIVE_TASK_STATUSES.includes(task.status ?? ""));
-  const paused = tasks.filter((task) => task.status === "paused");
+  // The shared getTasks listing excludes paused tasks (REHOR-289): they
+  // are fully gone from preflight output and return only through the
+  // actual unpause action/endpoint. The explicit status veto keeps the
+  // triage paused-free even if that ever changes.
+  const active = tasks.filter(
+    (task) => ACTIVE_TASK_STATUSES.includes(task.status ?? "") && task.status !== "paused",
+  );
   const done = tasks.filter((task) => task.status === "done");
 
   const lines: string[] = [`## Jira Triage (capacity ${capacity.active}/${capacity.max})`, ""];
@@ -57,9 +62,6 @@ export async function runJiraTriagePreflight(
       lines.push(
         `done pending archival: ${done.map((task) => task.external_key ?? "?").join(",")}`,
       );
-    }
-    if (paused.length > 0) {
-      lines.push(`paused: ${paused.map((task) => task.external_key ?? "?").join(",")}`);
     }
     ctx.state.set("jira", { feedback: 0, interrupted: 0 });
     return { status: "start", content: lines.join("\n") };
@@ -97,12 +99,6 @@ export async function runJiraTriagePreflight(
     lines.push("");
   }
 
-  if (paused.length > 0) {
-    const parts = paused.map(
-      (task) => `${task.external_key ?? "?"}:${String(task.paused_reason ?? "")}`,
-    );
-    lines.push(`PAUSED: ${parts.join(" | ")}`);
-  }
   if (done.length > 0) {
     lines.push(`DONE (archive?): ${done.map((task) => task.external_key ?? "?").join(",")}`);
   }

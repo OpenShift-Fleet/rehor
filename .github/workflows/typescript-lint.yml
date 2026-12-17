@@ -12,6 +12,7 @@ on:
     paths:
       - "dashboard/**"
       - "coordinator/**"
+      - "packages/memory-server/**"
       - "biome.json"
       - "Makefile"
       - ".pre-commit-config.yaml"

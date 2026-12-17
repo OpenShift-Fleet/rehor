@@ -3,6 +3,7 @@ import { definePreflight } from "../../core/registry.js";
 import type { PreflightExecutionResult } from "../../core/results.js";
 import { type BlockedRetry, createBlockedRetry } from "../../shared/blocked-retry.js";
 import {
+  FetchFailureError,
   FetchTracker,
   failureEvidenceLines,
   totalFetchFailureError,
@@ -11,8 +12,13 @@ import type { CommentRecord } from "../../shared/format.js";
 import { fmtComments, fmtTaskHeader, getTaskPrs, isBotAuthor } from "../../shared/format.js";
 import type { GhPrData, GitHubClient } from "../../shared/github.js";
 import { createGitHubClient } from "../../shared/github.js";
+import { httpExecutionDiagnostic } from "../../shared/http.js";
 import type { MemoryServerClient, MemoryTask } from "../../shared/memory-server.js";
 import { ACTIVE_TASK_STATUSES } from "../../shared/memory-server.js";
+import {
+  type PullRequestSnapshotWriter,
+  refreshPullRequestSnapshot,
+} from "../../shared/pull-request-snapshot.js";
 import type { ProjectReposMap } from "../../shared/repos.js";
 import { upstreamRepo } from "../../shared/repos.js";
 import type { PreflightRunContext, PreflightRunState } from "../../shared/run-context.js";
@@ -78,11 +84,27 @@ export const GH_PR_STATUS_INPUT = z
     feedback_bot_authors: z.array(z.string().trim().min(1)).min(1).optional(),
     /** Reoffer unchanged CI/conflicts on tasks with recorded blockers after this interval. */
     blocked_retry_minutes: z.number().int().positive().optional(),
+    /**
+     * Confined opt-in (requires `blocked_retry_minutes`): pace the reoffer
+     * fingerprint on the stable structured blocker identity instead of the
+     * blocker prose, so reworded blockers stay paced. Exact per-blocker
+     * identity requires blockers recorded as `{code, detail}` entries;
+     * text-only entries degrade to a count (a same-count replacement then
+     * waits for the bounded retry interval). Default false keeps the
+     * historical prose fingerprint — production parity for every other
+     * instance; wired only by the Fabric pr-label instance today.
+     */
+    blocked_retry_stable_identity: z.boolean().default(false),
   })
   .refine(
     ({ review_bot_author, review_bot_markers }) =>
       (review_bot_author === undefined) === (review_bot_markers === undefined),
     { message: "review_bot_author and review_bot_markers must be supplied together" },
+  )
+  .refine(
+    ({ blocked_retry_stable_identity, blocked_retry_minutes }) =>
+      !blocked_retry_stable_identity || blocked_retry_minutes !== undefined,
+    { message: "blocked_retry_stable_identity requires blocked_retry_minutes" },
   );
 
 export type GhPrStatusParams = z.infer<typeof GH_PR_STATUS_INPUT>;
@@ -131,6 +153,7 @@ export interface GhPrStatusDeps {
   readonly memory: MemoryServerClient;
   readonly state: PreflightRunState;
   readonly github: GitHubClient;
+  readonly writePullRequestSnapshot?: PullRequestSnapshotWriter;
   /** Instance repo map for bare repo-name resolution; defaults to empty. */
   readonly repos?: ProjectReposMap;
 }
@@ -161,12 +184,7 @@ export interface GhPrStatusOptions {
    * suppression) supply their own enricher; the shared failure-policy
    * trackers and formatting stay in this flow.
    */
-  readonly enrichTask?: (
-    task: MemoryTask,
-    github: GitHubClient,
-    repos: ProjectReposMap,
-    trackers: GhFetchTrackers,
-  ) => Promise<EnrichedGhTask | null>;
+  readonly enrichTask?: typeof enrichGh;
   /**
    * Override the addressed-CI rule for the CI-FAILING bucket. Unset keeps
    * the default {@link ciFailureNeedsSession}; a workflow that always
@@ -219,7 +237,13 @@ export async function enrichGh(
   github: GitHubClient,
   repos: ProjectReposMap,
   trackers: GhFetchTrackers,
-  blockedRetry?: BlockedRetry,
+  {
+    blockedRetry,
+    writePullRequestSnapshot,
+  }: {
+    blockedRetry?: BlockedRetry | undefined;
+    writePullRequestSnapshot?: PullRequestSnapshotWriter | undefined;
+  } = {},
 ): Promise<EnrichedGhTask | null> {
   const prsInfo = getTaskPrs(task, repos);
   const ghPrs = prsInfo.filter((pr) => (pr.host ?? "github") === "github");
@@ -255,6 +279,16 @@ export async function enrichGh(
     if (data === null) {
       continue;
     }
+    await refreshPullRequestSnapshot(writePullRequestSnapshot, task, {
+      host: "github",
+      repository: upstreamPath,
+      number: prNum,
+      url: data.url,
+      labels: data.labels,
+      title: data.title,
+      state: data.state,
+      isDraft: data.isDraft,
+    });
     const lastAddressed = typeof task.last_addressed === "string" ? task.last_addressed : "";
     const { state, issues } = classifyGh(data, lastAddressed);
     prResults.push({ repo: prRepo, num: prNum, host: "github", state, issues });
@@ -531,12 +565,13 @@ export async function runGhPrStatus(
     comments: new FetchTracker(),
   };
   const enrichedTasks: EnrichedGhTask[] = [];
-  const enrichTask =
-    options.enrichTask ??
-    ((task, github, repos, trackers) =>
-      enrichGh(task, github, repos, trackers, options.blockedRetry));
+  const enrichTask = options.enrichTask ?? enrichGh;
+  const enrichment = {
+    blockedRetry: options.blockedRetry,
+    writePullRequestSnapshot: deps.writePullRequestSnapshot,
+  };
   for (const task of active) {
-    const enriched = await enrichTask(task, deps.github, repos, trackers);
+    const enriched = await enrichTask(task, deps.github, repos, trackers, enrichment);
     if (enriched !== null) {
       enrichedTasks.push(enriched);
     }
@@ -564,6 +599,8 @@ export async function runGhPrStatus(
   if (commentOutage !== null) {
     throw commentOutage;
   }
+  const errorDetails = [...trackers.items.errorDetails, ...trackers.comments.errorDetails];
+  const partialErrors = errorDetails.length ? { errorDetails } : {};
 
   if (enrichedTasks.length === 0) {
     // Every attempted PR was either confirmed missing by the API (a
@@ -579,7 +616,7 @@ export async function runGhPrStatus(
       lines.push(...emptyRunFailures);
       lines.push("");
     }
-    return { status: "skip", content: lines.join("\n") };
+    return { status: "skip", content: lines.join("\n"), ...partialErrors };
   }
 
   const buckets = classifyBuckets(enrichedTasks, options);
@@ -630,7 +667,9 @@ export async function runGhPrStatus(
   if (actionable > 0) options.blockedRetry?.commit();
 
   const content = lines.join("\n");
-  return actionable > 0 ? { status: "start", content } : { status: "skip", content };
+  return actionable > 0
+    ? { status: "start", content, ...partialErrors }
+    : { status: "skip", content, ...partialErrors };
 }
 
 /**
@@ -662,6 +701,9 @@ export const ghPrStatus = definePreflight({
       return await runGhPrStatus(
         {
           memory: ctx.memory,
+          ...(ctx.writePullRequestSnapshot
+            ? { writePullRequestSnapshot: ctx.writePullRequestSnapshot }
+            : {}),
           state: ctx.state,
           github: createGitHubClient(
             typeof ctx.proxy === "string" ? { baseUrl: ctx.proxy } : ctx.proxy,
@@ -678,12 +720,19 @@ export const ghPrStatus = definePreflight({
             ctx.instanceId,
             "gh-pr-status",
             params.blocked_retry_minutes,
+            { stableBlockerIdentity: params.blocked_retry_stable_identity },
           ),
         },
       );
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      return { status: "error", content: `gh-pr-status: ${message}` };
+      const diagnostic = httpExecutionDiagnostic(error);
+      return {
+        status: "error",
+        content: `gh-pr-status: ${message}`,
+        ...(error instanceof FetchFailureError ? { errorDetails: error.errorDetails } : {}),
+        ...(diagnostic ? { logDiagnostic: diagnostic } : {}),
+      };
     }
   },
 });

@@ -484,6 +484,8 @@ test("run skips an unfetchable MR but keeps healthy ones", async () => {
   // The isolated 404 is recorded as evidence, not silently dropped.
   assert.match(result.content, /^### UNFETCHABLE \(1\)$/m);
   assert.match(result.content, /MR team\/gone-repo!7: HTTP 404/);
+  assert.equal(result.errorDetails.length, 1);
+  assert.match(result.errorDetails[0], /team\/gone-repo!7:.*not found/);
 });
 
 test("run errors when no MR could be fetched and the route answered 404", async () => {
@@ -669,6 +671,8 @@ test("run tolerates an isolated MR-notes failure and records it", async () => {
   assert.match(result.content, /^### MERGED \(2\)$/m);
   assert.match(result.content, /^### UNFETCHABLE \(1\)$/m);
   assert.match(result.content, /MR notes team\/gone-repo!7: HTTP 403/);
+  assert.equal(result.errorDetails.length, 1);
+  assert.match(result.errorDetails[0], /team\/gone-repo!7:.*denied/);
 });
 
 test("run errors when every fetched MR's notes fail (feedback would be erased)", async () => {

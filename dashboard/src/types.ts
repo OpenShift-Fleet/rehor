@@ -39,6 +39,8 @@ export interface Memory {
 
 export interface BotInstance {
   instance_id: string;
+  handle?: string;
+  jira_label?: string;
   state: "working" | "idle" | "error" | "sleep" | "unknown";
   message: string;
   external_key: string | null;
@@ -117,6 +119,7 @@ export interface EmbeddingPoint {
 
 export interface TaskCycleGroup {
   task_id: number | null;
+  source_type?: string | null;
   external_key: string | null;
   title: string | null;
   task_status: string | null;

@@ -14,7 +14,7 @@ import {
 } from "@patternfly/react-core";
 import { CircleIcon } from "@patternfly/react-icons";
 import { useCallback, useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { fetchInstances } from "../api";
 import { useDebouncedCallback } from "../hooks/useDebouncedCallback";
 import { useWS } from "../hooks/useWebSocket";
@@ -130,6 +130,14 @@ export default function Instances() {
                     >
                       {state === "sleep" ? "Bot hasn't checked in recently" : inst.message}
                     </Content>
+                    {inst.handle && (
+                      <Link
+                        to={`/i/${encodeURIComponent(inst.handle)}`}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {inst.handle}
+                      </Link>
+                    )}
                     <LabelGroup>
                       {displayKey(inst) && (
                         <Label
