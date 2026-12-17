@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { pyTruthy } from "../jira-common/shapes.js";
+import { stripCoordinatorUpdates } from "./coordinator-updates.js";
 import type { IssueDelegations } from "./delegated-implementation.js";
 import { mcpDescription, mcpSummaryText, pyScalarStr, simplifyLinks } from "./mcp.js";
 import { issueKey } from "./reads.js";
@@ -182,7 +183,9 @@ function ticketInputs(issue: RecordData, teamFieldId: string) {
     : field(issue, "issue_type");
   return {
     summary: mcpSummaryText(field(issue, "summary")).trim(),
-    description: descriptionText(mcpDescription(field(issue, "description"))),
+    description: stripCoordinatorUpdates(
+      descriptionText(mcpDescription(field(issue, "description"))),
+    ),
     priority: mcpPriorityName(field(issue, "priority")),
     issue_type: mcpIssueTypeName(issueType),
     team_id: teamId(issue, teamFieldId),
