@@ -20,7 +20,7 @@ import {
   pendingPlannerRequest,
 } from "./planner.js";
 import { createProjectReads, issueKey, readError } from "./reads.js";
-import { fullsendBatchProgress, readResolveSettings, readResolveWatermark, selectResolveComments, type ResolveSource } from "./resolve.js";
+import { builtinTriageVerdicts, fullsendBatchProgress, readResolveSettings, readResolveWatermark, selectResolveComments, type ResolveSource } from "./resolve.js";
 import {
   assertSnapshotField,
   COMPLETE,
@@ -1019,8 +1019,10 @@ export const fabricProjectState = definePreflight({
                          ...await reads.latestComments(source.key, 50) };
               })));
             }
-            const accountClasses: Record<string, "triage"> = {};
-            const fullsendAccount = ctx.instanceEnv.BOT_FULLSEND_JIRA_ACCOUNT_ID;
+            const accountClasses = { ...catalogData?.authorClasses };
+            const fullsendAccount = triageSettings.accountId || ctx.instanceEnv.BOT_FULLSEND_JIRA_ACCOUNT_ID;
+            if (fullsendAccount && !/^[A-Za-z0-9:_-]{1,128}$/.test(fullsendAccount))
+              throw new Error("Invalid Fullsend Jira account ID");
             if (fullsendAccount) accountClasses[fullsendAccount] = "triage";
             const selected = selectResolveComments(pages, watermark, runStartedAt, botId, accountClasses, resolveSettings.limits[4]);
             const fullsendBatches = fullsendBatchProgress(
@@ -1053,6 +1055,8 @@ export const fabricProjectState = definePreflight({
                 question_resolutions: Array.isArray(record(state?.plan)?.question_resolutions)
                   ? record(state?.plan)?.question_resolutions : [],
               } : {},
+              builtin_triage_verdicts: builtinTriageVerdicts(controlKey, comments, childKeys, runStartedAt),
+              fullsend_account_id: fullsendAccount || null,
               fullsend_batches: fullsendBatches,
               epic: resolverIssue(parentIssue, teamFieldId),
               children: epicChildren.map((issue) => resolverIssue(issue, teamFieldId)),

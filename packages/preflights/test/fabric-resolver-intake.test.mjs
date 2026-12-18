@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { fullsendBatchProgress, readResolveSettings, readResolveWatermark, selectResolveComments } from "../dist/preflights/fabric-project-state/resolve.js";
-import { triageCatalogSettings } from "../dist/preflights/fabric-project-state/catalog.js";
+import { builtinTriageVerdicts, fullsendBatchProgress, readResolveSettings, readResolveWatermark, selectResolveComments } from "../dist/preflights/fabric-project-state/resolve.js";
+import { catalogAuthorClasses, triageCatalogSettings } from "../dist/preflights/fabric-project-state/catalog.js";
 
 const comment = (id, minute, body, author = { accountId: "person", displayName: "Pat", accountType: "atlassian" }) => ({
   id: String(id), body, created: `2026-12-18T10:${String(minute).padStart(2, "0")}:00Z`, author,
@@ -14,14 +14,44 @@ const start = "2026-12-18T10:30:00Z";
 
 test("shared triage settings supply the completion label, output labels, and timeout", () => {
   const settings = triageCatalogSettings({ agents: { "fullsend-triage": {
-    completion_label: "my-triage-done", output_labels: ["my-triage-note"], timeout_hours: 12,
+    completion_label: "my-triage-done", output_labels: ["my-triage-note"], timeout_hours: 12, jira_account_id: "triage-bot",
   } } });
   assert.equal(settings.completionLabel, "my-triage-done");
   assert.equal(settings.timeoutHours, 12);
+  assert.equal(settings.accountId, "triage-bot");
   assert.ok(settings.outputLabels.includes("my-triage-note"));
   assert.throws(() => triageCatalogSettings({ agents: { "fullsend-triage": {
     completion_label: "dev-bot-unclarified",
   } } }), /invalid Fullsend/);
+});
+
+test("catalog Jira accounts distinguish triage and review bots", () => {
+  const catalog = { agents: {
+    triage: { role: "triage", jira_account_id: "triage-bot" },
+    review: { role: "reviewer", jira_account_ids: ["review-bot"] },
+    other: { role: "implementation", jira_account_id: "other-bot" },
+  } };
+  assert.deepEqual(catalogAuthorClasses(catalog), {
+    "triage-bot": "triage", "review-bot": "review", "other-bot": "other_bot",
+  });
+  catalog.agents.other.jira_account_id = "review-bot";
+  assert.throws(() => catalogAuthorClasses(catalog), /conflicting catalog roles/);
+});
+
+test("only authenticated built-in triage receipts supply verdicts", () => {
+  const receipt = (id, line, botAuthor = true) => ({ id: String(id), botAuthor,
+    body: `COORDINATOR: Coordinator update - Triage #1\n${line}\nCoordinator action: triage-45` });
+  const result = builtinTriageVerdicts("RHCLOUD-2", [
+    receipt(1, "[triage-verdict] RHCLOUD-7: clarify · Missing scope · Description"),
+    receipt(2, "[triage-verdict] RHCLOUD-7: close · obsolete: Remove it · Old ticket", false),
+    receipt(3, "[triage-verdict] RHCLOUD-7: ready · Clear scope · Ticket text"),
+    receipt(4, "[triage-verdict] RHCLOUD-8: close · unknown: Remove it · Old ticket"),
+  ], new Set(["RHCLOUD-7", "RHCLOUD-8"]));
+  assert.equal(result.length, 1);
+  assert.equal(result[0].verdict, "ready");
+  assert.equal(result[0].citation.comment_id, "3");
+  assert.equal(result[0].citation.ticket, "RHCLOUD-2");
+  assert.ok(result[0].receipt_body.includes(result[0].citation.quote));
 });
 
 test("resolver settings use the latest authenticated receipt for each setting", () => {
@@ -111,6 +141,7 @@ test("Fullsend completes a batch only after the queue command, result, and compl
   let batches = run("2026-12-18T10:30:00Z");
   assert.deepEqual(batches[0].tickets.map((ticket) => ticket.status), ["done", "in_progress"]);
   assert.equal(batches[0].complete, false);
+  assert.equal(run("2026-12-18T10:02:30Z")[0].tickets[0].status, "in_progress");
   batches = run("2026-12-19T10:30:00Z");
   assert.deepEqual(batches[0].tickets.map((ticket) => ticket.status), ["done", "timed_out"]);
   assert.equal(batches[0].complete, true);
@@ -132,4 +163,6 @@ test("Fullsend completes a batch only after the queue command, result, and compl
   assert.deepEqual(batches[0].tickets.map((ticket) => ticket.status), ["done", "timed_out"]);
   assert.deepEqual(fullsendBatchProgress("RHCLOUD-2", [{ ...receipt, botAuthor: false }], [first], {},
                                         "coordinator", "fullsend", "2026-12-18T10:30:00Z"), []);
+  assert.deepEqual(fullsendBatchProgress("RHCLOUD-2", [{ ...receipt, body: receipt.body + "\nCoordinator action: reply-99" }],
+                                        [first], {}, "coordinator", "fullsend", "2026-12-18T10:30:00Z"), []);
 });

@@ -131,7 +131,29 @@ function repositoryMap(catalog: unknown, catalogHostname: string): ProjectReposM
   return Object.fromEntries(repos);
 }
 
-export type TriageCatalogSettings = { completionLabel: string; outputLabels: string[]; timeoutHours: number };
+export type TriageCatalogSettings = { completionLabel: string; outputLabels: string[]; timeoutHours: number; accountId?: string };
+export type JiraAuthorClass = "triage" | "review" | "other_bot";
+
+export function catalogAuthorClasses(catalog: unknown): Record<string, JiraAuthorClass> {
+  const classes: Record<string, JiraAuthorClass> = {};
+  for (const entry of Object.values(record(record(catalog)?.agents) ?? {})) {
+    const agent = record(entry);
+    if (!agent) continue;
+    const accountId = agent.jira_account_id;
+    const accountIds = agent.jira_account_ids;
+    if (accountId == null && accountIds == null) continue;
+    const ids = [...(accountId == null ? [] : [accountId]), ...(Array.isArray(accountIds) ? accountIds : [])];
+    if ((accountIds != null && !Array.isArray(accountIds)) ||
+        ids.some((id) => typeof id !== "string" || !/^[A-Za-z0-9:_-]{1,128}$/.test(id)))
+      throw new Error("Shared catalog contains invalid Jira bot account IDs");
+    const kind: JiraAuthorClass = agent.role === "triage" ? "triage" : agent.role === "reviewer" ? "review" : "other_bot";
+    for (const id of ids as string[]) {
+      if (classes[id] && classes[id] !== kind) throw new Error("A Jira bot account has conflicting catalog roles");
+      classes[id] = kind;
+    }
+  }
+  return classes;
+}
 
 export function triageCatalogSettings(catalog: unknown): TriageCatalogSettings {
   const rawAgents = record(catalog)?.agents;
@@ -141,18 +163,24 @@ export function triageCatalogSettings(catalog: unknown): TriageCatalogSettings {
   const completionLabel = agent && Object.hasOwn(agent, "completion_label") ? agent.completion_label : "triaged";
   const outputLabels = agent && Object.hasOwn(agent, "output_labels") ? agent.output_labels : [];
   const timeoutHours = agent && Object.hasOwn(agent, "timeout_hours") ? agent.timeout_hours : 24;
+  const accountId = agent?.jira_account_id;
+  const accountIds = agent?.jira_account_ids;
   if ((rawAgents != null && !agents) || (rawAgent != null && !agent) || typeof completionLabel !== "string" || !/^[A-Za-z0-9:_-]+$/.test(completionLabel) ||
       !Array.isArray(outputLabels) || outputLabels.some((label) => typeof label !== "string" || !/^[A-Za-z0-9:_-]+$/.test(label)) ||
       completionLabel === "dev-bot-unclarified" || outputLabels.includes("dev-bot-unclarified") ||
+      (accountId != null && (typeof accountId !== "string" || !/^[A-Za-z0-9:_-]{1,128}$/.test(accountId))) ||
+      (accountIds != null && (!Array.isArray(accountIds) || accountIds.some((id) => typeof id !== "string" || !/^[A-Za-z0-9:_-]{1,128}$/.test(id)))) ||
       typeof timeoutHours !== "number" || !Number.isFinite(timeoutHours) || timeoutHours <= 0)
     throw new Error("Shared catalog contains invalid Fullsend completion settings");
-  return { completionLabel, outputLabels: [...new Set(["triaged", "dev-bot-triaged", completionLabel, ...outputLabels])], timeoutHours };
+  const account = typeof accountId === "string" ? accountId : Array.isArray(accountIds) ? accountIds[0] : undefined;
+  return { completionLabel, outputLabels: [...new Set(["triaged", "dev-bot-triaged", completionLabel, ...outputLabels])],
+           timeoutHours, ...(typeof account === "string" ? { accountId: account } : {}) };
 }
 
 export async function readCatalog(
   proxy: ProxyWiring,
   url: string,
-): Promise<{ repositories: ProjectReposMap; triage: TriageCatalogSettings }> {
+): Promise<{ repositories: ProjectReposMap; triage: TriageCatalogSettings; authorClasses: Record<string, JiraAuthorClass> }> {
   const location = catalogLocation(url);
   if (!location) throw new Error("Expected a GitLab shared agent catalog file URL");
   const { hostname, project, ref, file } = location;
@@ -181,7 +209,8 @@ export async function readCatalog(
   } catch {
     throw new Error("Shared agent catalog contains invalid YAML");
   }
-  return { repositories: repositoryMap(catalog, hostname), triage: triageCatalogSettings(catalog) };
+  return { repositories: repositoryMap(catalog, hostname), triage: triageCatalogSettings(catalog),
+           authorClasses: catalogAuthorClasses(catalog) };
 }
 
 export async function readCatalogRepositories(proxy: ProxyWiring, url: string): Promise<ProjectReposMap> {

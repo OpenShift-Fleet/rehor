@@ -11,6 +11,37 @@ export type ResolveSource = {
 
 export type ResolveWatermark = { time: string; last_ids: string[] };
 
+/** Restore the latest structured built-in verdict for each Epic child. */
+export function builtinTriageVerdicts(controlKey: string, comments: readonly CommentRecord[], childKeys: ReadonlySet<string>, startedAt?: string) {
+  const latest = new Map<string, RecordData>();
+  for (const comment of comments) {
+    if (comment.botAuthor !== true || !/^[1-9][0-9]*$/.test(comment.id)) continue;
+    if (startedAt && comment.created != null && instant(comment.created) > instant(startedAt)) continue;
+    const lines = comment.body.trim().split(/\r?\n/).map((line) => line.trim());
+    if (!/^Coordinator action: (?:triage-[1-9][0-9]*|auto-triage-[A-Za-z0-9-]+)$/.test(lines.at(-1) ?? "")) continue;
+    const parsed: { key: string; verdict: string; reason: string; evidence: string; line: string }[] = [];
+    const seen = new Set<string>();
+    let invalid = false;
+    for (const line of lines) {
+      if (!line.startsWith("[triage-verdict]")) continue;
+      const match = /^\[triage-verdict\] ([A-Z][A-Z0-9_]*-[1-9][0-9]*): (ready|clarify|split|close) · ([^·\r\n]+) · ([^·\r\n]+)$/.exec(line);
+      if (!match || seen.has(match[1]) || (match[2] === "close" && !/^(?:already_done|duplicate|obsolete): .+/.test(match[3]))) {
+        invalid = true;
+        break;
+      }
+      seen.add(match[1]);
+      if (childKeys.has(match[1])) parsed.push({ key: match[1], verdict: match[2], reason: match[3], evidence: match[4], line });
+    }
+    if (invalid) continue;
+    for (const item of parsed) latest.set(item.key, {
+      key: item.key, verdict: item.verdict, reason: item.reason, evidence: item.evidence, source: "builtin",
+      citation: { type: "comment", ticket: controlKey, comment_id: comment.id, quote: item.line.slice(0, 200) },
+      receipt_body: item.line, receipt_author: "Coordinator",
+    });
+  }
+  return [...latest.values()].sort((a, b) => String(a.key).localeCompare(String(b.key)));
+}
+
 /** Check Fullsend completion against the queue command, author, and label. */
 export function fullsendBatchProgress(
   controlKey: string,
@@ -30,8 +61,9 @@ export function fullsendBatchProgress(
   const batches = [];
   for (const receipt of controlComments) {
     if (receipt.botAuthor !== true) continue;
-    const lines = receipt.body.split(/\r?\n/).map((line) => line.trim());
-    const marker = lines.find((line) => /^Coordinator action: triage-batch-[1-9][0-9]*-[0-9a-f]{16}-done$/.test(line));
+    if (receipt.created != null && instant(receipt.created) > current) continue;
+    const lines = receipt.body.trim().split(/\r?\n/).map((line) => line.trim());
+    const marker = lines.at(-1);
     const match = marker && /^Coordinator action: triage-batch-([1-9][0-9]*)-([0-9a-f]{16})-done$/.exec(marker);
     const queuedLine = lines.find((line) => /^Queued in batch [1-9][0-9]* · /.test(line));
     if (!match || !queuedLine) continue;
@@ -44,6 +76,7 @@ export function fullsendBatchProgress(
       const issueHistory = issueComments(source.comments, ownAccountId);
       for (const comment of issueHistory) {
         if (comment.botAuthor !== true) continue;
+        if (instant(comment.created) > current) continue;
         const body = comment.body.trim()
           .replace(/\[([A-Z][A-Z0-9_]*-[1-9][0-9]*#[1-9][0-9]*)\]\([^\n)]+\)/g, "$1")
           .replace(/\\#/g, "#");
@@ -57,7 +90,7 @@ export function fullsendBatchProgress(
       if (!queuedAt) return { key, status: "not_queued", queued_at: null };
       const queued = instant(queuedAt);
       const result = Boolean(fullsendAccountId) && issueHistory.some((comment) =>
-        comment.authorId === fullsendAccountId && instant(comment.created) > queued,
+        comment.authorId === fullsendAccountId && instant(comment.created) > queued && instant(comment.created) <= current,
       );
       const status = result && (ticketLabels[key] ?? []).includes(completionLabel)
         ? "done"

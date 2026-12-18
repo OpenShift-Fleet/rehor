@@ -1009,6 +1009,7 @@ test("resolve includes verified Fullsend batch completion in its intake", async 
   const comments = [
     { ...make(20, "PLANNER: plan\nPlanner request: 12", bot, 0), created: "2026-12-17T09:00:00Z" },
     make(50, "COORDINATOR: Coordinator update - Triage batch progress #1\n\nQueued in batch 1 · RHCLOUD-3\n\nCoordinator action: triage-batch-45-0123456789abcdef-done", bot, 4),
+    make(51, "COORDINATOR: Coordinator update - Triage #2\n\n[triage-verdict] RHCLOUD-3: ready · Clear scope · Ticket text\n\nCoordinator action: triage-44", bot, 4),
     make(55, "/coord resolve", person, 5),
   ];
   const result = project(await run({
@@ -1024,6 +1025,7 @@ test("resolve includes verified Fullsend batch completion in its intake", async 
   }));
   assert.equal(result.resolve_intake.fullsend_batches[0].complete, true);
   assert.equal(result.resolve_intake.fullsend_batches[0].tickets[0].status, "done");
+  assert.equal(result.resolve_intake.builtin_triage_verdicts[0].citation.comment_id, "51");
 });
 
 test("a qualified Fullsend repo label leaves a new child ready for its planned repo", async () => {
