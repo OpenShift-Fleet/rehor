@@ -164,6 +164,69 @@
           "team_id": "team-1"
         }
       }
+    },
+    {
+      "digest": "3eadd7f1be8ba27ceb569c348896ac9c78867ab51068fd3fb3cc15ac7dc11650",
+      "issues": [
+        {
+          "fields": {
+            "assignee": null,
+            "customfield_10001": {
+              "id": "team-1"
+            },
+            "description": "Plain text",
+            "issuelinks": [],
+            "issuetype": {
+              "name": "Story"
+            },
+            "labels": [
+              "phase:01",
+              "dev-bot-unclarified",
+              "my-triage-done",
+              "my-triage-note"
+            ],
+            "parent": {
+              "key": "RHCLOUD-1"
+            },
+            "priority": {
+              "id": "3",
+              "name": "High"
+            },
+            "status": {
+              "name": "New"
+            },
+            "summary": "Shared summary",
+            "updated": "2026-11-23T12:00:00.000+0000"
+          },
+          "key": "RHCLOUD-7"
+        }
+      ],
+      "name": "custom-triage-labels",
+      "snapshot": {
+        "RHCLOUD-7": {
+          "assignee": "",
+          "blockers": [],
+          "description": "Plain text",
+          "issue_type": "Story",
+          "phase_labels": [
+            "phase:01"
+          ],
+          "planning_labels": [
+            "dev-bot-unclarified"
+          ],
+          "priority": "High",
+          "related": [],
+          "repo_labels": [],
+          "summary": "Shared summary",
+          "team_id": "team-1"
+        }
+      },
+      "triage_labels": [
+        "triaged",
+        "dev-bot-triaged",
+        "my-triage-done",
+        "my-triage-note"
+      ]
     }
   ],
   "implementation_label": "implementation-bot",

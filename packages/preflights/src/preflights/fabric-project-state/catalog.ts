@@ -131,10 +131,28 @@ function repositoryMap(catalog: unknown, catalogHostname: string): ProjectReposM
   return Object.fromEntries(repos);
 }
 
-export async function readCatalogRepositories(
+export type TriageCatalogSettings = { completionLabel: string; outputLabels: string[]; timeoutHours: number };
+
+export function triageCatalogSettings(catalog: unknown): TriageCatalogSettings {
+  const rawAgents = record(catalog)?.agents;
+  const agents = record(rawAgents);
+  const rawAgent = agents?.["fullsend-triage"];
+  const agent = record(rawAgent);
+  const completionLabel = agent && Object.hasOwn(agent, "completion_label") ? agent.completion_label : "triaged";
+  const outputLabels = agent && Object.hasOwn(agent, "output_labels") ? agent.output_labels : [];
+  const timeoutHours = agent && Object.hasOwn(agent, "timeout_hours") ? agent.timeout_hours : 24;
+  if ((rawAgents != null && !agents) || (rawAgent != null && !agent) || typeof completionLabel !== "string" || !/^[A-Za-z0-9:_-]+$/.test(completionLabel) ||
+      !Array.isArray(outputLabels) || outputLabels.some((label) => typeof label !== "string" || !/^[A-Za-z0-9:_-]+$/.test(label)) ||
+      completionLabel === "dev-bot-unclarified" || outputLabels.includes("dev-bot-unclarified") ||
+      typeof timeoutHours !== "number" || !Number.isFinite(timeoutHours) || timeoutHours <= 0)
+    throw new Error("Shared catalog contains invalid Fullsend completion settings");
+  return { completionLabel, outputLabels: [...new Set(["triaged", "dev-bot-triaged", completionLabel, ...outputLabels])], timeoutHours };
+}
+
+export async function readCatalog(
   proxy: ProxyWiring,
   url: string,
-): Promise<ProjectReposMap> {
+): Promise<{ repositories: ProjectReposMap; triage: TriageCatalogSettings }> {
   const location = catalogLocation(url);
   if (!location) throw new Error("Expected a GitLab shared agent catalog file URL");
   const { hostname, project, ref, file } = location;
@@ -163,5 +181,9 @@ export async function readCatalogRepositories(
   } catch {
     throw new Error("Shared agent catalog contains invalid YAML");
   }
-  return repositoryMap(catalog, hostname);
+  return { repositories: repositoryMap(catalog, hostname), triage: triageCatalogSettings(catalog) };
+}
+
+export async function readCatalogRepositories(proxy: ProxyWiring, url: string): Promise<ProjectReposMap> {
+  return (await readCatalog(proxy, url)).repositories;
 }

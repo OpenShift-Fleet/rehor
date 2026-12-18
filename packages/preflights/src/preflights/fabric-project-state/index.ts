@@ -3,10 +3,9 @@ import { definePreflight } from "../../core/registry.js";
 import { thrownMessage } from "../../core/results.js";
 import { createBlockedRetry } from "../../shared/blocked-retry.js";
 import { isPausedTask } from "../../shared/memory-server.js";
-import type { ProjectReposMap } from "../../shared/repos.js";
 import type { PreflightRunContext } from "../../shared/run-context.js";
 import { pyTruthy } from "../jira-common/shapes.js";
-import { catalogLocation, readCatalogRepositories } from "./catalog.js";
+import { catalogLocation, readCatalog, triageCatalogSettings } from "./catalog.js";
 import {
   type IssueDelegations,
   implementationReleased,
@@ -480,7 +479,7 @@ export const fabricProjectState = definePreflight({
     let operation = "initialize gateway reads";
     try {
       const reads = createProjectReads(ctx.proxy);
-      let catalogRepos: ProjectReposMap | undefined;
+      let catalogData: Awaited<ReturnType<typeof readCatalog>> | undefined;
       const { project, controlLabel, implementationLabel, teamFieldId } = params;
       const blockedRetry = createBlockedRetry(ctx.instanceId, id, params.blocked_retry_minutes);
       operation = "search Jira controls";
@@ -764,11 +763,12 @@ export const fabricProjectState = definePreflight({
           continue;
         }
 
-        if (params.repository_catalog && !catalogRepos) {
+        if (params.repository_catalog && !catalogData) {
           operation = "read shared repository catalog";
-          catalogRepos = await readCatalogRepositories(ctx.proxy, params.repository_catalog);
+          catalogData = await readCatalog(ctx.proxy, params.repository_catalog);
         }
-        const repoMap = catalogRepos ?? ctx.repos;
+        const repoMap = catalogData?.repositories ?? ctx.repos;
+        const triageSettings = catalogData?.triage ?? triageCatalogSettings(undefined);
         if (!Object.keys(repoMap).length) throw new Error("Project repository map is unavailable");
         operation = `read Jira parent and children for ${controlKey}`;
         issueKey(parent);
@@ -901,6 +901,7 @@ export const fabricProjectState = definePreflight({
           teamFieldId,
           implementationLabel,
           delegated,
+          triageSettings.outputLabels,
         );
         const plan_snapshot_hash = planDigest(plan_snapshot);
         const previousPlanSnapshot = record(metadata?.plan_snapshot);
@@ -931,7 +932,7 @@ export const fabricProjectState = definePreflight({
                 ),
               )
             : previousPlanSnapshot;
-        const ticket_changes = planChanges(previousScope, plan_snapshot, implementationLabel);
+        const ticket_changes = planChanges(previousScope, plan_snapshot, implementationLabel, triageSettings.outputLabels);
         const plan_approval_pending = pyTruthy(metadata?.pending_plan_approval);
         const approved = metadata?.approved_plan_snapshot_hash;
         if (approved != null && typeof approved !== "string")
@@ -1025,8 +1026,7 @@ export const fabricProjectState = definePreflight({
             const fullsendBatches = fullsendBatchProgress(
               controlKey, comments, pages, Object.fromEntries(epicChildren.map((issue) => [issueKey(issue), labels(issue)])),
               botId, fullsendAccount, runStartedAt,
-              ctx.instanceEnv.BOT_FULLSEND_TRIAGE_COMPLETION_LABEL || "triaged",
-              Number(ctx.instanceEnv.BOT_FULLSEND_TRIAGE_TIMEOUT_HOURS || "24"),
+              triageSettings.completionLabel, triageSettings.timeoutHours,
             );
             const externalStatuses: Record<string, string> = {};
             for (const key of sorted(externalKeys)) {

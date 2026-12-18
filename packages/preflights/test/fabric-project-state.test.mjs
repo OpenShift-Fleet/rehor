@@ -437,6 +437,18 @@ test("the preflight rejects duplicate repository definitions in shared catalog Y
   );
 });
 
+test("preflight excludes shared catalog triage labels but keeps the parking label", async () => {
+  const child = ticket(3, { labels: ["phase:01", "my-triage-done", "my-triage-note", "dev-bot-unclarified"] });
+  const catalog = { repositories: repos, agents: { "fullsend-triage": {
+    completion_label: "my-triage-done", output_labels: ["my-triage-note"], timeout_hours: 12,
+  } } };
+  const result = project(await run({
+    children: [child], repos: {}, catalog, tasks: [task("previous-snapshot")],
+    params: { repository_catalog: "https://gitlab.example/example-org/test-catalog/-/blob/main/config/agents.yaml" },
+  }));
+  assert.deepEqual(result.plan_snapshot[child.key].planning_labels, ["dev-bot-unclarified"]);
+});
+
 test("preflight tracks a Framework-owned Chrome ticket using the shared catalog and an empty local map", async (t) => {
   const delegation = { agent: "framework-config", team_id: "framework-team", label: "hcc-ai-bot" };
   const chrome = ticket(3, {

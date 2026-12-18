@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { fullsendBatchProgress, readResolveSettings, readResolveWatermark, selectResolveComments } from "../dist/preflights/fabric-project-state/resolve.js";
+import { triageCatalogSettings } from "../dist/preflights/fabric-project-state/catalog.js";
 
 const comment = (id, minute, body, author = { accountId: "person", displayName: "Pat", accountType: "atlassian" }) => ({
   id: String(id), body, created: `2026-12-18T10:${String(minute).padStart(2, "0")}:00Z`, author,
@@ -10,6 +11,18 @@ const source = (key, kind, priority, limit, comments, total = comments.length) =
 });
 const watermark = { time: "2026-12-18T10:00:00Z", last_ids: ["1"] };
 const start = "2026-12-18T10:30:00Z";
+
+test("shared triage settings supply the completion label, output labels, and timeout", () => {
+  const settings = triageCatalogSettings({ agents: { "fullsend-triage": {
+    completion_label: "my-triage-done", output_labels: ["my-triage-note"], timeout_hours: 12,
+  } } });
+  assert.equal(settings.completionLabel, "my-triage-done");
+  assert.equal(settings.timeoutHours, 12);
+  assert.ok(settings.outputLabels.includes("my-triage-note"));
+  assert.throws(() => triageCatalogSettings({ agents: { "fullsend-triage": {
+    completion_label: "dev-bot-unclarified",
+  } } }), /invalid Fullsend/);
+});
 
 test("resolver settings use the latest authenticated receipt for each setting", () => {
   const receipt = (request, values, botAuthor = true) => ({
@@ -114,6 +127,9 @@ test("Fullsend completes a batch only after the queue command, result, and compl
                                  "coordinator", "fullsend", "2026-12-18T10:30:00Z");
   assert.equal(batches[0].tickets[0].status, "done");
   assert.equal(batches[0].tickets[0].queued_at, "2026-12-18T10:02:00Z");
+  batches = fullsendBatchProgress("RHCLOUD-2", [receipt], [first, second], { "RHCLOUD-7": ["my-triage-done"] },
+                                 "coordinator", "fullsend", "2026-12-18T22:30:00Z", "my-triage-done", 12);
+  assert.deepEqual(batches[0].tickets.map((ticket) => ticket.status), ["done", "timed_out"]);
   assert.deepEqual(fullsendBatchProgress("RHCLOUD-2", [{ ...receipt, botAuthor: false }], [first], {},
                                         "coordinator", "fullsend", "2026-12-18T10:30:00Z"), []);
 });

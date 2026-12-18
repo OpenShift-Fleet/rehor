@@ -120,6 +120,7 @@ export function planSnapshot(
   teamFieldId: string,
   implementationLabel: string,
   delegations?: IssueDelegations,
+  triageLabels: readonly string[] = ["triaged", "dev-bot-triaged"],
 ): Record<string, RecordData> {
   const snapshot: Record<string, RecordData> = {};
   const byKey = new Map(children.map((issue) => [issueKey(issue), issue]));
@@ -146,8 +147,7 @@ export function planSnapshot(
             !label.startsWith("repo:") &&
             !label.startsWith("dev-bot-coordinator:") &&
             !PLANNER_OUTPUT_LABELS.has(label) &&
-            label !== "triaged" &&
-            label !== "dev-bot-triaged" &&
+            !triageLabels.includes(label) &&
             !label.startsWith("plan-ticket:") &&
             label !== implementationLabel &&
             label !== delegatedLabel,
@@ -224,6 +224,7 @@ function legacyPlanningLabelsOnly(
   before: RecordData,
   after: RecordData,
   implementationLabel: string,
+  triageLabels: readonly string[],
 ): boolean {
   const oldLabels = before.planning_labels;
   const newLabels = after.planning_labels;
@@ -232,7 +233,7 @@ function legacyPlanningLabelsOnly(
     if (items.some((item) => typeof item !== "string"))
       throw new Error("Invalid stored planning labels");
     return sorted(items.filter((label): label is string =>
-      label !== implementationLabel && label !== "triaged" && label !== "dev-bot-triaged"));
+      typeof label === "string" && label !== implementationLabel && !triageLabels.includes(label)));
   };
   const oldUser = userLabels(oldLabels);
   const newUser = userLabels(newLabels);
@@ -245,6 +246,7 @@ export function planChanges(
   previous: unknown,
   current: Record<string, RecordData>,
   implementationLabel: string,
+  triageLabels: readonly string[] = ["triaged", "dev-bot-triaged"],
 ) {
   const old = record(previous);
   if (!old) return { baseline_missing: true, added: [], removed: [], changed: [] };
@@ -268,7 +270,7 @@ export function planChanges(
       const next = after[field] ?? null;
       if (pythonJson(prior) !== pythonJson(next)) fields[field] = { before: prior, after: next };
     }
-    if (legacyPlanningLabelsOnly(before, after, implementationLabel)) delete fields.planning_labels;
+    if (legacyPlanningLabelsOnly(before, after, implementationLabel, triageLabels)) delete fields.planning_labels;
     return Object.keys(fields).length ? [{ key, fields }] : [];
   });
   return { baseline_missing: false, added, removed, changed };
