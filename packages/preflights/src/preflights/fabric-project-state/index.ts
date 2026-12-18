@@ -807,7 +807,8 @@ export const fabricProjectState = definePreflight({
           children.map((issue) => [issueKey(issue), issueDelegation(issue, teamFieldId, repoMap)]),
         );
         const excluded = new Set(
-          planner_plan.current && !planner_plan.questions?.length
+          planner_plan.current &&
+            !planner_plan.questions?.some((question) => record(question)?.scope !== "tickets")
             ? planner_plan.excluded_ticket_keys
             : [],
         );
