@@ -15,6 +15,7 @@ import {
   HUMAN_ONLY,
   isPlanningTicket,
   isPlanRepoLabel,
+  isStartedAgentWork,
   keyOf,
   labels,
   parentKey,
@@ -60,6 +61,7 @@ export type PlannerPlan = {
   comment_id: string | null;
   assignments: RecordData;
   current: boolean;
+  applied?: boolean;
   input_snapshot_hash: unknown;
   current_snapshot_hash: string;
   plan_version?: unknown;
@@ -311,6 +313,10 @@ export function currentPlannerPlan(
       continue;
     }
     const normalized = { ...source };
+    const issue = originalByKey.get(key);
+    if (applied && issue && isStartedAgentWork(issue, record(assignments[key]))) {
+      normalized.assignee = live.assignee;
+    }
     if (planned && (planned.action === "refine" || planned.action === "split")) {
       if (typeof planned.summary === "string") normalized.summary = planned.summary.trim();
       if (typeof planned.description === "string") {
@@ -448,6 +454,7 @@ export function currentPlannerPlan(
     comment_id: state.published_comment_id,
     assignments: mappedAssignments,
     current: valid,
+    ...(applied ? { applied: true } : {}),
     input_snapshot_hash: state.input_snapshot_hash,
     current_snapshot_hash: state.input_snapshot_hash,
     plan_version: state.plan_version,
