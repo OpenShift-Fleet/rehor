@@ -21,6 +21,7 @@ import {
   pendingPlannerRequest,
 } from "./planner.js";
 import { createProjectReads, issueKey, readError } from "./reads.js";
+import { readResolveSettings, readResolveWatermark, selectResolveComments, type ResolveSource } from "./resolve.js";
 import {
   assertSnapshotField,
   COMPLETE,
@@ -111,11 +112,17 @@ function isResolveRequest(body: string): boolean {
   return /^\/coord[ \t]+resolve(?:[ \t]+[A-Z][A-Z0-9_]*-[1-9][0-9]*[ \t]+all)?$/i.test(first);
 }
 
-function boundedCommentBody(body: string): string {
-  const bytes = Buffer.from(body, "utf8");
-  return bytes.length <= 4096
-    ? body
-    : `${bytes.subarray(0, 4096).toString("utf8")}\n[Comment truncated]`;
+function resolverIssue(issue: RecordData, teamFieldId: string) {
+  const description = descriptionText(mcpDescription(field(issue, "description")));
+  return {
+    key: issueKey(issue),
+    summary: mcpSummaryText(field(issue, "summary")),
+    description: description.length <= 2048 ? description : `${description.slice(0, 2048)}\n[Description truncated]`,
+    status: statusName(issue),
+    team_id: teamId(issue, teamFieldId),
+    labels: field(issue, "labels") == null ? [] : labels(issue),
+    blockers: linkedIssues(issue).blockers,
+  };
 }
 
 type PlanRoute =
@@ -467,6 +474,7 @@ export const fabricProjectState = definePreflight({
   id,
   input,
   async run(ctx: PreflightRunContext, params) {
+    const runStartedAt = new Date().toISOString();
     if (!ctx.proxy)
       return { status: "error", content: `${id}: Jira/GitHub proxy route is not wired` };
     let operation = "initialize gateway reads";
@@ -957,25 +965,91 @@ export const fabricProjectState = definePreflight({
           (!params.placement_required && !assessment.state) ||
           planner_reinitialization_required
         ) {
+          let resolveIntake: RecordData | undefined;
           let resolveEpicComments: RecordData | undefined;
-          if (newComments.some((comment) => isResolveRequest(comment.body))) {
-            const startedAt = new Date().toISOString();
-            operation = `read latest Epic comments for ${parent}`;
-            const latest = await reads.latestComments(parent, 50);
-            const converted = issueComments(latest.comments, botId);
+          const resolveRequest = [...newComments].reverse().find((comment) => isResolveRequest(comment.body));
+          if (resolveRequest && botId) {
+            const state = record(plannerDocument?.data);
+            const resolveSettings = readResolveSettings(comments);
+            const published = typeof state?.published_comment_id === "string" ? state.published_comment_id : undefined;
+            const watermark = readResolveWatermark(comments, published);
+            const firstLine = (resolveRequest.body.trim().split(/\r?\n/)[0] ?? "").replace(/^coordinator:[ \t]*/i, "");
+            const target = /^\/coord[ \t]+resolve[ \t]+([A-Z][A-Z0-9_]*-[1-9][0-9]*)[ \t]+all$/i.exec(firstLine)?.[1]?.toUpperCase();
+            const questionKeys = new Set<string>();
+            for (const value of planner_plan.questions ?? []) {
+              const question = record(value);
+              if (Array.isArray(question?.ticket_ids))
+                for (const key of question.ticket_ids) if (typeof key === "string" && /^[A-Z][A-Z0-9_]*-[1-9][0-9]*$/.test(key) && !/^(?:P|Q)-/.test(key)) questionKeys.add(key);
+              if (typeof question?.question === "string")
+                for (const key of question.question.match(/\b[A-Z][A-Z0-9_]*-[1-9][0-9]*\b/g) ?? []) if (!/^(?:P|Q)-/.test(key)) questionKeys.add(key);
+            }
+            const childKeys = new Set(epicChildren.map(issueKey));
+            const planKeys = new Set((planner_plan.tickets ?? []).map((ticket) => String(ticket.id ?? "")));
+            for (const key of Object.keys(planner_plan.assignments)) planKeys.add(key);
+            const externalKeys = new Set([...questionKeys].filter((key) => !childKeys.has(key) && key !== controlKey && key !== parent));
+            for (const child of epicChildren)
+              if (planKeys.has(issueKey(child)))
+                for (const key of linkedIssues(child).blockers) if (!childKeys.has(key) && key !== controlKey && key !== parent) externalKeys.add(key);
+            const requested = [
+              { key: controlKey, kind: "control" as const, priority: 0, limit: resolveSettings.limits[0] },
+              { key: parent, kind: "epic" as const, priority: 1, limit: resolveSettings.limits[1] },
+              ...epicChildren.map((child) => ({
+                key: issueKey(child), kind: "child" as const,
+                priority: questionKeys.has(issueKey(child)) ? 2 : labels(child).includes("dev-bot-unclarified") ? 3 : 5,
+                limit: resolveSettings.limits[2],
+              })),
+              ...sorted(externalKeys).map((key) => ({ key, kind: "external" as const, priority: 4, limit: resolveSettings.limits[3] })),
+            ];
+            if (target && !requested.some((source) => source.key === target))
+              throw new Error(`${target} is outside the resolver's Jira scope`);
+            const pages: ResolveSource[] = [];
+            for (let offset = 0; offset < requested.length; offset += 6) {
+              operation = `read resolver comments for ${controlKey}`;
+              pages.push(...await Promise.all(requested.slice(offset, offset + 6).map(async (source) => {
+                // The Epic is deliberately bounded to its latest 50 comments.
+                // Other sources must be complete so that limits and skipped
+                // counts are calculated against all new comments.
+                if (source.kind !== "epic") {
+                  const all = await reads.comments(source.key);
+                  return { ...source, limit: source.key === target ? Number.MAX_SAFE_INTEGER : source.limit,
+                           comments: all, total: all.length };
+                }
+                return { ...source, limit: source.key === target ? 50 : source.limit,
+                         ...await reads.latestComments(source.key, 50) };
+              })));
+            }
+            const accountClasses: Record<string, "triage"> = {};
+            const fullsendAccount = ctx.instanceEnv.BOT_FULLSEND_JIRA_ACCOUNT_ID;
+            if (fullsendAccount) accountClasses[fullsendAccount] = "triage";
+            const selected = selectResolveComments(pages, watermark, runStartedAt, botId, accountClasses, resolveSettings.limits[4]);
+            const externalStatuses: Record<string, string> = {};
+            for (const key of sorted(externalKeys)) {
+              operation = `read resolver blocker ${key}`;
+              const issue = await reads.issue(key, ["status"]);
+              requireFields(issue, ["status"]);
+              const status = statusName(issue).trim();
+              if (!status) throw new Error(`Missing Jira status for resolver issue ${key}`);
+              externalStatuses[key] = status;
+            }
+            const epicPage = pages.find((source) => source.kind === "epic");
             resolveEpicComments = {
-              ticket: parent,
-              started_at: startedAt,
-              total: latest.total,
-              comments: converted.map((comment, index) => {
-                const author = record(latest.comments[index]?.author);
-                return {
-                  ...comment,
-                  body: boundedCommentBody(comment.body),
-                  author_name: typeof author?.displayName === "string" ? author.displayName : "",
-                  author_type: typeof author?.accountType === "string" ? author.accountType : "",
-                };
-              }),
+              ticket: parent, started_at: runStartedAt, total: epicPage?.total ?? 0,
+              comments: selected.comments.filter((comment) => comment.ticket === parent).map((comment) => ({
+                id: comment.comment_id, body: comment.body, created: comment.created,
+                authorId: comment.author_id, author_name: comment.author, author_type: comment.author_class,
+              })),
+            };
+            resolveIntake = {
+              request_comment_id: resolveRequest.id, started_at: runStartedAt, watermark, settings: resolveSettings,
+              plan_details: planner_plan.comment_id === state?.published_comment_id ? {
+                criteria: Array.isArray(record(state?.plan)?.criteria) ? record(state?.plan)?.criteria : [],
+                parking: Array.isArray(record(state?.plan)?.parking) ? record(state?.plan)?.parking : [],
+                question_resolutions: Array.isArray(record(state?.plan)?.question_resolutions)
+                  ? record(state?.plan)?.question_resolutions : [],
+              } : {},
+              epic: resolverIssue(parentIssue, teamFieldId),
+              children: epicChildren.map((issue) => resolverIssue(issue, teamFieldId)),
+              external_statuses: externalStatuses, ...selected,
             };
           }
           projects.push({
@@ -995,6 +1069,7 @@ export const fabricProjectState = definePreflight({
             first_run: !previous,
             new_comments: newComments,
             ...(resolveEpicComments ? { resolve_epic_comments: resolveEpicComments } : {}),
+            ...(resolveIntake ? { resolve_intake: resolveIntake } : {}),
             open_pull_requests: pullRequests.tickets,
             github_pr_errors: pullRequests.errors,
             ...assessment,

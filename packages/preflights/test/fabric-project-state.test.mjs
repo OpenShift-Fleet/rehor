@@ -256,6 +256,10 @@ async function run(options = {}) {
             : jiraResponse({ accountId: "authenticated-bot" });
         if (pathname.endsWith(`/issue/${control.key}/comment`)) {
           const startAt = Number(searchParams.get("startAt"));
+          if (searchParams.get("orderBy") === "-created") {
+            assert.equal(searchParams.get("maxResults"), "50");
+            return jiraResponse({ comments: [...comments].reverse().slice(0, 50), total: comments.length, startAt: 0 });
+          }
           return jiraResponse(
             options.truncateComments
               ? { comments: [], total: 1, startAt }
@@ -272,6 +276,14 @@ async function run(options = {}) {
           assert.equal(searchParams.get("orderBy"), "-created");
           assert.ok(options.epicComments, "unexpected Epic comment read");
           return jiraResponse({ comments: options.epicComments, total: 130, startAt: 0 });
+        }
+        const childComment = /\/issue\/(RHCLOUD-[1-9][0-9]*)\/comment$/.exec(pathname);
+        if (childComment) {
+          const list = options.issueComments?.[childComment[1]] ?? [];
+          const startAt = Number(searchParams.get("startAt"));
+          const pageSize = Number(searchParams.get("maxResults"));
+          assert.equal(searchParams.get("orderBy"), "created");
+          return jiraResponse({ comments: list.slice(startAt, startAt + pageSize), total: list.length, startAt });
         }
         if (pathname.endsWith(`/issue/${control.key}`)) return jiraResponse(controlIssue);
         if (pathname.endsWith(`/issue/${parentKey}`)) return jiraResponse(options.parent ?? parent);
@@ -863,7 +875,7 @@ test("resolve receives at most the latest 50 Epic comments", async () => {
   const epicComments = Array.from({ length: 50 }, (_, index) => ({
     id: String(130 - index),
     body: index === 0 ? "x".repeat(5000) : `comment ${130 - index}`,
-    created: `2026-12-18T10:${String(59 - index).padStart(2, "0")}:00Z`,
+    created: `2026-12-17T10:${String(59 - index).padStart(2, "0")}:00Z`,
     author: { accountId: "human-user", displayName: "Jira User", accountType: "atlassian" },
   }));
   const result = project(
@@ -911,6 +923,67 @@ test("resolve fails when the latest Epic comment page is incomplete", async () =
   });
   assert.equal(result.status, "error");
   assert.match(result.content, /Invalid latest Jira comment page/);
+});
+
+test("resolve collects Epic, children, parked work, and external blocker comments", async () => {
+  const first = ticket(3, {
+    labels: ["repo:demo", "phase:01"],
+    issuelinks: [{ type: { name: "Blocks" }, inwardIssue: { key: "RHCLOUD-900" } }],
+  });
+  const parked = ticket(4, { labels: ["repo:demo", "dev-bot-unclarified"] });
+  const complete = ticket(5, { status: { name: "Done" }, labels: ["repo:demo", "phase:01"] });
+  const document = plannerTaskDocument([first, parked, complete]);
+  document.data.plan.questions = [{ id: "Q-1", question: "What happened on RHCLOUD-900?", ticket_ids: [first.key] }];
+  document.data.plan.parking = [{ key: parked.key, reasons: [{ type: "manual", reason: "Waiting" }] }];
+  const author = { accountId: "person", displayName: "Pat", accountType: "atlassian" };
+  const makeComment = (id, body) => ({ id: String(id), body, author, created: "2026-12-17T10:00:00Z" });
+  const comments = [
+    { id: "20", body: "PLANNER: plan\nPlanner request: 12", author: { accountId: "authenticated-bot" }, created: "2026-12-17T09:00:00Z" },
+    { id: "43", body: "/coord resolve", author, created: "2026-12-17T11:00:00Z" },
+  ];
+  const result = project(await run({
+    children: [first, parked, complete], comments,
+    tasks: [task("previous-snapshot")],
+    instanceEnv: { BOT_FULLSEND_JIRA_ACCOUNT_ID: "fullsend-account" },
+    taskDocuments: { [control.key]: document },
+    epicComments: Array.from({ length: 50 }, (_, index) => makeComment(200 + index, "Epic input")),
+    issueComments: {
+      [first.key]: [makeComment(301, "Question Q-1")],
+      [parked.key]: [{ ...makeComment(302, "Parked input"), author: { accountId: "fullsend-account", displayName: "Fullsend", accountType: "atlassian" } }],
+      [complete.key]: [makeComment(303, "Completed work")],
+      "RHCLOUD-900": [makeComment(304, "External blocker")],
+    },
+    externalIssues: { "RHCLOUD-900": ticket(900, { status: { name: "In Progress" } }) },
+  }));
+  const intake = result.resolve_intake;
+  const ids = new Set(intake.comments.map((item) => item.comment_id));
+  assert.ok(["301", "302", "303", "304"].every((id) => ids.has(id)), JSON.stringify([...ids]));
+  assert.equal(intake.comments.find((item) => item.comment_id === "302").author_class, "triage");
+  assert.equal(intake.external_statuses["RHCLOUD-900"], "In Progress");
+  assert.equal(intake.watermark.time, "2026-12-17T09:00:00Z");
+  assert.ok(!ids.has("43"));
+});
+
+test("resolve counts all new child comments while limiting the Epic to 50", async () => {
+  const child = ticket(3);
+  const author = { accountId: "person", displayName: "Pat", accountType: "atlassian" };
+  const makeComment = (id) => ({ id: String(id), body: `Comment ${id}`, author, created: "2026-12-17T10:00:00Z" });
+  const result = project(await run({
+    children: [child], tasks: [task("previous-snapshot")],
+    taskDocuments: { [control.key]: plannerTaskDocument([child]) },
+    comments: [
+      { ...makeComment(20), body: "PLANNER: plan\nPlanner request: 12", author: { accountId: "authenticated-bot" }, created: "2026-12-17T09:00:00Z" },
+      { ...makeComment(43), body: "/coord resolve" },
+    ],
+    epicComments: Array.from({ length: 50 }, (_, index) => makeComment(200 + index)),
+    issueComments: { [child.key]: Array.from({ length: 75 }, (_, index) => makeComment(300 + index)) },
+  }));
+  const counts = result.resolve_intake.counts.find((item) => item.ticket === child.key);
+  assert.equal(counts.new_in_page, 75);
+  assert.equal(counts.processed, 10);
+  assert.equal(counts.skipped_in_page, 65);
+  assert.equal(counts.older_unchecked, false);
+  assert.equal(result.resolve_intake.counts.find((item) => item.kind === "epic").older_unchecked, true);
 });
 
 test("a qualified Fullsend repo label leaves a new child ready for its planned repo", async () => {
