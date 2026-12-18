@@ -21,7 +21,7 @@ import {
   pendingPlannerRequest,
 } from "./planner.js";
 import { createProjectReads, issueKey, readError } from "./reads.js";
-import { readResolveSettings, readResolveWatermark, selectResolveComments, type ResolveSource } from "./resolve.js";
+import { fullsendBatchProgress, readResolveSettings, readResolveWatermark, selectResolveComments, type ResolveSource } from "./resolve.js";
 import {
   assertSnapshotField,
   COMPLETE,
@@ -1022,6 +1022,12 @@ export const fabricProjectState = definePreflight({
             const fullsendAccount = ctx.instanceEnv.BOT_FULLSEND_JIRA_ACCOUNT_ID;
             if (fullsendAccount) accountClasses[fullsendAccount] = "triage";
             const selected = selectResolveComments(pages, watermark, runStartedAt, botId, accountClasses, resolveSettings.limits[4]);
+            const fullsendBatches = fullsendBatchProgress(
+              controlKey, comments, pages, Object.fromEntries(epicChildren.map((issue) => [issueKey(issue), labels(issue)])),
+              botId, fullsendAccount, runStartedAt,
+              ctx.instanceEnv.BOT_FULLSEND_TRIAGE_COMPLETION_LABEL || "triaged",
+              Number(ctx.instanceEnv.BOT_FULLSEND_TRIAGE_TIMEOUT_HOURS || "24"),
+            );
             const externalStatuses: Record<string, string> = {};
             for (const key of sorted(externalKeys)) {
               operation = `read resolver blocker ${key}`;
@@ -1047,6 +1053,7 @@ export const fabricProjectState = definePreflight({
                 question_resolutions: Array.isArray(record(state?.plan)?.question_resolutions)
                   ? record(state?.plan)?.question_resolutions : [],
               } : {},
+              fullsend_batches: fullsendBatches,
               epic: resolverIssue(parentIssue, teamFieldId),
               children: epicChildren.map((issue) => resolverIssue(issue, teamFieldId)),
               external_statuses: externalStatuses, ...selected,

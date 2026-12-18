@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readResolveSettings, readResolveWatermark, selectResolveComments } from "../dist/preflights/fabric-project-state/resolve.js";
+import { fullsendBatchProgress, readResolveSettings, readResolveWatermark, selectResolveComments } from "../dist/preflights/fabric-project-state/resolve.js";
 
 const comment = (id, minute, body, author = { accountId: "person", displayName: "Pat", accountType: "atlassian" }) => ({
   id: String(id), body, created: `2026-12-18T10:${String(minute).padStart(2, "0")}:00Z`, author,
@@ -78,4 +78,42 @@ test("resolver marks older comments as unchecked and truncates long bodies", () 
   ], watermark, start, "coordinator");
   assert.equal(result.counts[0].older_unchecked, true);
   assert.match(result.comments[0].body, /\[Comment truncated\]$/);
+});
+
+test("Fullsend completes a batch only after the queue command, result, and completion label", () => {
+  const bot = { accountId: "coordinator", displayName: "Coordinator", accountType: "app" };
+  const fullsend = { accountId: "fullsend", displayName: "Fullsend", accountType: "app" };
+  const receipt = { botAuthor: true, body: "COORDINATOR: Coordinator update - Triage batch progress #1\n\nQueued in batch 1 · RHCLOUD-7, RHCLOUD-8\n\nCoordinator action: triage-batch-45-0123456789abcdef-done" };
+  const first = source("RHCLOUD-7", "child", 5, 10, [
+    comment(1, 1, "Coordinator triage request: RHCLOUD-2#45 /fs-triage", bot),
+    comment(2, 2, "/fs-triage", bot),
+    comment(3, 3, "Triage completed", fullsend),
+  ]);
+  const second = source("RHCLOUD-8", "child", 5, 10, [
+    comment(4, 1, "Coordinator triage request: [RHCLOUD-2#45](https://jira.example/item) /fs-triage", bot),
+    comment(5, 2, "/fs-triage", bot),
+  ]);
+  const run = (time, labels = { "RHCLOUD-7": ["triaged"], "RHCLOUD-8": [] }, account = "fullsend") =>
+    fullsendBatchProgress("RHCLOUD-2", [receipt], [first, second], labels, "coordinator", account, time);
+  let batches = run("2026-12-18T10:30:00Z");
+  assert.deepEqual(batches[0].tickets.map((ticket) => ticket.status), ["done", "in_progress"]);
+  assert.equal(batches[0].complete, false);
+  batches = run("2026-12-19T10:30:00Z");
+  assert.deepEqual(batches[0].tickets.map((ticket) => ticket.status), ["done", "timed_out"]);
+  assert.equal(batches[0].complete, true);
+  batches = run("2026-12-18T10:30:00Z", { "RHCLOUD-7": [], "RHCLOUD-8": [] });
+  assert.equal(batches[0].tickets[0].status, "in_progress");
+  batches = run("2026-12-18T10:30:00Z", { "RHCLOUD-7": ["triaged"] }, "another-bot");
+  assert.equal(batches[0].tickets[0].status, "in_progress");
+  const repeated = source("RHCLOUD-7", "child", 5, 10, [
+    ...first.comments,
+    comment(6, 4, "Coordinator triage request: RHCLOUD-2#99 /fs-triage", bot),
+    comment(7, 5, "/fs-triage", bot),
+  ]);
+  batches = fullsendBatchProgress("RHCLOUD-2", [receipt], [repeated], { "RHCLOUD-7": ["triaged"] },
+                                 "coordinator", "fullsend", "2026-12-18T10:30:00Z");
+  assert.equal(batches[0].tickets[0].status, "done");
+  assert.equal(batches[0].tickets[0].queued_at, "2026-12-18T10:02:00Z");
+  assert.deepEqual(fullsendBatchProgress("RHCLOUD-2", [{ ...receipt, botAuthor: false }], [first], {},
+                                        "coordinator", "fullsend", "2026-12-18T10:30:00Z"), []);
 });

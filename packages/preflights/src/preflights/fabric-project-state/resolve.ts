@@ -11,6 +11,65 @@ export type ResolveSource = {
 
 export type ResolveWatermark = { time: string; last_ids: string[] };
 
+/** Check Fullsend completion against the queue command, author, and label. */
+export function fullsendBatchProgress(
+  controlKey: string,
+  controlComments: readonly CommentRecord[],
+  sources: readonly ResolveSource[],
+  ticketLabels: Readonly<Record<string, readonly string[]>>,
+  ownAccountId: string,
+  fullsendAccountId: string | undefined,
+  now: string,
+  completionLabel = "triaged",
+  timeoutHours = 24,
+) {
+  const current = instant(now);
+  if (!/^[A-Za-z0-9:_-]+$/.test(completionLabel) || !Number.isFinite(timeoutHours) || timeoutHours <= 0)
+    throw new Error("Invalid Fullsend completion settings");
+  const sourceByKey = new Map(sources.map((source) => [source.key, source]));
+  const batches = [];
+  for (const receipt of controlComments) {
+    if (receipt.botAuthor !== true) continue;
+    const lines = receipt.body.split(/\r?\n/).map((line) => line.trim());
+    const marker = lines.find((line) => /^Coordinator action: triage-batch-[1-9][0-9]*-[0-9a-f]{16}-done$/.test(line));
+    const match = marker && /^Coordinator action: triage-batch-([1-9][0-9]*)-([0-9a-f]{16})-done$/.exec(marker);
+    const queuedLine = lines.find((line) => /^Queued in batch [1-9][0-9]* · /.test(line));
+    if (!match || !queuedLine) continue;
+    const keys = [...new Set(queuedLine.match(/\b[A-Z][A-Z0-9_]*-[1-9][0-9]*\b/g) ?? [])];
+    const tickets = keys.map((key) => {
+      const source = sourceByKey.get(key);
+      if (!source) return { key, status: "not_queued", queued_at: null };
+      let anchor = false;
+      let queuedAt: string | undefined;
+      const issueHistory = issueComments(source.comments, ownAccountId);
+      for (const comment of issueHistory) {
+        if (comment.botAuthor !== true) continue;
+        const body = comment.body.trim()
+          .replace(/\[([A-Z][A-Z0-9_]*-[1-9][0-9]*#[1-9][0-9]*)\]\([^\n)]+\)/g, "$1")
+          .replace(/\\#/g, "#");
+        if (body.startsWith("Coordinator triage request: "))
+          anchor = body === `Coordinator triage request: ${controlKey}#${match[1]} /fs-triage`;
+        else if (anchor && body === "/fs-triage") {
+          queuedAt = String(comment.created);
+          anchor = false;
+        }
+      }
+      if (!queuedAt) return { key, status: "not_queued", queued_at: null };
+      const queued = instant(queuedAt);
+      const result = Boolean(fullsendAccountId) && issueHistory.some((comment) =>
+        comment.authorId === fullsendAccountId && instant(comment.created) > queued,
+      );
+      const status = result && (ticketLabels[key] ?? []).includes(completionLabel)
+        ? "done"
+        : current - queued >= timeoutHours * 60 * 60 * 1000 ? "timed_out" : "in_progress";
+      return { key, status, queued_at: queuedAt };
+    });
+    batches.push({ request_comment_id: match[1], batch_id: match[2], tickets,
+                   complete: tickets.every((ticket) => ticket.status === "done" || ticket.status === "timed_out") });
+  }
+  return batches;
+}
+
 export function readResolveSettings(comments: readonly CommentRecord[]) {
   const defaults: Record<string, string> = {
     "resolve-answers": "auto-factual",

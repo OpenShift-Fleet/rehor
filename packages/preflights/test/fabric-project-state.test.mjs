@@ -986,6 +986,34 @@ test("resolve counts all new child comments while limiting the Epic to 50", asyn
   assert.equal(result.resolve_intake.counts.find((item) => item.kind === "epic").older_unchecked, true);
 });
 
+test("resolve includes verified Fullsend batch completion in its intake", async () => {
+  const child = ticket(3, { labels: ["repo:demo", "triaged"] });
+  const bot = { accountId: "authenticated-bot", displayName: "Coordinator", accountType: "app" };
+  const person = { accountId: "person", displayName: "Pat", accountType: "atlassian" };
+  const fullsend = { accountId: "fullsend-account", displayName: "Fullsend", accountType: "app" };
+  const make = (id, body, author, minute) => ({
+    id: String(id), body, author, created: `2026-12-17T10:${String(minute).padStart(2, "0")}:00Z`,
+  });
+  const comments = [
+    { ...make(20, "PLANNER: plan\nPlanner request: 12", bot, 0), created: "2026-12-17T09:00:00Z" },
+    make(50, "COORDINATOR: Coordinator update - Triage batch progress #1\n\nQueued in batch 1 · RHCLOUD-3\n\nCoordinator action: triage-batch-45-0123456789abcdef-done", bot, 4),
+    make(55, "/coord resolve", person, 5),
+  ];
+  const result = project(await run({
+    children: [child], comments, tasks: [task("previous-snapshot")],
+    taskDocuments: { [control.key]: plannerTaskDocument([child]) },
+    instanceEnv: { BOT_FULLSEND_JIRA_ACCOUNT_ID: "fullsend-account" },
+    epicComments: Array.from({ length: 50 }, (_, index) => make(200 + index, "Epic", person, 6)),
+    issueComments: { [child.key]: [
+      make(301, "Coordinator triage request: RHCLOUD-2#45 /fs-triage", bot, 1),
+      make(302, "/fs-triage", bot, 2),
+      make(303, "Finished triage", fullsend, 3),
+    ] },
+  }));
+  assert.equal(result.resolve_intake.fullsend_batches[0].complete, true);
+  assert.equal(result.resolve_intake.fullsend_batches[0].tickets[0].status, "done");
+});
+
 test("a qualified Fullsend repo label leaves a new child ready for its planned repo", async () => {
   const labels = ["phase:01", "repo:demo"];
   const initial = project(await run({ children: [ticket(4, { labels })] }));
