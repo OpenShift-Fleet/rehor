@@ -317,7 +317,10 @@ function assess(
   );
   const placementChildren = params.placement_required
     ? children.filter(
-        (issue) => !deferred.has(issueKey(issue)) && !parked.has(issueKey(issue)) && requiresPlacement(issue),
+        (issue) =>
+          !deferred.has(issueKey(issue)) &&
+          !parked.has(issueKey(issue)) &&
+          requiresPlacement(issue),
       )
     : children;
   const allowed = params.placement_required
