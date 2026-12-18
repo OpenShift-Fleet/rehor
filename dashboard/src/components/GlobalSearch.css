@@ -4,7 +4,8 @@
 }
 
 .global-search-results {
-  background: var(--pf-t--global--background--color--primary--default);
+  /* Use the menu surface so underlying content cannot show through in Glass mode. */
+  background: var(--pf-t--global--background--color--floating--default);
   color: var(--pf-t--global--text--color--regular);
   border: 1px solid var(--pf-t--global--border--color--default);
   border-radius: var(--pf-t--global--border--radius--small);

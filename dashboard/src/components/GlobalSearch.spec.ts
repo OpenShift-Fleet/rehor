@@ -86,6 +86,32 @@ test("enabled PatternFly search has one internal clear control and closes the pr
   await expect(clear).toHaveCount(0);
 });
 
+for (const scheme of ["light", "dark"]) {
+  test(`search preview has an opaque background in ${scheme} Glass mode`, async ({
+    mount,
+    page,
+  }) => {
+    await page.evaluate((colorScheme) => {
+      localStorage.setItem("pf-color-scheme", colorScheme);
+      localStorage.setItem("pf-contrast-mode", "glass");
+    }, scheme);
+    await mount("App/GlobalSearch");
+    await expect(page.locator("html")).toHaveClass(/pf-v6-theme-glass/);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", scheme);
+    await page.getByRole("searchbox", { name: "Search all instances" }).fill("review");
+    const panel = page.getByRole("region", { name: "Grouped search results" });
+    await expect(panel).toBeVisible();
+    const alpha = await panel.evaluate((element) => {
+      const context = document.createElement("canvas").getContext("2d");
+      if (!context) throw new Error("Canvas context unavailable");
+      context.fillStyle = getComputedStyle(element).backgroundColor;
+      context.fillRect(0, 0, 1, 1);
+      return context.getImageData(0, 0, 1, 1).data[3];
+    });
+    expect(alpha).toBe(255);
+  });
+}
+
 test("dedicated semantic memory search remains independent", async ({ mount, page }) => {
   await mount("App/GlobalSearch");
   await page.getByRole("link", { name: "Search", exact: true }).click();
