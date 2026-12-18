@@ -132,6 +132,9 @@ export function currentPlannerPlan(
     ? plan.tickets.map(record).filter((item): item is RecordData => item !== undefined)
     : [];
   const byId = new Map(planTickets.map((ticket) => [String(ticket.id ?? ""), ticket]));
+  const parking = Array.isArray(plan.parking) ? plan.parking : [];
+  const parked = new Set(parking.map(record).map((entry) => String(entry?.key ?? "")));
+  if ([...parked].some((key) => !key || !byId.has(key))) return empty();
   const phaseCache = new Map<string, number>();
   const phaseOf = (id: string, visiting = new Set<string>()): number => {
     const cached = phaseCache.get(id);
@@ -176,6 +179,7 @@ export function currentPlannerPlan(
       excluded.add(id);
       continue;
     }
+    if (parked.has(id)) continue;
     assignments[id] = {
       phase: `phase:${String(phaseOf(id)).padStart(2, "0")}`,
       repository: routing.repository ?? "",
@@ -197,6 +201,7 @@ export function currentPlannerPlan(
     question_resolutions: plan.question_resolutions ?? [],
     assumptions: plan.assumptions ?? [],
     tickets: planTickets,
+    ...(Object.hasOwn(plan, "parking") ? { parking } : {}),
   });
   const applicationMarker = `Coordinator plan application: ${state.published_comment_id} ${appliedPlanDigest}`;
   const appliedMarker = new RegExp(`^Coordinator plan applied: ${appliedPlanDigest} [0-9a-f]{64}$`);
@@ -278,6 +283,7 @@ export function currentPlannerPlan(
   currentHash = planDigest(liveSnapshot);
   const expectedPlanIds = new Set([...originalKeys, ...proposals, ...removed]);
   for (const key of excluded) expectedPlanIds.delete(key);
+  for (const key of parked) expectedPlanIds.delete(key);
   const assignmentKeys = Object.keys(assignments);
   let valid =
     assignmentKeys.length === expectedPlanIds.size &&
@@ -311,7 +317,11 @@ export function currentPlannerPlan(
       continue;
     }
     const normalized = { ...source };
-    if (planned && (planned.action === "refine" || planned.action === "split")) {
+    if (
+      planned &&
+      !parked.has(key) &&
+      (planned.action === "refine" || planned.action === "split")
+    ) {
       if (typeof planned.summary === "string") normalized.summary = planned.summary.trim();
       if (typeof planned.description === "string") {
         const description = planned.description.trim();
@@ -335,7 +345,7 @@ export function currentPlannerPlan(
       )
     )
       valid = false;
-    if (placementRequired && !excluded.has(key)) {
+    if (placementRequired && !excluded.has(key) && !parked.has(key)) {
       const issue = originalByKey.get(key);
       const assignment = record(assignments[key]);
       const split = record(splitRecommendations[key]);

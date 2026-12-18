@@ -370,6 +370,24 @@ function plannerTaskDocument(children, { snapshotChildren = children } = {}) {
   };
 }
 
+test("a parked refinement stays current while other tickets retain assignments", () => {
+  const parked = ticket(3, { labels: ["repo:demo", "dev-bot-unclarified"] });
+  const active = ticket(4, { labels: ["repo:demo", "phase:01"] });
+  const document = plannerTaskDocument([parked, active]);
+  document.data.plan.parking = [
+    { key: parked.key, reasons: [{ type: "question", question_ids: ["Q-1"] }] },
+  ];
+  Object.assign(document.data.plan.tickets[0], {
+    action: "refine",
+    summary: "Unapplied refinement",
+    description: "Await the answer.",
+  });
+  const plan = currentPlannerPlan(document.data, control.key, [parked, active], teamFieldId, repos);
+  assert.equal(plan.current, true);
+  assert.ok(!Object.hasOwn(plan.assignments, parked.key));
+  assert.ok(Object.hasOwn(plan.assignments, active.key));
+});
+
 test("catalog links select a file without requiring a deployment-specific GitLab hostname", () => {
   const file = "https://gitlab.example/group/subgroup/catalog/-/raw/main/config/agents.yaml";
   assert.deepEqual(catalogLocation(file), {
