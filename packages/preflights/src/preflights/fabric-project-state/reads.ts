@@ -134,6 +134,37 @@ export function createProjectReads(proxy: ProxyWiring) {
     throw new Error(`Jira comments exceeded page limit for ${key}`);
   }
 
+  async function latestComments(key: string, limit: number) {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 50)
+      throw new Error("Latest Jira comment limit must be between 1 and 50");
+    const result = requireRecord(
+      await jira.getJson(`${ISSUE_API}/issue/${encodeURIComponent(key)}/comment`, {
+        query: { startAt: 0, maxResults: limit, orderBy: "-created" },
+      }),
+      `Invalid Jira comment response for ${key}`,
+    );
+    if (
+      !Array.isArray(result.comments) ||
+      typeof result.total !== "number" ||
+      !Number.isSafeInteger(result.total) ||
+      result.total < result.comments.length ||
+      result.comments.length > limit ||
+      (result.startAt !== undefined && result.startAt !== 0) ||
+      result.comments.length !== Math.min(result.total, limit)
+    )
+      throw new Error(`Invalid latest Jira comment page for ${key}`);
+    const ids = new Set<string>();
+    const items = result.comments.map((item) => {
+      const comment = requireRecord(item, `Invalid Jira comment on ${key}`);
+      const id = typeof comment.id === "number" ? String(comment.id) : text(comment.id);
+      if (!id || ids.has(id) || !Object.hasOwn(comment, "body"))
+        throw new Error(`Invalid Jira comment on ${key}`);
+      ids.add(id);
+      return comment;
+    });
+    return { comments: items.reverse(), total: result.total };
+  }
+
   type PullRequest = { repo: string; number: number; title: string; url: string; labels: string[] };
   async function openPulls(repo: string): Promise<PullRequest[]> {
     const prs: PullRequest[] = [];
@@ -260,7 +291,7 @@ export function createProjectReads(proxy: ProxyWiring) {
     return { tickets, errors: Object.fromEntries(errors) };
   }
 
-  return { search, issue, comments, prSnapshot, botAccountId };
+  return { search, issue, comments, latestComments, prSnapshot, botAccountId };
 }
 
 export function readError(error: unknown): string {

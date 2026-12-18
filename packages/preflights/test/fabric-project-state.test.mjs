@@ -266,6 +266,13 @@ async function run(options = {}) {
                 },
           );
         }
+        if (pathname.endsWith(`/issue/${parentKey}/comment`)) {
+          assert.equal(searchParams.get("startAt"), "0");
+          assert.equal(searchParams.get("maxResults"), "50");
+          assert.equal(searchParams.get("orderBy"), "-created");
+          assert.ok(options.epicComments, "unexpected Epic comment read");
+          return jiraResponse({ comments: options.epicComments, total: 130, startAt: 0 });
+        }
         if (pathname.endsWith(`/issue/${control.key}`)) return jiraResponse(controlIssue);
         if (pathname.endsWith(`/issue/${parentKey}`)) return jiraResponse(options.parent ?? parent);
         for (const [key, issue] of Object.entries(options.externalIssues ?? {})) {
@@ -850,6 +857,60 @@ test("a parked external blocker status changes the project fingerprint", async (
   const after = project(await run({ children: [parked], externalIssues }));
   assert.notEqual(before.snapshot_hash, after.snapshot_hash);
   assert.equal(before.plan_snapshot_hash, after.plan_snapshot_hash);
+});
+
+test("resolve receives at most the latest 50 Epic comments", async () => {
+  const epicComments = Array.from({ length: 50 }, (_, index) => ({
+    id: String(130 - index),
+    body: index === 0 ? "x".repeat(5000) : `comment ${130 - index}`,
+    created: `2026-12-18T10:${String(59 - index).padStart(2, "0")}:00Z`,
+    author: { accountId: "human-user", displayName: "Jira User", accountType: "atlassian" },
+  }));
+  const result = project(
+    await run({
+      children: [ticket(3, { labels: ["repo:demo", "phase:01"] })],
+      comments: [
+        {
+          id: "43",
+          body: "/coord resolve",
+          created: "2026-12-18T11:00:00Z",
+          author: { accountId: "human-user" },
+        },
+      ],
+      epicComments,
+    }),
+  );
+  const intake = result.resolve_epic_comments;
+  assert.equal(intake.ticket, parentKey);
+  assert.equal(intake.total, 130);
+  assert.equal(intake.comments.length, 50);
+  assert.equal(intake.comments[0].id, "81");
+  assert.equal(intake.comments.at(-1).id, "130");
+  assert.match(intake.comments.at(-1).body, /\[Comment truncated\]$/);
+});
+
+test("resolve fails when the latest Epic comment page is incomplete", async () => {
+  const result = await run({
+    children: [ticket(3, { labels: ["repo:demo", "phase:01"] })],
+    comments: [
+      {
+        id: "43",
+        body: "/coord resolve",
+        created: "2026-12-18T11:00:00Z",
+        author: { accountId: "human-user" },
+      },
+    ],
+    epicComments: [
+      {
+        id: "130",
+        body: "recent",
+        created: "2026-12-18T10:59:00Z",
+        author: { accountId: "human-user" },
+      },
+    ],
+  });
+  assert.equal(result.status, "error");
+  assert.match(result.content, /Invalid latest Jira comment page/);
 });
 
 test("a qualified Fullsend repo label leaves a new child ready for its planned repo", async () => {

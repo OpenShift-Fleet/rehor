@@ -106,6 +106,18 @@ function newCoordinationComments(
     .map(({ id, body, created }) => ({ id, body, created }));
 }
 
+function isResolveRequest(body: string): boolean {
+  const first = (body.trim().split(/\r?\n/)[0] ?? "").replace(/^coordinator:[ \t]*/i, "");
+  return /^\/coord[ \t]+resolve(?:[ \t]+[A-Z][A-Z0-9_]*-[1-9][0-9]*[ \t]+all)?$/i.test(first);
+}
+
+function boundedCommentBody(body: string): string {
+  const bytes = Buffer.from(body, "utf8");
+  return bytes.length <= 4096
+    ? body
+    : `${bytes.subarray(0, 4096).toString("utf8")}\n[Comment truncated]`;
+}
+
 type PlanRoute =
   | { planner: PlannerRequest }
   | { placement: { control_key: string; plan_comment_id: string; request_comment_id?: string } };
@@ -945,6 +957,27 @@ export const fabricProjectState = definePreflight({
           (!params.placement_required && !assessment.state) ||
           planner_reinitialization_required
         ) {
+          let resolveEpicComments: RecordData | undefined;
+          if (newComments.some((comment) => isResolveRequest(comment.body))) {
+            const startedAt = new Date().toISOString();
+            operation = `read latest Epic comments for ${parent}`;
+            const latest = await reads.latestComments(parent, 50);
+            const converted = issueComments(latest.comments, botId);
+            resolveEpicComments = {
+              ticket: parent,
+              started_at: startedAt,
+              total: latest.total,
+              comments: converted.map((comment, index) => {
+                const author = record(latest.comments[index]?.author);
+                return {
+                  ...comment,
+                  body: boundedCommentBody(comment.body),
+                  author_name: typeof author?.displayName === "string" ? author.displayName : "",
+                  author_type: typeof author?.accountType === "string" ? author.accountType : "",
+                };
+              }),
+            };
+          }
           projects.push({
             ...identity,
             parent_key: parent,
@@ -961,6 +994,7 @@ export const fabricProjectState = definePreflight({
             plan_approval_pending,
             first_run: !previous,
             new_comments: newComments,
+            ...(resolveEpicComments ? { resolve_epic_comments: resolveEpicComments } : {}),
             open_pull_requests: pullRequests.tickets,
             github_pr_errors: pullRequests.errors,
             ...assessment,
