@@ -442,6 +442,7 @@ export function fingerprint(
   teamFieldId: string,
   comments: readonly CommentRecord[],
   pullRequests: unknown = {},
+  parkedBlockerStatuses: Record<string, string> = {},
 ) {
   const payload = {
     parent: {
@@ -478,6 +479,9 @@ export function fingerprint(
         assignee: isAssigned(field(child, "assignee")),
       })),
     open_pull_requests: pullRequests,
+    ...(Object.keys(parkedBlockerStatuses).length
+      ? { parked_blocker_statuses: parkedBlockerStatuses }
+      : {}),
   };
   return createHash("sha256").update(pythonJson(payload)).digest("hex");
 }

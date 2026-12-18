@@ -268,6 +268,9 @@ async function run(options = {}) {
         }
         if (pathname.endsWith(`/issue/${control.key}`)) return jiraResponse(controlIssue);
         if (pathname.endsWith(`/issue/${parentKey}`)) return jiraResponse(options.parent ?? parent);
+        for (const [key, issue] of Object.entries(options.externalIssues ?? {})) {
+          if (pathname.endsWith(`/issue/${key}`)) return jiraResponse(issue);
+        }
         assert.equal(searchParams.get("state"), "open");
         options.githubReads?.push(pathname);
         const upstreamStatus = options.githubStatuses?.[pathname];
@@ -807,6 +810,28 @@ test("a qualified Fullsend repo label preserves plan scope and PR discovery", as
   assert.equal(routed.open_pull_requests["RHCLOUD-4"][0].number, 4);
   assert.equal(routed.plan_snapshot_hash, initial.plan_snapshot_hash);
   assert.deepEqual(routed.open_pull_requests, initial.open_pull_requests);
+});
+
+test("a parked ticket does not prevent unrelated work from being ready", async () => {
+  const parked = ticket(3, { labels: ["repo:demo", "dev-bot-unclarified"] });
+  const active = ticket(4, { labels: ["repo:demo", "phase:01"] });
+  const result = project(await run({ children: [parked, active] }));
+  assert.deepEqual(result.gaps, []);
+  assert.deepEqual(result.ready, [{ key: active.key, repo_candidates: ["demo"] }]);
+  assert.deepEqual(result.blocked_tickets, [{ key: parked.key, reasons: ["ticket is parked"] }]);
+});
+
+test("a parked external blocker status changes the project fingerprint", async () => {
+  const parked = ticket(3, {
+    labels: ["repo:demo", "dev-bot-unclarified"],
+    issuelinks: [{ type: { name: "Blocks" }, inwardIssue: { key: "RHCLOUD-900" } }],
+  });
+  const externalIssues = { "RHCLOUD-900": ticket(900, { status: { name: "In Progress" } }) };
+  const before = project(await run({ children: [parked], externalIssues }));
+  externalIssues["RHCLOUD-900"].fields.status.name = "Done";
+  const after = project(await run({ children: [parked], externalIssues }));
+  assert.notEqual(before.snapshot_hash, after.snapshot_hash);
+  assert.equal(before.plan_snapshot_hash, after.plan_snapshot_hash);
 });
 
 test("a qualified Fullsend repo label leaves a new child ready for its planned repo", async () => {

@@ -312,8 +312,13 @@ function assess(
   if (controlLabels.includes(params.implementationLabel))
     gaps.push("Control ticket has the implementation bot label");
   const deferred = new Set(plannerPlan.deferred_placement_keys);
+  const parked = new Set(
+    children.filter((issue) => labels(issue).includes("dev-bot-unclarified")).map(issueKey),
+  );
   const placementChildren = params.placement_required
-    ? children.filter((issue) => !deferred.has(issueKey(issue)) && requiresPlacement(issue))
+    ? children.filter(
+        (issue) => !deferred.has(issueKey(issue)) && !parked.has(issueKey(issue)) && requiresPlacement(issue),
+      )
     : children;
   const allowed = params.placement_required
     ? new Set(placementChildren.flatMap((issue) => [...repoNames(labels(issue))]))
@@ -352,8 +357,9 @@ function assess(
   const complete = (ticket: Ticket) => COMPLETE.has(ticket.status.toLowerCase());
   const planningKeys = new Set(children.filter(isPlanningTicket).map(issueKey));
   for (const key of deferred) planningKeys.delete(key);
+  for (const key of parked) planningKeys.delete(key);
   for (const ticket of tickets) {
-    if (deferred.has(ticket.key) || complete(ticket)) continue;
+    if (deferred.has(ticket.key) || parked.has(ticket.key) || complete(ticket)) continue;
     if (ticket.phase_labels.length === 1) {
       const [phase] = ticket.phase_labels;
       const phaseTickets = phases.get(phase) ?? [];
@@ -384,6 +390,10 @@ function assess(
       children.filter((issue) => labels(issue).includes(HUMAN_ONLY)).map(issueKey),
     );
     for (const ticket of tickets) {
+      if (parked.has(ticket.key)) {
+        blocked_tickets.push({ key: ticket.key, reasons: ["ticket is parked"] });
+        continue;
+      }
       if (
         deferred.has(ticket.key) ||
         complete(ticket) ||
@@ -835,6 +845,22 @@ export const fabricProjectState = definePreflight({
           repoMap,
           delegated,
         );
+        const siblingKeys = new Set(siblings.map(issueKey));
+        const externalBlockers = new Set(
+          children
+            .filter((issue) => labels(issue).includes("dev-bot-unclarified"))
+            .flatMap((issue) => linkedIssues(issue).blockers)
+            .filter((key) => !siblingKeys.has(key)),
+        );
+        const parkedBlockerStatuses: Record<string, string> = {};
+        for (const key of sorted(externalBlockers)) {
+          operation = `read parked blocker ${key}`;
+          const blocker = await reads.issue(key, ["status"]);
+          requireFields(blocker, ["status"]);
+          const status = statusName(blocker).trim();
+          if (!status) throw new Error(`Missing Jira status for parked blocker ${key}`);
+          parkedBlockerStatuses[key] = status;
+        }
         const snapshot_hash = fingerprint(
           parentIssue,
           control,
@@ -842,6 +868,7 @@ export const fabricProjectState = definePreflight({
           teamFieldId,
           comments,
           pullRequests,
+          parkedBlockerStatuses,
         );
         const deferredPlacement = new Set(planner_plan.deferred_placement_keys);
         const plannedChildren = children.filter((issue) => !deferredPlacement.has(issueKey(issue)));
