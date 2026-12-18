@@ -233,6 +233,21 @@ async function run(options = {}) {
                 : { issues: [{ key: control.key }], isLast: true },
             );
           }
+          if (query.jql === 'project = "RHCLOUD" AND labels IN ("repo:demo") ORDER BY key ASC') {
+            assert.deepEqual(query.fields, ["labels", "status"]);
+            if (options.projectSearchFailure) return jiraResponse({ isLast: true });
+            if (options.projectIssuePages) {
+              if (!query.nextPageToken)
+                return jiraResponse({
+                  issues: options.projectIssuePages[0],
+                  nextPageToken: "capacity-next",
+                  isLast: false,
+                });
+              assert.equal(query.nextPageToken, "capacity-next");
+              return jiraResponse({ issues: options.projectIssuePages[1], isLast: true });
+            }
+            return jiraResponse({ issues: options.projectIssues ?? [], isLast: true });
+          }
           assert.equal(query.jql, `parent = "${parentKey}" ORDER BY key ASC`);
           assert.ok(query.fields.includes(teamFieldId));
           assert.ok(!query.fields.includes("updated"));
@@ -2372,7 +2387,7 @@ test("the Planner can recheck an automatic placement receipt after a blocked att
   });
 });
 
-test("approved work resumes after review or completion, once per progress signal", async () => {
+test("approved work resumes after review or completion, once per progress signal", async (t) => {
   const readyLabels = ["phase:01", "repo:demo", "dev-bot-agent-ready"];
   const first = ticket(3, { labels: [...readyLabels, implementationLabel] });
   const independent = ticket(4, { labels: readyLabels });
@@ -2450,6 +2465,49 @@ test("approved work resumes after review or completion, once per progress signal
   assert.equal(release.status, "start", release.content);
   assert.notEqual(JSON.parse(release.content).auto_continue.progress_id, continuation.progress_id);
   assert.deepEqual(githubReads, []);
+
+  await t.test("a handoff in another Epic releases shared repository capacity", async () => {
+    // Another Epic's handoff consumes the same project/repository capacity.
+    // Its review transition must wake this Epic even though none of this
+    // Epic's own work has reached a milestone.
+    first.fields.status = { name: "In Progress" };
+    delete savedTask.metadata.auto_continue_progress;
+    const external = ticket(30, {
+      parent: { key: "RHCLOUD-20" },
+      labels: ["repo:demo", implementationLabel],
+      status: { name: "In Progress" },
+    });
+    const otherRepo = ticket(31, {
+      parent: { key: "RHCLOUD-20" },
+      labels: ["repo:other", implementationLabel],
+      status: { name: "Code Review" },
+    });
+    const otherProject = {
+      ...external,
+      key: "OTHER-30",
+      fields: { ...external.fields, status: { name: "Done" } },
+    };
+    const human = ticket(32, {
+      parent: { key: "RHCLOUD-20" },
+      labels: ["repo:demo", "dev-bot-human-only"],
+      status: { name: "Done" },
+    });
+    options.projectIssuePages = [[otherRepo, otherProject, human], [external]];
+    assert.equal((await runPlacement(receipts, options)).status, "skip");
+    external.fields.status = { name: "Code Review" };
+    const externalReview = await runPlacement(receipts, options);
+    assert.equal(externalReview.status, "start", externalReview.content);
+    const externalProgress = JSON.parse(externalReview.content).auto_continue.progress_id;
+    savedTask.metadata.auto_continue_progress = externalProgress;
+    external.fields.summary = "Ordinary edit";
+    assert.equal((await runPlacement(receipts, options)).status, "skip");
+    external.fields.status = { name: "Done" };
+    const externalDone = await runPlacement(receipts, options);
+    assert.equal(externalDone.status, "start", externalDone.content);
+    assert.notEqual(JSON.parse(externalDone.content).auto_continue.progress_id, externalProgress);
+    options.projectSearchFailure = true;
+    assert.equal((await runPlacement(receipts, options)).status, "error");
+  });
 });
 
 test("paused and archived controls skip Jira feedback, planning, and placement", async () => {

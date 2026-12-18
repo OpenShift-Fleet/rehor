@@ -464,11 +464,14 @@ function assess(
   };
 }
 
-function continuationProgress(
+async function continuationProgress(
   plan: PlannerPlan,
   assessment: ReturnType<typeof assess>,
   epicChildren: readonly RecordData[],
-): string | undefined {
+  project: string,
+  reads: ReturnType<typeof createProjectReads>,
+  capacitySearches: Map<string, Promise<RecordData[]>>,
+): Promise<string | undefined> {
   if (!plan.current || !plan.applied || plan.questions?.length || assessment.gaps.length) return;
   if (assessment.state !== "dev-bot-coordinator:active") return;
   const issues = new Map(epicChildren.map((issue) => [issueKey(issue), issue]));
@@ -479,7 +482,11 @@ function continuationProgress(
     return items.includes("dev-bot-agent-ready") && !items.includes("dev-bot-needs-info");
   });
   if (!ready.length) return;
-  const repos = new Set(ready.map(({ key }) => record(plan.assignments[key])?.repository));
+  const repos = new Set(
+    ready
+      .map(({ key }) => record(plan.assignments[key])?.repository)
+      .filter((repository): repository is string => typeof repository === "string" && !!repository),
+  );
   const pending = ready.flatMap(({ key }) => linkedIssues(issues.get(key) ?? {}).blockers);
   const prerequisites = new Set<string>();
   for (let i = 0; i < pending.length; i++) {
@@ -494,12 +501,43 @@ function continuationProgress(
     const assignment = record(plan.assignments[key]);
     if (
       !prerequisites.has(key) &&
-      !(assignment?.lane === "agent" && repos.has(assignment.repository))
+      !(
+        assignment?.lane === "agent" &&
+        typeof assignment.repository === "string" &&
+        repos.has(assignment.repository)
+      )
     )
       continue;
     const status = statusName(issue).trim().toLowerCase();
     if (COMPLETE.has(status)) milestones[key] = "complete";
     else if (REVIEW.has(status)) milestones[key] = "review";
+  }
+  if (repos.size) {
+    const repoLabels = sorted(repos).map((repository) => JSON.stringify(`repo:${repository}`));
+    const jql = `project = "${project}" AND labels IN (${repoLabels.join(", ")}) ORDER BY key ASC`;
+    let search = capacitySearches.get(jql);
+    if (!search) {
+      search = reads.search(jql, ["labels", "status"]);
+      capacitySearches.set(jql, search);
+    }
+    for (const issue of await search) {
+      const key = issueKey(issue);
+      if (issues.has(key) || key.split("-", 1)[0].toUpperCase() !== project.toUpperCase()) continue;
+      requireFields(issue, ["labels", "status"]);
+      const issueLabels = labels(issue);
+      if (
+        issueLabels.includes(HUMAN_ONLY) ||
+        issueLabels.includes("dev-bot-human-ready") ||
+        !issueLabels.some((label) => label.startsWith("repo:") && repos.has(label.slice(5)))
+      )
+        continue;
+      // Comment-triggered agents cannot be identified from labels alone. A
+      // milestone is only a wake-up hint; the handoff rechecks live capacity.
+      const status = statusName(issue).trim().toLowerCase();
+      if (!status) throw new Error(`Missing Jira status on ${key}`);
+      if (COMPLETE.has(status)) milestones[key] = "complete";
+      else if (REVIEW.has(status)) milestones[key] = "review";
+    }
   }
   if (Object.keys(milestones).length) return planDigest({ plan: plan.comment_id, milestones });
 }
@@ -760,6 +798,7 @@ export const fabricProjectState = definePreflight({
         });
       }
       const projects: RecordData[] = [];
+      const capacitySearches = new Map<string, Promise<RecordData[]>>();
       const hasNewFeedback = controls.some(({ newComments }) => newComments.length > 0);
       for (const { control, comments, task, plannerDocument, newComments } of controls) {
         const controlKey = issueKey(control);
@@ -897,7 +936,15 @@ export const fabricProjectState = definePreflight({
           assessment.ready = [];
         }
         if (automaticOnly) {
-          const progressId = continuationProgress(planner_plan, assessment, epicChildren);
+          operation = `read project capacity milestones for ${controlKey}`;
+          const progressId = await continuationProgress(
+            planner_plan,
+            assessment,
+            epicChildren,
+            project,
+            reads,
+            capacitySearches,
+          );
           if (progressId && metadata?.auto_continue_progress !== progressId) {
             return {
               status: "start",
