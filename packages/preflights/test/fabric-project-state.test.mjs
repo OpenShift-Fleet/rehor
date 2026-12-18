@@ -2189,7 +2189,7 @@ test("legacy plan snapshots require approval when new assignee and link inputs a
   });
   assert.equal(migrated.approved_plan_snapshot_changed, true);
   assert.equal(migrated.plan_change_required, true);
-  assert.deepEqual(migrated.plan_snapshot["RHCLOUD-3"].planning_labels, ["triaged"]);
+  assert.deepEqual(migrated.plan_snapshot["RHCLOUD-3"].planning_labels, []);
   assert.deepEqual(Object.keys(migrated.plan_snapshot["RHCLOUD-3"]).sort(), [
     "assignee",
     "blockers",
@@ -2236,7 +2236,7 @@ test("legacy plan snapshots require approval when new assignee and link inputs a
   assert.equal(relabeled.legacy_plan_snapshot_migrated, false);
   assert.deepEqual(relabeled.ticket_changes.changed[0].fields.planning_labels, {
     before: ["implementation-bot", "triaged"],
-    after: ["triaged", "urgent"],
+    after: ["urgent"],
   });
   assert.equal(relabeled.plan_change_required, true);
 

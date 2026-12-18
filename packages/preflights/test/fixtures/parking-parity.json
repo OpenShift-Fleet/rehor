@@ -1,0 +1,171 @@
+{
+  "cases": [
+    {
+      "digest": "3eadd7f1be8ba27ceb569c348896ac9c78867ab51068fd3fb3cc15ac7dc11650",
+      "issues": [
+        {
+          "fields": {
+            "assignee": null,
+            "customfield_10001": {
+              "id": "team-1"
+            },
+            "description": "Plain text",
+            "issuelinks": [],
+            "issuetype": {
+              "name": "Story"
+            },
+            "labels": [
+              "phase:01",
+              "triaged",
+              "dev-bot-triaged",
+              "dev-bot-unclarified"
+            ],
+            "parent": {
+              "key": "RHCLOUD-1"
+            },
+            "priority": {
+              "id": "3",
+              "name": "High"
+            },
+            "status": {
+              "name": "New"
+            },
+            "summary": "Shared summary",
+            "updated": "2026-11-23T12:00:00.000+0000"
+          },
+          "key": "RHCLOUD-7"
+        }
+      ],
+      "name": "parked-and-triaged",
+      "snapshot": {
+        "RHCLOUD-7": {
+          "assignee": "",
+          "blockers": [],
+          "description": "Plain text",
+          "issue_type": "Story",
+          "phase_labels": [
+            "phase:01"
+          ],
+          "planning_labels": [
+            "dev-bot-unclarified"
+          ],
+          "priority": "High",
+          "related": [],
+          "repo_labels": [],
+          "summary": "Shared summary",
+          "team_id": "team-1"
+        }
+      }
+    },
+    {
+      "digest": "3eadd7f1be8ba27ceb569c348896ac9c78867ab51068fd3fb3cc15ac7dc11650",
+      "issues": [
+        {
+          "fields": {
+            "assignee": null,
+            "customfield_10001": {
+              "id": "team-1"
+            },
+            "description": "Plain text",
+            "issuelinks": [],
+            "issuetype": {
+              "name": "Story"
+            },
+            "labels": [
+              "phase:01",
+              "dev-bot-unclarified"
+            ],
+            "parent": {
+              "key": "RHCLOUD-1"
+            },
+            "priority": {
+              "id": "3",
+              "name": "High"
+            },
+            "status": {
+              "name": "New"
+            },
+            "summary": "Shared summary",
+            "updated": "2026-11-23T12:00:00.000+0000"
+          },
+          "key": "RHCLOUD-7"
+        }
+      ],
+      "name": "parked",
+      "snapshot": {
+        "RHCLOUD-7": {
+          "assignee": "",
+          "blockers": [],
+          "description": "Plain text",
+          "issue_type": "Story",
+          "phase_labels": [
+            "phase:01"
+          ],
+          "planning_labels": [
+            "dev-bot-unclarified"
+          ],
+          "priority": "High",
+          "related": [],
+          "repo_labels": [],
+          "summary": "Shared summary",
+          "team_id": "team-1"
+        }
+      }
+    },
+    {
+      "digest": "79b534a0cc661a2dff64d0dab67b857d034bc97c5a8df4cdaec95048eaeee15d",
+      "issues": [
+        {
+          "fields": {
+            "assignee": null,
+            "customfield_10001": {
+              "id": "team-1"
+            },
+            "description": "Plain text",
+            "issuelinks": [],
+            "issuetype": {
+              "name": "Story"
+            },
+            "labels": [
+              "phase:01",
+              "triaged"
+            ],
+            "parent": {
+              "key": "RHCLOUD-1"
+            },
+            "priority": {
+              "id": "3",
+              "name": "High"
+            },
+            "status": {
+              "name": "New"
+            },
+            "summary": "Shared summary",
+            "updated": "2026-11-23T12:00:00.000+0000"
+          },
+          "key": "RHCLOUD-7"
+        }
+      ],
+      "name": "unparked",
+      "snapshot": {
+        "RHCLOUD-7": {
+          "assignee": "",
+          "blockers": [],
+          "description": "Plain text",
+          "issue_type": "Story",
+          "phase_labels": [
+            "phase:01"
+          ],
+          "planning_labels": [],
+          "priority": "High",
+          "related": [],
+          "repo_labels": [],
+          "summary": "Shared summary",
+          "team_id": "team-1"
+        }
+      }
+    }
+  ],
+  "implementation_label": "implementation-bot",
+  "team_field_id": "customfield_10001"
+}

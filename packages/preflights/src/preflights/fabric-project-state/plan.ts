@@ -146,6 +146,8 @@ export function planSnapshot(
             !label.startsWith("repo:") &&
             !label.startsWith("dev-bot-coordinator:") &&
             !PLANNER_OUTPUT_LABELS.has(label) &&
+            label !== "triaged" &&
+            label !== "dev-bot-triaged" &&
             !label.startsWith("plan-ticket:") &&
             label !== implementationLabel &&
             label !== delegatedLabel,
@@ -229,7 +231,8 @@ function legacyPlanningLabelsOnly(
   const userLabels = (items: unknown[]): string[] => {
     if (items.some((item) => typeof item !== "string"))
       throw new Error("Invalid stored planning labels");
-    return sorted(items.filter((label): label is string => label !== implementationLabel));
+    return sorted(items.filter((label): label is string =>
+      label !== implementationLabel && label !== "triaged" && label !== "dev-bot-triaged"));
   };
   const oldUser = userLabels(oldLabels);
   const newUser = userLabels(newLabels);
