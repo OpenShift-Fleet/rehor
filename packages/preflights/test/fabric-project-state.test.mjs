@@ -1131,7 +1131,7 @@ test("selects direct Epic scope, releases completed external blockers, and obser
   // blocker wakes the Coordinator without requiring a ticket edit.
   assert.equal(
     first.snapshot_hash,
-    "a0ee5b79e428438ccd339800ff9abbc325056e13f2ef59ff069bf2517709d330",
+    "58234d6363862a4adfdb59fbfda487f386bf98d8cf6fe59ce7a13061fc11464c",
   );
   assert.equal(
     first.plan_snapshot_hash,
@@ -2053,7 +2053,7 @@ test("plain questions and planner receipts wake the coordinator", async () => {
   // The latest planner receipt and prerequisite snapshot are both wake inputs.
   assert.equal(
     woken.snapshot_hash,
-    "e3eb14a2caefe92d816b1125d9b6aff8f3ae2356bed2d4c86890c55ae71c4371",
+    "fe1bd37d2f0a9f02ecc83766775b436071a6c522bbbc1ed20efb4fa8f5b6f94b",
   );
   assert.equal(woken.first_run, false);
   assert.deepEqual(woken.new_comments, []);

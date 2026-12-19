@@ -846,6 +846,7 @@ function assess(
     }
   }
   if (
+    activeTickets.length > 0 &&
     (tickets.length || !plannerPlan.current || !plannerPlan.excluded_ticket_keys?.length) &&
     !phases.has("phase:01") &&
     planningKeys.size === activeTickets.length
@@ -1281,14 +1282,11 @@ export const fabricProjectState = definePreflight({
           continue;
 
         const jiraTeam = teamId(control, teamFieldId);
-        const scopeTeam = params.placement_required ? jiraTeam : "";
+        const scopeTeam = jiraTeam;
         const planTeam = record(
           record(plannerDocument?.data)?.validation_manifest,
         )?.control_team_id;
-        const team =
-          params.placement_required && typeof planTeam === "string" && planTeam.trim()
-            ? planTeam
-            : jiraTeam;
+        const team = typeof planTeam === "string" && planTeam.trim() ? planTeam : jiraTeam;
         const parent = parentKey(control);
         const metadata = record(task?.metadata);
         if (task?.metadata != null && !metadata)

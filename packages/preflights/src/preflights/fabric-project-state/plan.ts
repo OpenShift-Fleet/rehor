@@ -14,7 +14,6 @@ import {
   type RecordData,
   record,
   sorted,
-  stripCoordinatorUpdates,
   teamId,
   text,
 } from "./snapshot.js";
