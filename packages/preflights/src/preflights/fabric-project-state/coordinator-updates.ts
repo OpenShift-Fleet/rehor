@@ -3,14 +3,55 @@ const END = "---- coordinator-updates:end ----";
 const TITLE = "Coordinator updates (managed by the bot, do not edit)";
 const DETAIL = /^\[[^\n]+\] Plan v[1-9]\d* · /;
 const SUMMARY = /^\[Summary through .+, plans .+\] \[refs: /;
-const PYTHON_WHITESPACE = /^[\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/g;
+
+function isPythonWhitespace(character: string): boolean {
+  const code = character.codePointAt(0);
+  return (
+    code !== undefined &&
+    ((code >= 0x09 && code <= 0x0d) ||
+      (code >= 0x1c && code <= 0x20) ||
+      [0x85, 0xa0, 0x1680, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000].includes(code) ||
+      (code >= 0x2000 && code <= 0x200a))
+  );
+}
 
 function pythonStrip(value: string): string {
-  return value.replace(PYTHON_WHITESPACE, "");
+  const characters = Array.from(value);
+  let start = 0;
+  let end = characters.length;
+  while (start < end && isPythonWhitespace(characters[start])) start += 1;
+  while (end > start && isPythonWhitespace(characters[end - 1])) end -= 1;
+  return characters.slice(start, end).join("");
 }
 
 function pythonSplitlines(value: string): string[] {
-  return value.split(/\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]/);
+  const lines: string[] = [];
+  let line = "";
+  let index = 0;
+  let endedWithBreak = false;
+  while (index < value.length) {
+    const character = String.fromCodePoint(value.codePointAt(index) ?? 0);
+    const width = character.length;
+    if (
+      character === "\n" ||
+      character === "\r" ||
+      character === "\v" ||
+      character === "\f" ||
+      [0x1c, 0x1d, 0x1e, 0x85, 0x2028, 0x2029].includes(character.codePointAt(0) ?? 0)
+    ) {
+      lines.push(line);
+      line = "";
+      index += width;
+      if (character === "\r" && value[index] === "\n") index += 1;
+      endedWithBreak = true;
+    } else {
+      line += character;
+      index += width;
+      endedWithBreak = false;
+    }
+  }
+  if (!endedWithBreak && value.length > 0) lines.push(line);
+  return lines;
 }
 
 function footerSpan(lines: readonly string[]): { start: number; end: number } | undefined {

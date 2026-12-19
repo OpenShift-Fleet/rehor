@@ -1,5 +1,5 @@
-import { z } from "zod";
 import { createHash } from "node:crypto";
+import { z } from "zod";
 import { definePreflight } from "../../core/registry.js";
 import { thrownMessage } from "../../core/results.js";
 import { createBlockedRetry } from "../../shared/blocked-retry.js";
@@ -48,8 +48,8 @@ import {
   resetControlComments,
   sorted,
   statusName,
-  text,
   teamId,
+  text,
 } from "./snapshot.js";
 
 const id = "fabric-project-state";
@@ -116,7 +116,8 @@ function newCoordinationComments(
 
 const RESOLVER_JIRA_KEY = /\b[A-Z][A-Z0-9_]*-[1-9][0-9]*\b/g;
 const RESOLVE_COMMAND = /^\/coord[ \t]+resolve(?:[ \t]+([A-Z][A-Z0-9_]*-[1-9][0-9]*)[ \t]+all)?$/i;
-const ACCEPT_COMMAND = /^\/coord[ \t]+accept[ \t]+(all|R-[1-9][0-9]*(?:[ \t]*,[ \t]*R-[1-9][0-9]*)*)$/i;
+const ACCEPT_COMMAND =
+  /^\/coord[ \t]+accept[ \t]+(all|R-[1-9][0-9]*(?:[ \t]*,[ \t]*R-[1-9][0-9]*)*)$/i;
 const REJECT_COMMAND = /^\/coord[ \t]+reject[ \t]+(R-[1-9][0-9]*)[ \t]+(.{1,500})$/i;
 
 function coordinatorCommandLine(body: string): string {
@@ -178,7 +179,8 @@ async function buildResolverContext(
   const questionCriteria = new Set<string>();
   for (const question of openQuestions) {
     for (const value of Array.isArray(question.ticket_ids) ? question.ticket_ids : []) {
-      if (typeof value === "string" && /^[A-Z][A-Z0-9_]*-[1-9][0-9]*$/.test(value)) questionKeys.add(value);
+      if (typeof value === "string" && /^[A-Z][A-Z0-9_]*-[1-9][0-9]*$/.test(value))
+        questionKeys.add(value);
     }
     if (typeof question.criterion_id === "string") questionCriteria.add(question.criterion_id);
     const serialized = JSON.stringify(question);
@@ -186,7 +188,10 @@ async function buildResolverContext(
   }
   for (const ticket of planTickets) {
     if (!questionCriteria.size || !Array.isArray(ticket.criterion_ids)) continue;
-    if (ticket.criterion_ids.some((id) => questionCriteria.has(String(id))) && typeof ticket.id === "string")
+    if (
+      ticket.criterion_ids.some((id) => questionCriteria.has(String(id))) &&
+      typeof ticket.id === "string"
+    )
       questionKeys.add(ticket.id);
   }
 
@@ -196,14 +201,22 @@ async function buildResolverContext(
     ...directChildren.map((issue) => [issueKey(issue), issue] as const),
   ]);
   const plannedKeys = new Set(
-    planTickets.map((item) => String(item.id ?? "")).filter((key) => /^[A-Z][A-Z0-9_]*-[1-9][0-9]*$/.test(key)),
+    planTickets
+      .map((item) => String(item.id ?? ""))
+      .filter((key) => /^[A-Z][A-Z0-9_]*-[1-9][0-9]*$/.test(key)),
   );
   const externalKeys = new Set<string>();
   for (const key of [...plannedKeys]) {
     let issue = issueByKey.get(key);
     if (!issue) {
       issue = await reads.issue(key, [
-        ...baseFields, "updated", "parent", "labels", "issuelinks", "assignee", teamFieldId,
+        ...baseFields,
+        "updated",
+        "parent",
+        "labels",
+        "issuelinks",
+        "assignee",
+        teamFieldId,
       ]);
       issueByKey.set(key, issue);
       if (parentKey(issue) !== epicKey) externalKeys.add(key);
@@ -230,8 +243,15 @@ async function buildResolverContext(
     const key = issueKey(issue);
     if (sources.some((item) => item.ticket === key)) return;
     const issueComments = suppliedComments ? [...suppliedComments] : await reads.comments(key);
-    if (issueComments.length > 50) throw new Error(`Jira returned more than 50 recent comments for ${key}`);
-    sources.push({ key, ticket: key, role, priority: priorityFor(key, role), comments: issueComments });
+    if (issueComments.length > 50)
+      throw new Error(`Jira returned more than 50 recent comments for ${key}`);
+    sources.push({
+      key,
+      ticket: key,
+      role,
+      priority: priorityFor(key, role),
+      comments: issueComments,
+    });
     snapshots.set(key, resolverTicketSnapshot(issue, teamFieldId));
   };
 
@@ -243,7 +263,13 @@ async function buildResolverContext(
     let issue = issueByKey.get(key);
     if (!issue) {
       issue = await reads.issue(key, [
-        ...baseFields, "updated", "parent", "labels", "issuelinks", "assignee", teamFieldId,
+        ...baseFields,
+        "updated",
+        "parent",
+        "labels",
+        "issuelinks",
+        "assignee",
+        teamFieldId,
       ]);
       issueByKey.set(key, issue);
     }
@@ -255,11 +281,18 @@ async function buildResolverContext(
     const author = rawControlComments.find((item) => String(item.id ?? "") === comment.id)?.author;
     if (comment.botAuthor !== true || !author) continue;
     for (const line of comment.body.split(/\r\n|[\n\r]/)) {
-      const match = /^\[triage-verdict\] ([A-Z][A-Z0-9_]*-[1-9][0-9]*): (ready|clarify|split|close) · ([^·]+) · (.+)$/.exec(line.trim());
+      const match =
+        /^\[triage-verdict\] ([A-Z][A-Z0-9_]*-[1-9][0-9]*): (ready|clarify|split|close) · ([^·]+) · (.+)$/.exec(
+          line.trim(),
+        );
       if (!match) continue;
       builtInVerdicts.push({
-        key: match[1], verdict: match[2], reason: match[3].trim(), evidence: match[4].trim(),
-        source: "builtin", extracted: false,
+        key: match[1],
+        verdict: match[2],
+        reason: match[3].trim(),
+        evidence: match[4].trim(),
+        source: "builtin",
+        extracted: false,
         citation: { ticket: controlKey, comment_id: comment.id, quote: line.trim() },
       });
     }
@@ -268,7 +301,9 @@ async function buildResolverContext(
   const requestLine = requestComment ? coordinatorCommandLine(requestComment.body) : "";
   const requestMatch = requestComment ? RESOLVE_COMMAND.exec(requestLine) : null;
   const publishedCommentId = text(data?.published_comment_id);
-  const publishedComment = rawControlComments.find((item) => String(item.id ?? "") === publishedCommentId);
+  const publishedComment = rawControlComments.find(
+    (item) => String(item.id ?? "") === publishedCommentId,
+  );
   return {
     control_key: controlKey,
     parent_key: epicKey,
@@ -300,21 +335,26 @@ const DEFAULT_RESOLVE_SETTINGS: RecordData = {
 function resolverSettings(rawComments: readonly RecordData[], botId: string): RecordData {
   const settings = { ...DEFAULT_RESOLVE_SETTINGS };
   const normalized = issueComments(rawComments, botId);
-  const receipts = normalized.flatMap((comment) => {
-    if (comment.botAuthor !== true) return [];
-    const lines = comment.body.trim().split(/\r\n|[\n\r]/).map((line) => line.trim());
-    if (!lines[0]?.startsWith("COORDINATOR: Coordinator update - Step settings #")) return [];
-    const action = /^Coordinator action: reply-([1-9][0-9]*)$/.exec(lines.at(-1) ?? "");
-    const marker = lines.find((line) => line.startsWith("Coordinator step settings: "));
-    if (!action || !marker) return [];
-    try {
-      const changes: unknown = JSON.parse(marker.slice("Coordinator step settings: ".length));
-      const map = record(changes);
-      return map ? [{ id: BigInt(action[1]), map }] : [];
-    } catch {
-      return [];
-    }
-  }).sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
+  const receipts = normalized
+    .flatMap((comment) => {
+      if (comment.botAuthor !== true) return [];
+      const lines = comment.body
+        .trim()
+        .split(/\r\n|[\n\r]/)
+        .map((line) => line.trim());
+      if (!lines[0]?.startsWith("COORDINATOR: Coordinator update - Step settings #")) return [];
+      const action = /^Coordinator action: reply-([1-9][0-9]*)$/.exec(lines.at(-1) ?? "");
+      const marker = lines.find((line) => line.startsWith("Coordinator step settings: "));
+      if (!action || !marker) return [];
+      try {
+        const changes: unknown = JSON.parse(marker.slice("Coordinator step settings: ".length));
+        const map = record(changes);
+        return map ? [{ id: BigInt(action[1]), map }] : [];
+      } catch {
+        return [];
+      }
+    })
+    .sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
   for (const { map } of receipts) {
     for (const key of Object.keys(DEFAULT_RESOLVE_SETTINGS)) {
       const value = map[key];
@@ -325,16 +365,20 @@ function resolverSettings(rawComments: readonly RecordData[], botId: string): Re
 }
 
 function latestResolverWatermark(
-  rawControlComments: readonly RecordData[], botId: string, fallback: unknown, startedAt: string,
+  rawControlComments: readonly RecordData[],
+  botId: string,
+  fallback: unknown,
+  startedAt: string,
 ) {
   const normalized = issueComments(rawControlComments, botId);
   for (const comment of [...normalized].reverse()) {
     if (comment.botAuthor !== true || !comment.body.trim().startsWith("RESOLVER:")) continue;
-    const match = /^\[resolve-watermark: (\d{4}-\d\d-\d\dT[^ ]+) · last-ids: ([0-9,]*)\]$/m.exec(comment.body);
+    const match = /^\[resolve-watermark: (\d{4}-\d\d-\d\dT[^ ]+) · last-ids: ([0-9,]*)\]$/m.exec(
+      comment.body,
+    );
     if (!match) continue;
     const time = Date.parse(match[1]);
-    if (Number.isFinite(time))
-      return { time, ids: new Set(match[2].split(",").filter(Boolean)) };
+    if (Number.isFinite(time)) return { time, ids: new Set(match[2].split(",").filter(Boolean)) };
   }
   const fallbackTime = typeof fallback === "string" ? Date.parse(fallback) : Number.NaN;
   return {
@@ -350,40 +394,78 @@ function resolverInputComment(raw: RecordData, botId: string): boolean {
   if (!body || comment.botAuthor === true) return false;
   const author = record(raw.author);
   const accountType = String(author?.accountType ?? author?.account_type ?? "").toLowerCase();
-  const identity = [author?.accountId, author?.account_id, author?.name, author?.key,
-    author?.displayName, author?.display_name].filter((value) => typeof value === "string").join(" ");
-  if (["app", "bot", "addon"].includes(accountType) || /\b(?:bot|fullsend|triage|reviewer)\b/i.test(identity))
+  const identity = [
+    author?.accountId,
+    author?.account_id,
+    author?.name,
+    author?.key,
+    author?.displayName,
+    author?.display_name,
+  ]
+    .filter((value) => typeof value === "string")
+    .join(" ");
+  if (
+    ["app", "bot", "addon"].includes(accountType) ||
+    /\b(?:bot|fullsend|triage|reviewer)\b/i.test(identity)
+  )
     return false;
-  const first = body.split(/\r\n|[\n\r]/, 1)[0]
-    .replace(/^coordinator:[ \t]*/i, "").trim();
-  return !/^\/coord\b/i.test(first) && !body.startsWith("RESOLVER:") &&
-    !body.startsWith("COORDINATOR: Coordinator update -");
+  const first = body
+    .split(/\r\n|[\n\r]/, 1)[0]
+    .replace(/^coordinator:[ \t]*/i, "")
+    .trim();
+  return (
+    !/^\/coord\b/i.test(first) &&
+    !body.startsWith("RESOLVER:") &&
+    !body.startsWith("COORDINATOR: Coordinator update -")
+  );
 }
 
-function publishedResolverRequest(rawControlComments: readonly RecordData[], botId: string, requestId: string) {
-  return issueComments(rawControlComments, botId).some((comment) =>
-    comment.botAuthor === true && comment.body.trim().startsWith("RESOLVER:") &&
-    comment.body.split(/\r\n|[\n\r]/).some((line) => line.trim().startsWith(`Resolver run: ${requestId} `)),
+function publishedResolverRequest(
+  rawControlComments: readonly RecordData[],
+  botId: string,
+  requestId: string,
+) {
+  return issueComments(rawControlComments, botId).some(
+    (comment) =>
+      comment.botAuthor === true &&
+      comment.body.trim().startsWith("RESOLVER:") &&
+      comment.body
+        .split(/\r\n|[\n\r]/)
+        .some((line) => line.trim().startsWith(`Resolver run: ${requestId} `)),
   );
 }
 
 function autoUnblockRequest(
-  context: RecordData, rawControlComments: readonly RecordData[], botId: string,
+  context: RecordData,
+  rawControlComments: readonly RecordData[],
+  botId: string,
 ) {
   const parked = Array.isArray(context.parked_tickets) ? context.parked_tickets : [];
   const blockers = new Set<string>();
-  for (const item of parked.map(record).filter((value): value is RecordData => value !== undefined)) {
+  for (const item of parked
+    .map(record)
+    .filter((value): value is RecordData => value !== undefined)) {
     const reasons = Array.isArray(item.reasons) ? item.reasons : [];
-    for (const reason of reasons.map(record).filter((value): value is RecordData => value !== undefined)) {
+    for (const reason of reasons
+      .map(record)
+      .filter((value): value is RecordData => value !== undefined)) {
       if (reason.type === "external_dependency" && typeof reason.blocker_key === "string")
         blockers.add(reason.blocker_key);
     }
   }
   const snapshots = Array.isArray(context.ticket_snapshots) ? context.ticket_snapshots : [];
-  const completed = snapshots.map(record).filter((item): item is RecordData => item !== undefined)
-    .filter((item) => blockers.has(String(item.key)) && COMPLETE.has(String(item.status ?? "").toLowerCase()));
+  const completed = snapshots
+    .map(record)
+    .filter((item): item is RecordData => item !== undefined)
+    .filter(
+      (item) =>
+        blockers.has(String(item.key)) && COMPLETE.has(String(item.status ?? "").toLowerCase()),
+    );
   if (!completed.length) return undefined;
-  const identity = completed.map((item) => `${item.key}:${item.status}:${item.updated ?? ""}`).sort().join("\n");
+  const identity = completed
+    .map((item) => `${item.key}:${item.status}:${item.updated ?? ""}`)
+    .sort()
+    .join("\n");
   const requestId = `auto-unblock-${createHash("sha256").update(identity).digest("hex").slice(0, 20)}`;
   return publishedResolverRequest(rawControlComments, botId, requestId)
     ? undefined
@@ -391,7 +473,8 @@ function autoUnblockRequest(
 }
 
 function hasCompletedExternalParking(
-  parking: readonly RecordData[], issues: readonly RecordData[],
+  parking: readonly RecordData[],
+  issues: readonly RecordData[],
 ) {
   const blockerKeys = new Set<string>();
   for (const item of parking) {
@@ -401,31 +484,56 @@ function hasCompletedExternalParking(
         blockerKeys.add(reason.blocker_key);
     }
   }
-  return issues.some((issue) =>
-    blockerKeys.has(issueKey(issue)) && COMPLETE.has(statusName(issue).toLowerCase()),
+  return issues.some(
+    (issue) => blockerKeys.has(issueKey(issue)) && COMPLETE.has(statusName(issue).toLowerCase()),
   );
 }
 
 function autoCommentRequest(
-  context: RecordData, rawControlComments: readonly RecordData[], botId: string, startedAt: string,
+  context: RecordData,
+  rawControlComments: readonly RecordData[],
+  botId: string,
+  startedAt: string,
 ) {
-  const state = latestResolverWatermark(rawControlComments, botId, context.published_comment_created, startedAt);
-  const newComments = (Array.isArray(context.sources) ? context.sources : []).flatMap((sourceValue) => {
-    const source = record(sourceValue);
-    if (!source || !Array.isArray(source.comments)) return [];
-    return source.comments.map(record).filter((item): item is RecordData => item !== undefined)
-      .filter((raw) => {
-        const comment = issueComments([raw], botId)[0];
-        if (!comment) return false;
-        const created = typeof comment.created === "string" ? Date.parse(comment.created) : Number.NaN;
-        return comment.id !== "" && !state.ids.has(comment.id) && Number.isFinite(created) &&
-          created >= state.time && created < Date.parse(startedAt) && resolverInputComment(raw, botId);
-      })
-      .map((raw) => {
-        const comment = issueComments([raw], botId)[0];
-        return { ticket: String(source.key), id: comment?.id ?? "", created: String(comment?.created ?? "") };
-      });
-  }).sort((left, right) => left.created.localeCompare(right.created) || left.id.localeCompare(right.id));
+  const state = latestResolverWatermark(
+    rawControlComments,
+    botId,
+    context.published_comment_created,
+    startedAt,
+  );
+  const newComments = (Array.isArray(context.sources) ? context.sources : [])
+    .flatMap((sourceValue) => {
+      const source = record(sourceValue);
+      if (!source || !Array.isArray(source.comments)) return [];
+      return source.comments
+        .map(record)
+        .filter((item): item is RecordData => item !== undefined)
+        .filter((raw) => {
+          const comment = issueComments([raw], botId)[0];
+          if (!comment) return false;
+          const created =
+            typeof comment.created === "string" ? Date.parse(comment.created) : Number.NaN;
+          return (
+            comment.id !== "" &&
+            !state.ids.has(comment.id) &&
+            Number.isFinite(created) &&
+            created >= state.time &&
+            created < Date.parse(startedAt) &&
+            resolverInputComment(raw, botId)
+          );
+        })
+        .map((raw) => {
+          const comment = issueComments([raw], botId)[0];
+          return {
+            ticket: String(source.key),
+            id: comment?.id ?? "",
+            created: String(comment?.created ?? ""),
+          };
+        });
+    })
+    .sort(
+      (left, right) => left.created.localeCompare(right.created) || left.id.localeCompare(right.id),
+    );
   if (!newComments.length) return undefined;
   const identity = newComments.map((item) => `${item.ticket}#${item.id}`).join("\n");
   const requestId = `auto-comments-${createHash("sha256").update(identity).digest("hex").slice(0, 20)}`;
@@ -447,48 +555,96 @@ function autoTriageRequest(
   const batches = new Map<string, Map<string, RecordData>>();
   for (const sourceValue of sources) {
     const source = record(sourceValue);
-    if (!source || source.role !== "child" || typeof source.key !== "string" || !Array.isArray(source.comments)) continue;
-    for (const raw of source.comments.map(record).filter((item): item is RecordData => item !== undefined)) {
+    if (
+      !source ||
+      source.role !== "child" ||
+      typeof source.key !== "string" ||
+      !Array.isArray(source.comments)
+    )
+      continue;
+    for (const raw of source.comments
+      .map(record)
+      .filter((item): item is RecordData => item !== undefined)) {
       const comment = issueComments([raw], botId)[0];
       if (!comment || comment.botAuthor !== true) continue;
       const line = comment.body.trim().split(/\r\n|[\n\r]/, 1)[0];
       if (!line.startsWith(intentPrefix)) continue;
-      const match = /^Coordinator triage request: [A-Z][A-Z0-9_]*-[1-9][0-9]*#([A-Za-z0-9_-]+)\s+\S+/.exec(line);
+      const match =
+        /^Coordinator triage request: [A-Z][A-Z0-9_]*-[1-9][0-9]*#([A-Za-z0-9_-]+)\s+\S+/.exec(
+          line,
+        );
       if (!match) continue;
       const created = typeof raw.created === "string" ? raw.created : "";
       const batch = batches.get(match[1]) ?? new Map<string, RecordData>();
       const current = batch.get(source.key);
       const currentCreated = String(current?.queued_at ?? "");
       if (!current || created < currentCreated)
-        batch.set(source.key, { ticket: source.key, queue_comment_id: comment.id, queued_at: created });
+        batch.set(source.key, {
+          ticket: source.key,
+          queue_comment_id: comment.id,
+          queued_at: created,
+        });
       batches.set(match[1], batch);
     }
   }
   const cutoff = params.triageTimeoutHours * 60 * 60 * 1000;
   const hints = params.triageAuthorHints.map((item) => item.toLowerCase());
-  const candidates = [...batches.entries()].map(([batchId, queued]) => {
-    const items: RecordData[] = [...queued.values()].map((item): RecordData => {
-      const source = sources.map(record).find((value) => value?.key === item.ticket);
-      const rawComments = source && Array.isArray(source.comments)
-        ? source.comments.map(record).filter((value): value is RecordData => value !== undefined) : [];
-      const ticket = (Array.isArray(context.ticket_snapshots) ? context.ticket_snapshots : [])
-        .map(record).find((value) => value?.key === item.ticket);
-      const queuedAt = Date.parse(String(item.queued_at));
-      const hasCompletionLabel = Array.isArray(ticket?.labels) && ticket.labels.includes(params.triageCompletionLabel);
-      const hasFullsendComment = rawComments.some((raw) => {
-        const created = typeof raw.created === "string" ? Date.parse(raw.created) : Number.NaN;
-        const author = record(raw.author);
-        const identity = [author?.displayName, author?.display_name, author?.accountId, author?.account_id]
-          .filter((value) => typeof value === "string").join(" ").toLowerCase();
-        return Number.isFinite(created) && created >= queuedAt && hints.some((hint) => identity.includes(hint));
+  const candidates = [...batches.entries()]
+    .map(([batchId, queued]) => {
+      const items: RecordData[] = [...queued.values()].map((item): RecordData => {
+        const source = sources.map(record).find((value) => value?.key === item.ticket);
+        const rawComments =
+          source && Array.isArray(source.comments)
+            ? source.comments
+                .map(record)
+                .filter((value): value is RecordData => value !== undefined)
+            : [];
+        const ticket = (Array.isArray(context.ticket_snapshots) ? context.ticket_snapshots : [])
+          .map(record)
+          .find((value) => value?.key === item.ticket);
+        const queuedAt = Date.parse(String(item.queued_at));
+        const hasCompletionLabel =
+          Array.isArray(ticket?.labels) && ticket.labels.includes(params.triageCompletionLabel);
+        const hasFullsendComment = rawComments.some((raw) => {
+          const created = typeof raw.created === "string" ? Date.parse(raw.created) : Number.NaN;
+          const author = record(raw.author);
+          const identity = [
+            author?.displayName,
+            author?.display_name,
+            author?.accountId,
+            author?.account_id,
+          ]
+            .filter((value) => typeof value === "string")
+            .join(" ")
+            .toLowerCase();
+          return (
+            Number.isFinite(created) &&
+            created >= queuedAt &&
+            hints.some((hint) => identity.includes(hint))
+          );
+        });
+        const done = hasCompletionLabel && hasFullsendComment;
+        const timedOut =
+          !done && Number.isFinite(queuedAt) && Date.parse(startedAt) - queuedAt >= cutoff;
+        const status = done ? "done" : timedOut ? "timed_out" : "pending";
+        return {
+          ...item,
+          status,
+          has_completion_label: hasCompletionLabel,
+          has_fullsend_comment: hasFullsendComment,
+          timed_out: timedOut,
+        };
       });
-      const done = hasCompletionLabel && hasFullsendComment;
-      const timedOut = !done && Number.isFinite(queuedAt) && Date.parse(startedAt) - queuedAt >= cutoff;
-      const status = done ? "done" : timedOut ? "timed_out" : "pending";
-      return { ...item, status, has_completion_label: hasCompletionLabel, has_fullsend_comment: hasFullsendComment, timed_out: timedOut };
-    });
-    return { batchId, items, latestQueuedAt: items.map((item) => Date.parse(String(item.queued_at))).sort((a, b) => b - a)[0] ?? 0 };
-  }).filter((batch) => batch.items.length > 0 && batch.items.every((item) => item.status !== "pending"))
+      return {
+        batchId,
+        items,
+        latestQueuedAt:
+          items.map((item) => Date.parse(String(item.queued_at))).sort((a, b) => b - a)[0] ?? 0,
+      };
+    })
+    .filter(
+      (batch) => batch.items.length > 0 && batch.items.every((item) => item.status !== "pending"),
+    )
     .sort((left, right) => right.latestQueuedAt - left.latestQueuedAt);
   const batch = candidates[0];
   if (!batch) return undefined;
@@ -539,9 +695,10 @@ function resolverDecisionContext(
     command: accept
       ? {
           kind: "accept",
-          action_ids: accept[1].toLowerCase() === "all"
-            ? "all"
-            : accept[1].split(",").map((item) => item.trim().toUpperCase()),
+          action_ids:
+            accept[1].toLowerCase() === "all"
+              ? "all"
+              : accept[1].split(",").map((item) => item.trim().toUpperCase()),
         }
       : { kind: "reject", action_id: reject![1].toUpperCase(), reason: reject![2].trim() },
     plan_current: plannerPlanCurrent,
@@ -1269,7 +1426,14 @@ export const fabricProjectState = definePreflight({
       const projects: RecordData[] = [];
       const capacitySearches = new Map<string, Promise<RecordData[]>>();
       const hasNewFeedback = controls.some(({ newComments }) => newComments.length > 0);
-      for (const { control, comments, rawComments, task, plannerDocument, newComments } of controls) {
+      for (const {
+        control,
+        comments,
+        rawComments,
+        task,
+        plannerDocument,
+        newComments,
+      } of controls) {
         const controlKey = issueKey(control);
         operation = `assess Jira control ${controlKey}`;
         requireFields(control, ["summary", "description", "status", "parent", teamFieldId]);
@@ -1363,16 +1527,18 @@ export const fabricProjectState = definePreflight({
         for (let index = 0; index < pending.length; index++) {
           const key = pending[index];
           if (seen.has(key)) continue;
-          const issue = allByKey.get(key) ?? await reads.issue(key, [
-            ...baseFields,
-            "updated",
-            "priority",
-            "issuetype",
-            "labels",
-            "issuelinks",
-            "assignee",
-            teamFieldId,
-          ]);
+          const issue =
+            allByKey.get(key) ??
+            (await reads.issue(key, [
+              ...baseFields,
+              "updated",
+              "priority",
+              "issuetype",
+              "labels",
+              "issuelinks",
+              "assignee",
+              teamFieldId,
+            ]));
           seen.add(key);
           prerequisites.push(issue);
           pending.push(...linkedIssues(issue).blockers);
@@ -1565,11 +1731,12 @@ export const fabricProjectState = definePreflight({
           controlKey,
           comments,
           metadata?.processed_comment_ids,
-        ).map((item) => comments.find((comment) => comment.id === item.id))
+        )
+          .map((item) => comments.find((comment) => comment.id === item.id))
           .filter((item): item is CommentRecord => item !== undefined);
-        const resolveRequest = [...unprocessedComments].reverse().find((comment) =>
-          RESOLVE_COMMAND.test(coordinatorCommandLine(comment.body)),
-        );
+        const resolveRequest = [...unprocessedComments]
+          .reverse()
+          .find((comment) => RESOLVE_COMMAND.test(coordinatorCommandLine(comment.body)));
         const resolveMatch = resolveRequest
           ? RESOLVE_COMMAND.exec(coordinatorCommandLine(resolveRequest.body))
           : null;
@@ -1592,10 +1759,10 @@ export const fabricProjectState = definePreflight({
         if (!resolver_context) {
           const resolveSettings = resolverSettings(rawComments, botId ?? "");
           const parked = Array.isArray(planner_plan.parking) ? planner_plan.parking : [];
-          const hasCompletedParkedBlocker = hasCompletedExternalParking(
-            parked,
-            [...children, ...prerequisites],
-          );
+          const hasCompletedParkedBlocker = hasCompletedExternalParking(parked, [
+            ...children,
+            ...prerequisites,
+          ]);
           const shouldScan =
             resolveSettings["resolve-on-comments"] === "true" ||
             resolveSettings["resolve-after-triage"] === "true" ||
@@ -1624,7 +1791,14 @@ export const fabricProjectState = definePreflight({
                 ? autoCommentRequest(context, rawComments, botId ?? "", startedAt)
                 : undefined) ??
               (resolveSettings["resolve-after-triage"] === "true"
-                ? autoTriageRequest(context, rawComments, botId ?? "", controlKey, params, startedAt)
+                ? autoTriageRequest(
+                    context,
+                    rawComments,
+                    botId ?? "",
+                    controlKey,
+                    params,
+                    startedAt,
+                  )
                 : undefined);
             if (trigger) {
               resolver_context = {
@@ -1639,20 +1813,29 @@ export const fabricProjectState = definePreflight({
             }
           }
         }
-        const decisionRequest = [...unprocessedComments].reverse().find((comment) =>
-          ACCEPT_COMMAND.test(coordinatorCommandLine(comment.body)) ||
-          REJECT_COMMAND.test(coordinatorCommandLine(comment.body)),
-        );
+        const decisionRequest = [...unprocessedComments]
+          .reverse()
+          .find(
+            (comment) =>
+              ACCEPT_COMMAND.test(coordinatorCommandLine(comment.body)) ||
+              REJECT_COMMAND.test(coordinatorCommandLine(comment.body)),
+          );
         const resolver_decision = decisionRequest
-          ? resolverDecisionContext(control, rawComments, decisionRequest, planner_plan.current, botId ?? "")
+          ? resolverDecisionContext(
+              control,
+              rawComments,
+              decisionRequest,
+              planner_plan.current,
+              botId ?? "",
+            )
           : undefined;
         if (
           previous !== snapshot_hash ||
           (params.placement_required && newComments.length > 0) ||
           (!params.placement_required && !assessment.state) ||
           planner_reinitialization_required ||
-          !!resolver_context ||
-          !!resolver_decision
+          resolver_context ||
+          resolver_decision
         ) {
           projects.push({
             ...identity,

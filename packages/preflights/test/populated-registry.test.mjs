@@ -54,14 +54,19 @@ test("fabric-project-state validates the flattened coordinator inputs", () => {
   };
   const result = validateConfig([{ id, with: params }], registry);
   assert.equal(result.ok, true);
-  assert.deepEqual(result.entries, [{ id, params: {
-    ...params,
-    placement_required: false,
-    triageCompletionLabel: "triaged",
-    triageLabels: ["triaged"],
-    triageTimeoutHours: 24,
-    triageAuthorHints: ["fullsend"],
-  } }]);
+  assert.deepEqual(result.entries, [
+    {
+      id,
+      params: {
+        ...params,
+        placement_required: false,
+        triageCompletionLabel: "triaged",
+        triageLabels: ["triaged"],
+        triageTimeoutHours: 24,
+        triageAuthorHints: ["fullsend"],
+      },
+    },
+  ]);
   const placement = validateConfig(
     [{ id, with: { ...params, placement_required: true } }],
     registry,

@@ -233,7 +233,9 @@ function legacyPlanningLabelsOnly(
   const userLabels = (items: unknown[]): string[] => {
     if (items.some((item) => typeof item !== "string"))
       throw new Error("Invalid stored planning labels");
-    return sorted(items.filter((label): label is string => typeof label === "string" && !excluded.has(label)));
+    return sorted(
+      items.filter((label): label is string => typeof label === "string" && !excluded.has(label)),
+    );
   };
   const oldUser = userLabels(oldLabels);
   const newUser = userLabels(newLabels);
