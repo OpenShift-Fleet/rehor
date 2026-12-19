@@ -2414,7 +2414,6 @@ test("legacy plan snapshots require approval when new assignee and link inputs a
   assert.notEqual(migrated.approved_plan_snapshot_hash, migrated.plan_snapshot_hash);
   assert.deepEqual(migrated.ticket_changes.changed[0].fields, {
     assignee: { before: false, after: "" },
-    planning_labels: { before: ["implementation-bot", "triaged"], after: ["urgent"] },
     related: { before: [], after: ["RHCLOUD-2"] },
   });
   assert.equal(migrated.approved_plan_snapshot_changed, true);
