@@ -291,6 +291,43 @@ function pySplitlines(body: string): string[] {
   return body.split(/\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]/);
 }
 
+const COORDINATOR_UPDATES_START = "---- coordinator-updates:start ----";
+const COORDINATOR_UPDATES_END = "---- coordinator-updates:end ----";
+const COORDINATOR_UPDATES_TITLE = "Coordinator updates (managed by the bot, do not edit)";
+const PYTHON_WHITESPACE = /^[\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/g;
+
+function pythonStrip(value: string): string {
+  return value.replace(PYTHON_WHITESPACE, "");
+}
+
+/** Remove Coordinator-managed description notes exactly as the Fabric Python helper does. */
+export function stripCoordinatorUpdates(value: string): string {
+  let lines = pySplitlines(value);
+  while (true) {
+    const starts = lines.flatMap((line, index) =>
+      pythonStrip(line) === COORDINATOR_UPDATES_START ? [index] : [],
+    );
+    const ends = lines.flatMap((line, index) =>
+      pythonStrip(line) === COORDINATOR_UPDATES_END ? [index] : [],
+    );
+    const titles = lines.flatMap((line, index) =>
+      pythonStrip(line) === COORDINATOR_UPDATES_TITLE ? [index] : [],
+    );
+    if (starts.length || titles.length) {
+      const first = starts[0] ?? titles[0];
+      const end = ends.find((index) => index > first);
+      lines = [...lines.slice(0, first), ...(end === undefined ? [] : lines.slice(end + 1))];
+      continue;
+    }
+    if (ends.length) {
+      lines = lines.filter((_line, index) => index !== ends.at(-1));
+      continue;
+    }
+    break;
+  }
+  return pythonStrip(lines.join("\n"));
+}
+
 /** A control-ticket comment normalized the way the Fabric Python reads it. */
 export type CommentRecord = {
   id: string;

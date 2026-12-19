@@ -71,6 +71,7 @@ export type PlannerPlan = {
   tickets?: RecordData[];
   excluded_ticket_keys?: string[];
   deferred_placement_keys?: string[];
+  parking?: RecordData[];
   state_missing?: boolean;
   reinitialization_required?: boolean;
   reinitialization_action_id?: string;
@@ -464,6 +465,9 @@ export function currentPlannerPlan(
     tickets: planTickets,
     ...(excluded.size ? { excluded_ticket_keys: [...excluded].sort() } : {}),
     ...(deferred.size ? { deferred_placement_keys: [...deferred].sort() } : {}),
+    parking: Array.isArray(plan.parking)
+      ? plan.parking.map(record).filter((item): item is RecordData => item !== undefined)
+      : [],
   };
 }
 
