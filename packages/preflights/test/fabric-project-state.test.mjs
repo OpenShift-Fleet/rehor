@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { stringify } from "yaml";
 import {
@@ -14,6 +16,7 @@ import {
   planSnapshot,
 } from "../dist/preflights/fabric-project-state/plan.js";
 import { currentPlannerPlan } from "../dist/preflights/fabric-project-state/planner.js";
+import { stripCoordinatorUpdates } from "../dist/preflights/fabric-project-state/snapshot.js";
 import { createPreflightRunContext } from "../dist/shared/run-context.js";
 
 const instanceId = "coordinator";
@@ -22,9 +25,33 @@ const teamFieldId = "customfield_10001";
 const controlLabel = "dev-bot-coordinator";
 const implementationLabel = "implementation-bot";
 const repos = { demo: { upstream: "https://github.com/org/demo.git" } };
+const parkedBlockerFixture = JSON.parse(
+  readFileSync(
+    new URL("./fixtures/project-state-parity/parked-external-blocker.json", import.meta.url),
+    "utf8",
+  ),
+);
+const coordinatorUpdatesFixture = JSON.parse(
+  readFileSync(
+    new URL("./fixtures/project-state-parity/coordinator-updates.json", import.meta.url),
+    "utf8",
+  ),
+);
+const planningLabelFixture = JSON.parse(
+  readFileSync(
+    new URL("./fixtures/project-state-parity/planning-label-snapshot.json", import.meta.url),
+    "utf8",
+  ),
+);
 const parent = {
   key: parentKey,
-  fields: { summary: "Parent 🧶", description: null, status: { name: "New" } },
+  fields: {
+    summary: "Parent 🧶",
+    description: null,
+    status: { name: "New" },
+    labels: [],
+    [teamFieldId]: null,
+  },
 };
 const ticket = (number, extra = {}) => ({
   key: `RHCLOUD-${number}`,
@@ -270,19 +297,40 @@ async function run(options = {}) {
             ? new Response("forbidden", { status: 403 })
             : jiraResponse({ accountId: "authenticated-bot" });
         if (pathname.endsWith(`/issue/${control.key}/comment`)) {
-          const startAt = Number(searchParams.get("startAt"));
+          assert.equal(searchParams.get("maxResults"), "50");
+          assert.equal(searchParams.get("orderBy"), "-created");
+          const newest = comments.slice(-50).reverse();
           return jiraResponse(
             options.truncateComments
-              ? { comments: [], total: 1, startAt }
+              ? { comments: [], total: 1, startAt: 0 }
               : {
-                  comments: comments.slice(startAt, startAt + 1),
+                  comments: newest,
                   total: options.commentTotal ?? comments.length,
-                  startAt,
+                  startAt: 0,
                 },
           );
         }
+        const issueCommentMatch = /\/issue\/([^/]+)\/comment$/.exec(pathname);
+        if (issueCommentMatch) {
+          const key = decodeURIComponent(issueCommentMatch[1]);
+          const rows = options.issueComments?.[key] ?? [];
+          assert.equal(searchParams.get("maxResults"), "50");
+          assert.equal(searchParams.get("orderBy"), "-created");
+          return jiraResponse({
+            comments: rows.slice(-50).reverse(),
+            total: rows.length,
+            startAt: 0,
+          });
+        }
         if (pathname.endsWith(`/issue/${control.key}`)) return jiraResponse(controlIssue);
         if (pathname.endsWith(`/issue/${parentKey}`)) return jiraResponse(options.parent ?? parent);
+        const issueKey = decodeURIComponent(pathname.split("/").at(-1) ?? "");
+        const externalIssue =
+          options.externalIssues?.[issueKey] ??
+          (issueKey === "RHCLOUD-9"
+            ? ticket(9, { parent: { key: "RHCLOUD-900" }, status: { name: "Done" } })
+            : undefined);
+        if (externalIssue) return jiraResponse(externalIssue);
         assert.equal(searchParams.get("state"), "open");
         options.githubReads?.push(pathname);
         const upstreamStatus = options.githubStatuses?.[pathname];
@@ -317,6 +365,423 @@ function project(result) {
   return payload.projects[0];
 }
 
+test("the Coordinator comment snapshot reads only the latest 50 comments in chronological order", async () => {
+  const comments = Array.from({ length: 65 }, (_unused, index) => ({
+    id: String(index + 1),
+    body: `Human update ${index + 1}`,
+    created: new Date(Date.UTC(2026, 11, 18, 0, index)).toISOString(),
+    author: { accountId: `human-${index + 1}` },
+  }));
+  const result = project(await run({ comments }));
+  assert.deepEqual(
+    result.new_comments.map(({ id }) => id),
+    Array.from({ length: 50 }, (_unused, index) => String(index + 16)),
+  );
+});
+
+test("resolve context includes the latest 50 Epic comments and all scoped child comment windows", async () => {
+  const request = {
+    id: "100",
+    body: "/coord resolve",
+    created: "2026-12-18T12:00:00.000Z",
+    author: { accountId: "human-user", accountType: "atlassian", displayName: "Human" },
+  };
+  const epicComments = Array.from({ length: 70 }, (_unused, index) => ({
+    id: String(index + 1),
+    body: `Epic update ${index + 1}`,
+    created: new Date(Date.UTC(2026, 11, 17, 0, index)).toISOString(),
+    author: { accountId: `epic-${index + 1}`, accountType: "atlassian" },
+  }));
+  const childComments = Array.from({ length: 12 }, (_unused, index) => ({
+    id: String(index + 201),
+    body: `Child update ${index + 1}`,
+    created: new Date(Date.UTC(2026, 11, 18, 0, index)).toISOString(),
+    author: { accountId: `child-${index + 1}`, accountType: "atlassian" },
+  }));
+  const result = project(
+    await run({
+      comments: [request],
+      children: [ticket(4)],
+      tasks: [task("prior-snapshot")],
+      issueComments: { [parentKey]: epicComments, "RHCLOUD-4": childComments },
+    }),
+  );
+  const resolver = result.resolver_context;
+  assert.equal(resolver.control_key, control.key);
+  assert.equal(resolver.parent_key, parentKey);
+  const epic = resolver.sources.find(({ role }) => role === "epic");
+  const child = resolver.sources.find(({ key }) => key === "RHCLOUD-4");
+  assert.equal(epic.comments.length, 50);
+  assert.deepEqual(
+    epic.comments.map(({ id }) => String(id)),
+    Array.from({ length: 50 }, (_unused, index) => String(index + 21)),
+  );
+  assert.equal(child.comments.length, 12);
+  assert.equal(child.comments[0].id, "201");
+});
+
+test("automatic on-comments resolution starts from new comments inside the latest 50 issue windows", async () => {
+  const baseline = project(await run());
+  const now = Date.now();
+  const watermark = new Date(now - 60_000).toISOString();
+  const newComment = new Date(now - 20_000).toISOString();
+  const duringRun = new Date(now + 60_000).toISOString();
+  const stepSettings = {
+    id: "90",
+    body: [
+      "COORDINATOR: Coordinator update - Step settings #1",
+      "",
+      'Coordinator step settings: {"resolve-on-comments":"true"}',
+      "Coordinator action: reply-90",
+    ].join("\n"),
+    created: watermark,
+    author: { accountId: "authenticated-bot" },
+  };
+  const receipt = {
+    id: "91",
+    body: `RESOLVER: Coordinator update - Comment resolution\n\n[resolve-watermark: ${watermark} · last-ids: ]\nResolver run: prior 0000000000000000000000000000000000000000000000000000000000000000`,
+    created: watermark,
+    author: { accountId: "authenticated-bot" },
+  };
+  const result = await run({
+    comments: [approval, ownComment, stepSettings, receipt],
+    tasks: [
+      task(baseline.snapshot_hash, {
+        status: "in_progress",
+        metadata: { snapshot_hash: baseline.snapshot_hash, processed_comment_ids: [approval.id] },
+      }),
+    ],
+    issueComments: {
+      [parentKey]: [
+        {
+          id: "301",
+          body: "The Epic now has a new decision to review.",
+          created: newComment,
+          author: { accountId: "human-epic-author", accountType: "atlassian" },
+        },
+        {
+          id: "302",
+          body: "This comment arrived during the scan and belongs to the next run.",
+          created: duringRun,
+          author: { accountId: "human-late-author", accountType: "atlassian" },
+        },
+      ],
+    },
+  });
+  const current = project(result);
+  assert.equal(current.resolver_context.trigger_kind, "on_comments");
+  const expectedId = `auto-comments-${createHash("sha256").update(`${parentKey}#301`).digest("hex").slice(0, 20)}`;
+  assert.equal(current.resolver_context.request_comment_id, expectedId);
+  assert.ok(Date.parse(current.resolver_context.run_started) < Date.parse(duringRun));
+  assert.equal(
+    current.resolver_context.sources.find(({ role }) => role === "epic").comments.length,
+    2,
+  );
+});
+
+test("plan snapshots exclude configured Fullsend labels but retain unclarified", () => {
+  const source = ticket(Number(planningLabelFixture.issue_key.split("-")[1]), {
+    labels: planningLabelFixture.labels,
+  });
+  const snapshot = planSnapshot(
+    [source],
+    teamFieldId,
+    planningLabelFixture.implementation_label,
+    undefined,
+    new Set(planningLabelFixture.triage_labels),
+  );
+  assert.deepEqual(
+    snapshot[planningLabelFixture.issue_key].planning_labels,
+    planningLabelFixture.expected.planning_labels,
+  );
+  assert.deepEqual(
+    snapshot[planningLabelFixture.issue_key].phase_labels,
+    planningLabelFixture.expected.phase_labels,
+  );
+  assert.deepEqual(
+    snapshot[planningLabelFixture.issue_key].repo_labels,
+    planningLabelFixture.expected.repo_labels,
+  );
+});
+
+test("automatic on-unblock resolution starts when a parked external blocker is complete", async () => {
+  const work = ticket(4, {
+    issuelinks: [{ type: { name: "Blocks" }, inwardIssue: { key: "RHCLOUD-9" } }],
+  });
+  const first = project(await run({ children: [work] }));
+  const parking = [
+    {
+      ticket_id: "RHCLOUD-4",
+      reasons: [
+        {
+          type: "external_dependency",
+          blocker_key: "RHCLOUD-9",
+          status: "In Progress",
+          in_epic: false,
+        },
+      ],
+    },
+  ];
+  const document = plannerTaskDocument([work], { parking });
+  const result = await run({
+    children: [work],
+    tasks: [
+      task(first.snapshot_hash, {
+        status: "in_progress",
+        metadata: { snapshot_hash: first.snapshot_hash, plan_snapshot: first.plan_snapshot },
+      }),
+    ],
+    taskDocuments: { [control.key]: document },
+  });
+  const current = project(result);
+  assert.equal(current.resolver_context.trigger_kind, "on_unblock");
+  assert.match(current.resolver_context.request_comment_id, /^auto-unblock-[0-9a-f]{20}$/);
+  assert.equal(
+    current.resolver_context.ticket_snapshots.find(({ key }) => key === "RHCLOUD-9").status,
+    "Done",
+  );
+});
+
+test("automatic after-triage resolution waits for the configured timeout", async () => {
+  const now = Date.now();
+  const queuedAt = new Date(now - 2 * 60 * 60 * 1000).toISOString();
+  const settings = {
+    id: "90",
+    body: [
+      "COORDINATOR: Coordinator update - Step settings #1",
+      "",
+      'Coordinator step settings: {"resolve-after-triage":"true"}',
+      "Coordinator action: reply-90",
+    ].join("\n"),
+    created: new Date(now - 30_000).toISOString(),
+    author: { accountId: "authenticated-bot" },
+  };
+  const anchor = {
+    id: "401",
+    body: "Coordinator triage request: RHCLOUD-2#batch-7 /triage",
+    created: queuedAt,
+    author: { accountId: "authenticated-bot" },
+  };
+  const result = await run({
+    comments: [approval, ownComment, settings],
+    issueComments: { "RHCLOUD-4": [anchor] },
+    params: { triageTimeoutHours: 1 },
+  });
+  const current = project(result);
+  assert.equal(current.resolver_context.trigger_kind, "after_triage");
+  assert.equal(current.resolver_context.triage_completion.batch_id, "batch-7");
+  assert.equal(current.resolver_context.triage_completion.items[0].status, "timed_out");
+  assert.equal(current.resolver_context.triage_completion.items[0].queue_comment_id, "401");
+});
+
+test("automatic after-triage resolution recognizes the configured label and nested Jira author", async () => {
+  const now = Date.now();
+  const queuedAt = new Date(now - 2 * 60 * 60 * 1000).toISOString();
+  const fullsendAt = new Date(now - 60 * 60 * 1000).toISOString();
+  const settings = {
+    id: "90",
+    body: [
+      "COORDINATOR: Coordinator update - Step settings #1",
+      "",
+      'Coordinator step settings: {"resolve-after-triage":"true"}',
+      "Coordinator action: reply-90",
+    ].join("\n"),
+    created: new Date(now - 30_000).toISOString(),
+    author: { accountId: "authenticated-bot" },
+  };
+  const anchor = {
+    id: "401",
+    body: "Coordinator triage request: RHCLOUD-2#batch-8 /triage",
+    created: queuedAt,
+    author: { accountId: "authenticated-bot" },
+  };
+  const completion = {
+    id: "402",
+    body: "Fullsend triage completed.",
+    created: fullsendAt,
+    author: {
+      accountId: "fullsend-service",
+      displayName: "RH Platform Services Fullsend",
+      accountType: "app",
+    },
+  };
+  const result = await run({
+    comments: [approval, ownComment, settings],
+    children: [ticket(4, { labels: ["triage-done", "fullsend-processing"] })],
+    issueComments: { "RHCLOUD-4": [anchor, completion] },
+    params: {
+      triageCompletionLabel: "triage-done",
+      triageLabels: ["triage-done", "fullsend-processing"],
+      triageAuthorHints: ["RH Platform Services"],
+      triageTimeoutHours: 24,
+    },
+  });
+  const current = project(result);
+  assert.equal(current.resolver_context.trigger_kind, "after_triage");
+  assert.equal(current.resolver_context.triage_completion.items[0].status, "done");
+  assert.equal(current.resolver_context.triage_completion.items[0].has_completion_label, true);
+  assert.equal(current.resolver_context.triage_completion.items[0].has_fullsend_comment, true);
+  assert.equal(current.resolver_context.triage_completion.completion_label, "triage-done");
+});
+
+test("a selected control Team scopes tickets while retaining cross-Team prerequisites", async () => {
+  const work = ticket(4, {
+    issuelinks: [{ type: { name: "Blocks" }, inwardIssue: { key: "RHCLOUD-5" } }],
+  });
+  const dependency = ticket(5, {
+    [teamFieldId]: { id: "other-team" },
+    status: { name: "Done" },
+  });
+  const unrelated = ticket(6, { [teamFieldId]: { id: "other-team" } });
+  const unassigned = ticket(7, { [teamFieldId]: null });
+  const options = { children: [work, dependency, unrelated, unassigned] };
+  const initial = project(await run(options));
+  assert.deepEqual(
+    initial.tickets.map(({ key }) => key),
+    ["RHCLOUD-4"],
+  );
+  assert.deepEqual(initial.ready, [{ key: "RHCLOUD-4", repo_candidates: ["demo"] }]);
+  unrelated.fields.summary = "A change outside the selected Team";
+  assert.equal(project(await run(options)).snapshot_hash, initial.snapshot_hash);
+  dependency.fields.status = { name: "In Progress" };
+  const waiting = project(await run(options));
+  assert.notEqual(waiting.snapshot_hash, initial.snapshot_hash);
+  assert.deepEqual(waiting.ready, []);
+  assert.deepEqual(waiting.waiting, ["RHCLOUD-4"]);
+});
+
+test("without a selected control Team the preflight includes all Teams", async () => {
+  const unscoped = structuredClone(control);
+  unscoped.fields[teamFieldId] = null;
+  const result = project(
+    await run({
+      control: unscoped,
+      children: [ticket(4), ticket(5, { [teamFieldId]: { id: "other-team" } })],
+      params: { placement_required: true },
+    }),
+  );
+  assert.deepEqual(
+    result.tickets.map(({ key }) => key),
+    ["RHCLOUD-4", "RHCLOUD-5"],
+  );
+});
+
+test("parked and external blocker assessment matches the shared parity fixture", async () => {
+  const fixture = parkedBlockerFixture;
+  const workTicket = (item) =>
+    ticket(Number(item.key.split("-").at(-1)), {
+      labels: item.labels,
+      issuelinks: [
+        {
+          type: { name: "Blocks", inward: "is blocked by" },
+          inwardIssue: { key: item.blocker_key },
+        },
+      ],
+    });
+  const parked = workTicket(fixture.parked_ticket);
+  const active = workTicket(fixture.active_ticket);
+  const blocker = ticket(Number(fixture.external_blocker.key.split("-").at(-1)), {
+    parent: { key: "RHCLOUD-800" },
+    updated: fixture.external_blocker.updated,
+    status: { name: fixture.external_blocker.status },
+    labels: [],
+  });
+  const options = {
+    children: [parked, active],
+    externalIssues: { [fixture.external_blocker.key]: blocker },
+  };
+  const first = project(await run(options));
+  assert.deepEqual(
+    first.tickets.map(({ key }) => key),
+    [parked.key, active.key],
+  );
+  assert.deepEqual(first.parked, fixture.expected.parked);
+  assert.deepEqual(first.ready, []);
+  assert.deepEqual(first.waiting, fixture.expected.waiting_while_blocked);
+  assert.deepEqual(first.gaps, []);
+
+  const completedBlocker = structuredClone(blocker);
+  completedBlocker.fields.updated = "2026-12-18T11:00:00.000+0000";
+  completedBlocker.fields.status = { name: "Done" };
+  const after = project(
+    await run({
+      ...options,
+      externalIssues: { "RHCLOUD-900": completedBlocker },
+    }),
+  );
+  assert.notEqual(after.snapshot_hash, first.snapshot_hash);
+  assert.equal(after.plan_snapshot_hash, first.plan_snapshot_hash);
+  assert.deepEqual(after.parked, fixture.expected.parked);
+  assert.deepEqual(after.waiting, []);
+  assert.deepEqual(
+    after.ready.map(({ key }) => key),
+    fixture.expected.ready_after_blocker_completes,
+  );
+});
+
+test("the validated plan parking list excludes a ticket from readiness before its label is mirrored", async () => {
+  const child = ticket(4, { labels: ["phase:01", "dev-bot-agent-ready", "repo:demo"] });
+  const document = plannerTaskDocument([child], {
+    parking: [
+      {
+        ticket_id: child.key,
+        reasons: [{ type: "question", question_ids: ["Q-2"] }],
+      },
+    ],
+  });
+  const result = project(
+    await run({
+      children: [child],
+      tasks: [task("prior-snapshot")],
+      taskDocuments: { [control.key]: document },
+    }),
+  );
+  assert.equal(result.planner_plan_current, true);
+  assert.deepEqual(result.parked, [child.key]);
+  assert.deepEqual(result.ready, []);
+  assert.deepEqual(result.gaps, []);
+});
+
+test("Python and TypeScript strip coordinator updates identically without changing either digest", async () => {
+  for (const item of coordinatorUpdatesFixture.cases)
+    assert.equal(stripCoordinatorUpdates(item.input), item.output, item.name);
+  assert.equal(
+    planDigest(coordinatorUpdatesFixture.snapshot),
+    coordinatorUpdatesFixture.snapshot_sha256,
+  );
+
+  const baseline = ticket(4, { description: "Ticket details." });
+  const managed = ticket(4, { description: coordinatorUpdatesFixture.cases[1].input });
+  const baselinePlan = planSnapshot([baseline], teamFieldId, implementationLabel);
+  const managedPlan = planSnapshot([managed], teamFieldId, implementationLabel);
+  assert.deepEqual(managedPlan, baselinePlan);
+  assert.equal(planDigest(managedPlan), planDigest(baselinePlan));
+
+  const baselineFingerprint = project(await run({ children: [baseline] })).snapshot_hash;
+  const managedFingerprint = project(await run({ children: [managed] })).snapshot_hash;
+  assert.equal(managedFingerprint, baselineFingerprint);
+
+  const baselineAdf = ticket(4, { description: adf("paragraph", "Ticket details.") });
+  const managedAdf = ticket(4, {
+    description: adf("paragraph", coordinatorUpdatesFixture.cases[1].input),
+  });
+  assert.equal(
+    project(await run({ children: [managedAdf] })).snapshot_hash,
+    project(await run({ children: [baselineAdf] })).snapshot_hash,
+  );
+  for (const item of coordinatorUpdatesFixture.cases.filter(
+    ({ name }) => name === "managed block" || name.includes("marker"),
+  )) {
+    const before = ticket(4, { description: adf("paragraph", item.output) });
+    const after = ticket(4, { description: adf("paragraph", item.input) });
+    assert.equal(
+      project(await run({ children: [after] })).snapshot_hash,
+      project(await run({ children: [before] })).snapshot_hash,
+      item.name,
+    );
+  }
+});
+
 const plannerCommand = (id, body = "/coord plan focus on rollout") => ({
   id,
   body,
@@ -339,7 +804,7 @@ const coordinationBlock = (hash, tickets, omitHash = false) =>
   }) +
   "\n```";
 
-function plannerTaskDocument(children, { snapshotChildren = children } = {}) {
+function plannerTaskDocument(children, { snapshotChildren = children, parking = [] } = {}) {
   const ticketSnapshot = plannerTicketSnapshot(snapshotChildren, teamFieldId);
   const inputSnapshotHash = planDigest(ticketSnapshot);
   const planTickets = snapshotChildren.map((issue) => ({
@@ -367,6 +832,7 @@ function plannerTaskDocument(children, { snapshotChildren = children } = {}) {
       epic_key: parentKey,
       input_snapshot_hash: inputSnapshotHash,
       tickets: planTickets,
+      parking,
       diff: [],
       questions: [],
       assumptions: [],
@@ -419,6 +885,7 @@ test("preflight tracks a Framework-owned Chrome ticket using the shared catalog 
     labels: ["phase:01", "repo:insights-chrome", "dev-bot-agent-ready"],
   });
   const delegatedControl = structuredClone(control);
+  delegatedControl.fields[teamFieldId] = null;
   delegatedControl.fields.labels.push("repo:insights-chrome");
   const document = plannerTaskDocument([chrome]);
   const catalog = {
@@ -442,6 +909,7 @@ test("preflight tracks a Framework-owned Chrome ticket using the shared catalog 
     },
   };
   document.data.validation_manifest = {
+    control_team_id: "team-1",
     delegated_implementations: { "insights-chrome": delegation },
   };
   const routing = { lane: "agent", repository: "insights-chrome", agent: delegation.agent };
@@ -538,7 +1006,10 @@ test("preflight tracks a Framework-owned Chrome ticket using the shared catalog 
     await t.test(reason, async () => {
       const candidate = plannerTaskDocument([issue]);
       candidate.data.plan.tickets[0].routing = routing;
-      candidate.data.validation_manifest = { delegated_implementations: savedRoutes };
+      candidate.data.validation_manifest = {
+        control_team_id: "team-1",
+        delegated_implementations: savedRoutes,
+      };
       const result = project(
         await run({
           ...options,
@@ -719,7 +1190,7 @@ test("a later phase can start while unrelated earlier work is in progress", asyn
   assert.ok(reopened.waiting.includes(ready.key));
 });
 
-test("selects direct Epic scope, waits on external blockers, and observes PR-only changes", async () => {
+test("selects direct Epic scope, releases completed external blockers, and observes PR-only changes", async () => {
   const first = project(await run());
   assert.equal(first.team_id, "team-1");
   assert.equal(first.first_run, true);
@@ -728,22 +1199,23 @@ test("selects direct Epic scope, waits on external blockers, and observes PR-onl
     first.tickets.map(({ key }) => key),
     ["RHCLOUD-3", "RHCLOUD-4", "RHCLOUD-5"],
   );
-  assert.deepEqual(first.ready, [{ key: "RHCLOUD-4", repo_candidates: ["demo"] }]);
-  assert.deepEqual(first.waiting, ["RHCLOUD-5"]);
+  assert.deepEqual(first.ready, [
+    { key: "RHCLOUD-4", repo_candidates: ["demo"] },
+    { key: "RHCLOUD-5", repo_candidates: ["demo"] },
+  ]);
+  assert.deepEqual(first.waiting, []);
   assert.deepEqual(first.new_comments, [
     { id: approval.id, body: "COORDINATOR: approved café", created: approval.created },
   ]);
   // The normalized plan snapshot records the same directional links used by
   // the execution gate, so dependency changes also trigger plan review.
   assert.deepEqual(first.plan_snapshot["RHCLOUD-5"].blockers, ["RHCLOUD-9"]);
-  assert.deepEqual(first.waiting, ["RHCLOUD-5"]);
-  // Golden digests from the real deployed pipeline: mcp-atlassian 0.23.1
-  // models plus the Fabric Python reference (upstream 1c46494), regenerated
-  // through test/fixtures/project-state-parity/generate.py and verified
-  // against project_coordinator.fingerprint at the same reference.
+  assert.deepEqual(first.waiting, []);
+  // The current fingerprint also observes prerequisite changes so a completed
+  // blocker wakes the Coordinator without requiring a ticket edit.
   assert.equal(
     first.snapshot_hash,
-    "d74b94cef92657ecfadb96a81c7097017bfba2c89216a7c18631914cbe9f62fc",
+    "58234d6363862a4adfdb59fbfda487f386bf98d8cf6fe59ce7a13061fc11464c",
   );
   assert.equal(
     first.plan_snapshot_hash,
@@ -937,11 +1409,8 @@ test("ticket blockers do not suppress unrelated ready work; orphan control has i
   assert.deepEqual(gated.gaps, []);
   assert.deepEqual(
     gated.tickets.map(({ key }) => key),
-    ["RHCLOUD-4", "RHCLOUD-5", "RHCLOUD-6", "RHCLOUD-7", "RHCLOUD-8"],
+    ["RHCLOUD-4", "RHCLOUD-5", "RHCLOUD-6"],
   );
-  assert.equal(gated.tickets.find(({ key }) => key === "RHCLOUD-7").team_id, "other-team");
-  assert.equal(gated.tickets.find(({ key }) => key === "RHCLOUD-8").team_id, "");
-  assert.equal(gated.tickets.find(({ key }) => key === "RHCLOUD-8").suggested_team_id, "team-1");
   assert.deepEqual(gated.blocked_tickets, [
     { key: "RHCLOUD-4", reasons: ["ticket is not unassigned"] },
     { key: "RHCLOUD-5", reasons: ["repo label is outside the control ticket's allowlist"] },
@@ -1576,6 +2045,7 @@ test("planner plan is restored from the task document, not comment payloads", as
     questions: [],
     assumptions: [],
     tickets: document.data.plan.tickets,
+    parking: [],
     state_missing: false,
     reinitialization_required: false,
     reinitialization_action_id: "planner-state-reinit-RHCLOUD-2-797f4206143d",
@@ -1664,10 +2134,10 @@ test("plain questions and planner receipts wake the coordinator", async () => {
       tasks: [task(base.snapshot_hash)],
     }),
   );
-  // The latest_planner_receipt control field is the only wake input here.
+  // The latest planner receipt and prerequisite snapshot are both wake inputs.
   assert.equal(
     woken.snapshot_hash,
-    "e22f01ada567b3d5568d78df15d2d3f1f47604cd83a130d15d0d0b19db408032",
+    "fe1bd37d2f0a9f02ecc83766775b436071a6c522bbbc1ed20efb4fa8f5b6f94b",
   );
   assert.equal(woken.first_run, false);
   assert.deepEqual(woken.new_comments, []);
@@ -1724,6 +2194,8 @@ const parityParent = {
     summary: "Parent epic",
     description: "Epic holding the coordinator work",
     status: { name: "New" },
+    labels: [],
+    [teamFieldId]: null,
   },
 };
 const parityControl = ticket(2, {
@@ -1772,6 +2244,7 @@ const goldenBootstrap = JSON.parse(`
   "new_comments": [],
   "open_pull_requests": {},
   "parent_key": "RHCLOUD-1",
+  "parked": [],
   "plan_approval_pending": false,
   "plan_change_required": false,
   "planner_plan": {
@@ -1857,6 +2330,7 @@ const goldenWake = JSON.parse(`
   "new_comments": [],
   "open_pull_requests": {},
   "parent_key": "RHCLOUD-1",
+  "parked": [],
   "plan_approval_pending": false,
   "plan_change_required": false,
   "planner_plan": {
@@ -1889,6 +2363,7 @@ const goldenWake = JSON.parse(`
         "routing": { "repository": "demo", "lane": "human" }
       }
     ],
+    "parking": [],
     "state_missing": false,
     "reinitialization_required": false,
     "reinitialization_action_id": "planner-state-reinit-RHCLOUD-2-9046c0d105f4"
@@ -2027,7 +2502,7 @@ test("legacy plan snapshots require approval when new assignee and link inputs a
   });
   assert.equal(migrated.approved_plan_snapshot_changed, true);
   assert.equal(migrated.plan_change_required, true);
-  assert.deepEqual(migrated.plan_snapshot["RHCLOUD-3"].planning_labels, ["triaged"]);
+  assert.deepEqual(migrated.plan_snapshot["RHCLOUD-3"].planning_labels, []);
   assert.deepEqual(Object.keys(migrated.plan_snapshot["RHCLOUD-3"]).sort(), [
     "assignee",
     "blockers",
@@ -2074,7 +2549,7 @@ test("legacy plan snapshots require approval when new assignee and link inputs a
   assert.equal(relabeled.legacy_plan_snapshot_migrated, false);
   assert.deepEqual(relabeled.ticket_changes.changed[0].fields.planning_labels, {
     before: ["implementation-bot", "triaged"],
-    after: ["triaged", "urgent"],
+    after: ["urgent"],
   });
   assert.equal(relabeled.plan_change_required, true);
 
@@ -2235,13 +2710,22 @@ test("missing requested planning fields fail closed while explicit null is valid
   }
   const omittedTeam = ticket(4);
   delete omittedTeam.fields[teamFieldId];
-  const omittedTeamProject = project(await run({ children: [omittedTeam] }));
-  const omittedTeamTicket = omittedTeamProject.tickets.find(({ key }) => key === "RHCLOUD-4");
-  assert.equal(omittedTeamTicket.team_id, "");
-  assert.equal(omittedTeamTicket.suggested_team_id, "team-1");
+  assert.match(
+    (await run({ children: [omittedTeam] })).content,
+    new RegExp(`Missing Jira field ${teamFieldId}`),
+  );
   const nullTeam = ticket(4, { [teamFieldId]: null });
   assert.equal((await run({ children: [nullTeam] })).status, "start");
-  const nullParent = { ...parent, fields: { summary: null, description: null, status: null } };
+  const nullParent = {
+    ...parent,
+    fields: {
+      summary: null,
+      description: null,
+      status: null,
+      labels: [],
+      [teamFieldId]: null,
+    },
+  };
   assert.equal((await run({ parent: nullParent, children: [ticket(4)] })).status, "start");
   assert.match(
     (await run({ parent: { ...parent, fields: { ...parent.fields, status: {} } } })).content,
@@ -2308,16 +2792,14 @@ test("ambiguous Python numeric and object representations fail closed", async ()
   const reordered = project(await run({ children: [reorderedKeys] }));
   assert.equal(reordered.plan_snapshot["RHCLOUD-4"].description, "");
   // JSON-encoded string team fields carry no team through the wrapped MCP
-  // shape (the string never matches the id pattern), so the child remains in
-  // the Epic inventory with the control Team recommended for assignment.
+  // shape (the string never matches the id pattern), so a selected Team
+  // cannot include the unassigned child.
   const encodedTeam = ticket(4, { [teamFieldId]: '{"id":1.0}' });
   const encodedTeamProject = project(await run({ children: [encodedTeam] }));
   assert.deepEqual(
     encodedTeamProject.tickets.map(({ key }) => key),
-    ["RHCLOUD-4"],
+    [],
   );
-  assert.equal(encodedTeamProject.tickets[0].team_id, "");
-  assert.equal(encodedTeamProject.tickets[0].suggested_team_id, "team-1");
   // Float team ids inside the wrapped value still fail closed.
   const floatTeam = ticket(4, { [teamFieldId]: { id: "FLOAT_LEXEME" } });
   assert.match(

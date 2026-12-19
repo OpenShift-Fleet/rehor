@@ -1,0 +1,21 @@
+{
+  "issue_key": "RHCLOUD-777",
+  "implementation_label": "implementation-bot",
+  "triage_labels": ["triaged", "fullsend-processing"],
+  "labels": [
+    "phase:01",
+    "repo:demo",
+    "implementation-bot",
+    "dev-bot-agent-ready",
+    "dev-bot-needs-info",
+    "dev-bot-unclarified",
+    "triaged",
+    "fullsend-processing",
+    "keep-me"
+  ],
+  "expected": {
+    "phase_labels": ["phase:01"],
+    "repo_labels": ["repo:demo"],
+    "planning_labels": ["dev-bot-unclarified", "keep-me"]
+  }
+}

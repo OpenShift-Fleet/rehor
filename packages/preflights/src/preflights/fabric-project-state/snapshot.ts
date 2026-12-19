@@ -287,8 +287,84 @@ function commentBody(raw: unknown): string {
 
 /** Python str.splitlines() boundaries, with \r\n counted as one break. */
 function pySplitlines(body: string): string[] {
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: Python str.splitlines() boundaries, kept for fingerprint parity.
-  return body.split(/\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]/);
+  const lines: string[] = [];
+  let line = "";
+  let index = 0;
+  let endedWithBreak = false;
+  while (index < body.length) {
+    const character = String.fromCodePoint(body.codePointAt(index) ?? 0);
+    const width = character.length;
+    if (
+      character === "\n" ||
+      character === "\r" ||
+      character === "\v" ||
+      character === "\f" ||
+      [0x1c, 0x1d, 0x1e, 0x85, 0x2028, 0x2029].includes(character.codePointAt(0) ?? 0)
+    ) {
+      lines.push(line);
+      line = "";
+      index += width;
+      if (character === "\r" && body[index] === "\n") index += 1;
+      endedWithBreak = true;
+    } else {
+      line += character;
+      index += width;
+      endedWithBreak = false;
+    }
+  }
+  if (!endedWithBreak && body.length > 0) lines.push(line);
+  return lines;
+}
+
+const COORDINATOR_UPDATES_START = "---- coordinator-updates:start ----";
+const COORDINATOR_UPDATES_END = "---- coordinator-updates:end ----";
+const COORDINATOR_UPDATES_TITLE = "Coordinator updates (managed by the bot, do not edit)";
+
+function pythonStrip(value: string): string {
+  const characters = Array.from(value);
+  let start = 0;
+  let end = characters.length;
+  const whitespace = (character: string) => {
+    const code = character.codePointAt(0);
+    return (
+      code !== undefined &&
+      ((code >= 0x09 && code <= 0x0d) ||
+        (code >= 0x1c && code <= 0x20) ||
+        [0x85, 0xa0, 0x1680, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000].includes(code) ||
+        (code >= 0x2000 && code <= 0x200a))
+    );
+  };
+  while (start < end && whitespace(characters[start])) start += 1;
+  while (end > start && whitespace(characters[end - 1])) end -= 1;
+  return characters.slice(start, end).join("");
+}
+
+/** Remove Coordinator-managed description notes exactly as the Fabric Python helper does. */
+export function stripCoordinatorUpdates(value: string): string {
+  let lines = pySplitlines(value);
+  while (true) {
+    const starts = lines.flatMap((line, index) =>
+      pythonStrip(line) === COORDINATOR_UPDATES_START ? [index] : [],
+    );
+    const ends = lines.flatMap((line, index) =>
+      pythonStrip(line) === COORDINATOR_UPDATES_END ? [index] : [],
+    );
+    const titles = lines.flatMap((line, index) =>
+      pythonStrip(line) === COORDINATOR_UPDATES_TITLE ? [index] : [],
+    );
+    if (starts.length || titles.length) {
+      const first = starts[0] ?? titles[0];
+      const end = ends.find((index) => index > first);
+      lines = [...lines.slice(0, first), ...(end === undefined ? [] : lines.slice(end + 1))];
+      continue;
+    }
+    if (ends.length) {
+      lines = lines.filter((_line, index) => index !== ends.at(-1));
+      continue;
+    }
+    break;
+  }
+  return pythonStrip(lines.join("\n"));
 }
 
 /** A control-ticket comment normalized the way the Fabric Python reads it. */
