@@ -460,7 +460,7 @@ test("resolve context includes the latest 50 Epic comments and all scoped child 
   assert.equal(child.comments[0].id, "201");
 });
 
-test("resolve context trims a long control history to the latest 50 instead of failing", async () => {
+test("resolve context carries the control history for verification without a control source", async () => {
   const request = {
     id: "300",
     body: "/coord resolve",
@@ -480,10 +480,16 @@ test("resolve context trims a long control history to the latest 50 instead of f
       tasks: [task("prior-snapshot")],
     }),
   );
-  const controlSource = result.resolver_context.sources.find(({ role }) => role === "control");
-  assert.equal(controlSource.comments.length, 50);
+  const { resolver_context: resolver } = result;
+  // The control ticket is not a comment source; its newest 50 comments
+  // travel separately for command, reset, and watermark verification.
+  assert.ok(!resolver.sources.some(({ role }) => role === "control"));
+  assert.equal(resolver.control_comments.length, 50);
   // The newest 50 of the 61 control comments end with the resolve request.
-  assert.deepEqual(controlSource.comments.map(({ id }) => id).slice(-2), ["60", "300"]);
+  assert.deepEqual(
+    resolver.control_comments.map(({ id }) => String(id)).slice(-2),
+    ["60", "300"],
+  );
 });
 
 test("resolve context scans only question prose, not structured criterion ids", async () => {

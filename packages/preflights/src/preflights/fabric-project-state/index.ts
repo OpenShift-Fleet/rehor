@@ -237,7 +237,6 @@ async function buildResolverContext(
   const sources: RecordData[] = [];
   const snapshots = new Map<string, RecordData>();
   const priorityFor = (key: string, role: string): number => {
-    if (role === "control") return 0;
     if (role === "epic") return 1;
     if (questionKeys.has(key)) return 2;
     if (parkedKeys.has(key)) return 3;
@@ -246,15 +245,12 @@ async function buildResolverContext(
   };
   const addSource = async (
     issue: RecordData,
-    role: "control" | "epic" | "child" | "external",
-    suppliedComments?: readonly RecordData[],
+    role: "epic" | "child" | "external",
   ) => {
     const key = issueKey(issue);
     if (sources.some((item) => item.ticket === key)) return;
-    const fetched = suppliedComments ? [...suppliedComments] : await reads.comments(key);
-    // R-F6 bounds each intake source to the latest 50 comments. Supplied
-    // histories (the control's full comment history) are trimmed to the
-    // newest window instead of failing the whole resolve.
+    const fetched = await reads.comments(key);
+    // R-F6 bounds each intake source to the latest 50 comments.
     const issueComments = fetched.slice(Math.max(0, fetched.length - 50));
     sources.push({
       key,
@@ -266,7 +262,12 @@ async function buildResolverContext(
     snapshots.set(key, resolverTicketSnapshot(issue, teamFieldId));
   };
 
-  await addSource(control, "control", rawControlComments);
+  // The control ticket is not a comment source: its comments are command
+  // and receipt traffic, not work feedback, so the resolver never
+  // classifies them and the manifest lists no control line. The newest 50
+  // (R-F6 bound) still travel with the context for command, reset, and
+  // watermark verification.
+  const controlComments = [...rawControlComments].slice(Math.max(0, rawControlComments.length - 50));
   await addSource(parentIssue, "epic");
   for (const child of directChildren) await addSource(child, "child");
   for (const key of sorted(externalKeys)) {
@@ -320,6 +321,7 @@ async function buildResolverContext(
     parent_key: epicKey,
     request_comment_id: requestComment?.id,
     target_ticket: targetTicket ?? requestMatch?.[1]?.toUpperCase() ?? null,
+    control_comments: controlComments,
     sources,
     ticket_snapshots: [...snapshots.values()],
     plan,
