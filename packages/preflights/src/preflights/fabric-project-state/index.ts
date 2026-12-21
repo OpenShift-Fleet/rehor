@@ -1485,6 +1485,9 @@ export const fabricProjectState = definePreflight({
         for (const name of ["summary", "description"]) assertSnapshotField(parentIssue, name);
         const siblings = await reads.search(`parent = "${parent}" ORDER BY key ASC`, [
           ...baseFields,
+          // The children digest hashes `updated`, and the v3 search endpoint
+          // returns only requested fields, so it must be requested here.
+          "updated",
           "parent",
           "labels",
           "issuelinks",

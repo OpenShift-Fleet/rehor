@@ -280,8 +280,10 @@ async function run(options = {}) {
           }
           assert.equal(query.jql, `parent = "${parentKey}" ORDER BY key ASC`);
           assert.ok(query.fields.includes(teamFieldId));
-          assert.ok(!query.fields.includes("updated"));
-          for (const field of ["priority", "issuetype"]) assert.ok(query.fields.includes(field));
+          // The children digest hashes `updated`; the v3 search endpoint
+          // returns only requested fields, so the request must include it.
+          for (const field of ["updated", "priority", "issuetype"])
+            assert.ok(query.fields.includes(field));
           if (!query.nextPageToken) {
             const page = {
               issues: [controlIssue, ...children.slice(0, 1)],
