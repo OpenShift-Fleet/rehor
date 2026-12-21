@@ -877,7 +877,10 @@ const coordinationBlock = (hash, tickets, omitHash = false) =>
   }) +
   "\n```";
 
-function plannerTaskDocument(children, { snapshotChildren = children, parking = [], questions = [] } = {}) {
+function plannerTaskDocument(
+  children,
+  { snapshotChildren = children, parking = [], questions = [] } = {},
+) {
   const ticketSnapshot = plannerTicketSnapshot(snapshotChildren, teamFieldId);
   const inputSnapshotHash = planDigest(ticketSnapshot);
   const planTickets = snapshotChildren.map((issue) => ({
