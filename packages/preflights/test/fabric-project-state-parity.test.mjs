@@ -114,11 +114,11 @@ test("a Fullsend trigger label matches the Fabric Python approval digest", () =>
   rest[0].fields.labels.push("repo:demo", "repo:org/demo");
   const snapshot = planSnapshot(rest, entry.team_field_id, entry.implementation_label);
   assert.deepEqual(snapshot["RHCLOUD-3"].repo_labels, ["repo:demo"]);
-  // Captured by running ticket_plan_snapshot and ticket_plan_digest against
-  // the same fixture and labels at Fabric PR #254 head 5553946e057f.
+  // Captured by running the Fabric ticket_plan_snapshot and ticket_plan_digest
+  // against the same fixture and labels with triage output labels excluded.
   assert.equal(
     planDigest(snapshot),
-    "5e440ffc9d456355ff77c4e6e17525ef20e96d740e33c8f84a348798225b76c4",
+    "60e58f9231cbdb9b986e4ed8fceea838b662a6049aca4b5577e69b96479c8801",
   );
 });
 

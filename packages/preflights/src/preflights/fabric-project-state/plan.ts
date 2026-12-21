@@ -120,6 +120,10 @@ export function planSnapshot(
   teamFieldId: string,
   implementationLabel: string,
   delegations?: IssueDelegations,
+  // Defaults to Fabric's `configured_triage_labels()` fallback (`{"triaged"}`)
+  // so a caller that passes no catalog labels still drops the default Fullsend
+  // completion label from planning labels (R-G4).
+  triageLabels: ReadonlySet<string> = new Set(["triaged"]),
 ): Record<string, RecordData> {
   const snapshot: Record<string, RecordData> = {};
   const byKey = new Map(children.map((issue) => [issueKey(issue), issue]));
@@ -148,7 +152,8 @@ export function planSnapshot(
             !PLANNER_OUTPUT_LABELS.has(label) &&
             !label.startsWith("plan-ticket:") &&
             label !== implementationLabel &&
-            label !== delegatedLabel,
+            label !== delegatedLabel &&
+            !triageLabels.has(label),
         ),
       ),
     };
@@ -222,14 +227,18 @@ function legacyPlanningLabelsOnly(
   before: RecordData,
   after: RecordData,
   implementationLabel: string,
+  triageLabels: ReadonlySet<string>,
 ): boolean {
   const oldLabels = before.planning_labels;
   const newLabels = after.planning_labels;
   if (!Array.isArray(oldLabels) || !Array.isArray(newLabels)) return false;
+  const excluded = new Set([implementationLabel, ...triageLabels]);
   const userLabels = (items: unknown[]): string[] => {
     if (items.some((item) => typeof item !== "string"))
       throw new Error("Invalid stored planning labels");
-    return sorted(items.filter((label): label is string => label !== implementationLabel));
+    return sorted(
+      items.filter((label): label is string => typeof label === "string" && !excluded.has(label)),
+    );
   };
   const oldUser = userLabels(oldLabels);
   const newUser = userLabels(newLabels);
@@ -242,6 +251,7 @@ export function planChanges(
   previous: unknown,
   current: Record<string, RecordData>,
   implementationLabel: string,
+  triageLabels: ReadonlySet<string> = new Set(["triaged"]),
 ) {
   const old = record(previous);
   if (!old) return { baseline_missing: true, added: [], removed: [], changed: [] };
@@ -265,7 +275,8 @@ export function planChanges(
       const next = after[field] ?? null;
       if (pythonJson(prior) !== pythonJson(next)) fields[field] = { before: prior, after: next };
     }
-    if (legacyPlanningLabelsOnly(before, after, implementationLabel)) delete fields.planning_labels;
+    if (legacyPlanningLabelsOnly(before, after, implementationLabel, triageLabels))
+      delete fields.planning_labels;
     return Object.keys(fields).length ? [{ key, fields }] : [];
   });
   return { baseline_missing: false, added, removed, changed };

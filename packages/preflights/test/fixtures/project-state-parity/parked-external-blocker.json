@@ -1,0 +1,25 @@
+{
+  "control_key": "RHCLOUD-2",
+  "parent_key": "RHCLOUD-1",
+  "team_id": "team-1",
+  "parked_ticket": {
+    "key": "RHCLOUD-4",
+    "labels": ["dev-bot-unclarified"],
+    "blocker_key": "RHCLOUD-900"
+  },
+  "active_ticket": {
+    "key": "RHCLOUD-5",
+    "labels": ["phase:01", "dev-bot-agent-ready", "repo:demo"],
+    "blocker_key": "RHCLOUD-900"
+  },
+  "external_blocker": {
+    "key": "RHCLOUD-900",
+    "status": "In Progress",
+    "updated": "2026-12-18T10:00:00.000+0000"
+  },
+  "expected": {
+    "parked": ["RHCLOUD-4"],
+    "waiting_while_blocked": ["RHCLOUD-5"],
+    "ready_after_blocker_completes": ["RHCLOUD-5"]
+  }
+}

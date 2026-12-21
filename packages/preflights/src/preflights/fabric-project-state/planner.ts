@@ -71,6 +71,7 @@ export type PlannerPlan = {
   tickets?: RecordData[];
   excluded_ticket_keys?: string[];
   deferred_placement_keys?: string[];
+  parking?: RecordData[];
   state_missing?: boolean;
   reinitialization_required?: boolean;
   reinitialization_action_id?: string;
@@ -134,6 +135,12 @@ export function currentPlannerPlan(
     ? plan.tickets.map(record).filter((item): item is RecordData => item !== undefined)
     : [];
   const byId = new Map(planTickets.map((ticket) => [String(ticket.id ?? ""), ticket]));
+  // Parked tickets leave the executable DAG but stay in inventory (R-D2): drop
+  // them from assignments and the expected-id set, matching the Python
+  // `current_planner_plan` (`plan_ids - parked`, keyed on `ticket_id`).
+  const parking = Array.isArray(plan.parking) ? plan.parking : [];
+  const parked = new Set(parking.map((entry) => String(record(entry)?.ticket_id ?? "")));
+  if ([...parked].some((key) => !key || !byId.has(key))) return empty();
   const phaseCache = new Map<string, number>();
   const phaseOf = (id: string, visiting = new Set<string>()): number => {
     const cached = phaseCache.get(id);
@@ -178,6 +185,7 @@ export function currentPlannerPlan(
       excluded.add(id);
       continue;
     }
+    if (parked.has(id)) continue;
     assignments[id] = {
       phase: `phase:${String(phaseOf(id)).padStart(2, "0")}`,
       repository: routing.repository ?? "",
@@ -280,6 +288,7 @@ export function currentPlannerPlan(
   currentHash = planDigest(liveSnapshot);
   const expectedPlanIds = new Set([...originalKeys, ...proposals, ...removed]);
   for (const key of excluded) expectedPlanIds.delete(key);
+  for (const key of parked) expectedPlanIds.delete(key);
   const assignmentKeys = Object.keys(assignments);
   let valid =
     assignmentKeys.length === expectedPlanIds.size &&
@@ -317,7 +326,11 @@ export function currentPlannerPlan(
     if (applied && issue && isStartedAgentWork(issue, record(assignments[key]))) {
       normalized.assignee = live.assignee;
     }
-    if (planned && (planned.action === "refine" || planned.action === "split")) {
+    if (
+      planned &&
+      !parked.has(key) &&
+      (planned.action === "refine" || planned.action === "split")
+    ) {
       if (typeof planned.summary === "string") normalized.summary = planned.summary.trim();
       if (typeof planned.description === "string") {
         const description = planned.description.trim();
@@ -341,7 +354,7 @@ export function currentPlannerPlan(
       )
     )
       valid = false;
-    if (placementRequired && !excluded.has(key)) {
+    if (placementRequired && !excluded.has(key) && !parked.has(key)) {
       const issue = originalByKey.get(key);
       const assignment = record(assignments[key]);
       const split = record(splitRecommendations[key]);
@@ -464,6 +477,9 @@ export function currentPlannerPlan(
     tickets: planTickets,
     ...(excluded.size ? { excluded_ticket_keys: [...excluded].sort() } : {}),
     ...(deferred.size ? { deferred_placement_keys: [...deferred].sort() } : {}),
+    parking: Array.isArray(plan.parking)
+      ? plan.parking.map(record).filter((item): item is RecordData => item !== undefined)
+      : [],
   };
 }
 

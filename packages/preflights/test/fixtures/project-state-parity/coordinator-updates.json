@@ -1,0 +1,46 @@
+{
+  "cases": [
+    {
+      "name": "plain text",
+      "input": "Ticket details.\n\nScope is unchanged.\n",
+      "output": "Ticket details.\n\nScope is unchanged."
+    },
+    {
+      "name": "managed block",
+      "input": "Ticket details.\n\n---- coordinator-updates:start ----\nCoordinator updates (managed by the bot, do not edit)\n[2026-12-17 14:52 CET] Plan v1 · decision · Q-1 · comment 123 by Human\nDecision: Keep current behavior.\nImpact: The decision is recorded on this ticket.\n[ref: plan-v1/Q-1]\n---- coordinator-updates:end ----",
+      "output": "Ticket details."
+    },
+    {
+      "name": "missing end marker",
+      "input": "Ticket details.\n\n---- coordinator-updates:start ----\nOld partial block",
+      "output": "Ticket details."
+    },
+    {
+      "name": "missing start marker",
+      "input": "Ticket details.\n\nCoordinator updates (managed by the bot, do not edit)\nOld partial block\n---- coordinator-updates:end ----",
+      "output": "Ticket details."
+    },
+    {
+      "name": "unmatched end marker",
+      "input": "Ticket details.\n---- coordinator-updates:end ----\nRemaining text",
+      "output": "Ticket details.\nRemaining text"
+    },
+    {
+      "name": "Python Unicode whitespace normalization",
+      "input": "\u0085\u001cTicket details.\u001f\u0085",
+      "output": "Ticket details."
+    },
+    {
+      "name": "Python does not trim byte order mark",
+      "input": "\ufeffTicket details.\ufeff",
+      "output": "\ufeffTicket details.\ufeff"
+    }
+  ],
+  "snapshot": {
+    "RHCLOUD-123": {
+      "description": "Ticket details."
+    }
+  },
+  "snapshot_sha256": "e5edf49af9baf1db5687b0ee033baa2690d90173cd9b8a244de31027725d1edf"
+}
+
