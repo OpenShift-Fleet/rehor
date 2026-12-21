@@ -486,10 +486,7 @@ test("resolve context carries the control history for verification without a con
   assert.ok(!resolver.sources.some(({ role }) => role === "control"));
   assert.equal(resolver.control_comments.length, 50);
   // The newest 50 of the 61 control comments end with the resolve request.
-  assert.deepEqual(
-    resolver.control_comments.map(({ id }) => String(id)).slice(-2),
-    ["60", "300"],
-  );
+  assert.deepEqual(resolver.control_comments.map(({ id }) => String(id)).slice(-2), ["60", "300"]);
 });
 
 test("resolve context scans only question prose, not structured criterion ids", async () => {

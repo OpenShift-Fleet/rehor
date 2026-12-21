@@ -243,10 +243,7 @@ async function buildResolverContext(
     if (role === "external") return 4;
     return 5;
   };
-  const addSource = async (
-    issue: RecordData,
-    role: "epic" | "child" | "external",
-  ) => {
+  const addSource = async (issue: RecordData, role: "epic" | "child" | "external") => {
     const key = issueKey(issue);
     if (sources.some((item) => item.ticket === key)) return;
     const fetched = await reads.comments(key);
@@ -267,7 +264,9 @@ async function buildResolverContext(
   // classifies them and the manifest lists no control line. The newest 50
   // (R-F6 bound) still travel with the context for command, reset, and
   // watermark verification.
-  const controlComments = [...rawControlComments].slice(Math.max(0, rawControlComments.length - 50));
+  const controlComments = [...rawControlComments].slice(
+    Math.max(0, rawControlComments.length - 50),
+  );
   await addSource(parentIssue, "epic");
   for (const child of directChildren) await addSource(child, "child");
   for (const key of sorted(externalKeys)) {
