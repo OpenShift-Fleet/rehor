@@ -302,6 +302,24 @@ async function run(options = {}) {
             ? new Response("forbidden", { status: 403 })
             : jiraResponse({ accountId: "authenticated-bot" });
         if (pathname.endsWith(`/issue/${control.key}/comment`)) {
+          if (searchParams.get("orderBy") === "created") {
+            // The control history read paginates every comment page so
+            // commands and receipts outside the newest 50 stay visible.
+            const startAt = Number(searchParams.get("startAt") ?? 0);
+            return jiraResponse(
+              options.truncateComments
+                ? {
+                    comments: comments.slice(startAt, startAt + 50),
+                    total: comments.length + 1,
+                    startAt,
+                  }
+                : {
+                    comments: comments.slice(startAt, startAt + 50),
+                    total: comments.length,
+                    startAt,
+                  },
+            );
+          }
           assert.equal(searchParams.get("maxResults"), "50");
           assert.equal(searchParams.get("orderBy"), "-created");
           const newest = comments.slice(-50).reverse();
@@ -319,6 +337,14 @@ async function run(options = {}) {
         if (issueCommentMatch) {
           const key = decodeURIComponent(issueCommentMatch[1]);
           const rows = options.issueComments?.[key] ?? [];
+          if (searchParams.get("orderBy") === "created") {
+            const startAt = Number(searchParams.get("startAt") ?? 0);
+            return jiraResponse({
+              comments: rows.slice(startAt, startAt + 50),
+              total: rows.length,
+              startAt,
+            });
+          }
           assert.equal(searchParams.get("maxResults"), "50");
           assert.equal(searchParams.get("orderBy"), "-created");
           return jiraResponse({
@@ -370,17 +396,26 @@ function project(result) {
   return payload.projects[0];
 }
 
-test("the Coordinator comment snapshot reads only the latest 50 comments in chronological order", async () => {
-  const comments = Array.from({ length: 65 }, (_unused, index) => ({
-    id: String(index + 1),
-    body: `Human update ${index + 1}`,
-    created: new Date(Date.UTC(2026, 11, 18, 0, index)).toISOString(),
-    author: { accountId: `human-${index + 1}` },
+test("the control comment history keeps commands and receipts reachable outside the newest 50", async () => {
+  const command = {
+    id: "1",
+    body: "/coord status",
+    created: new Date(Date.UTC(2026, 11, 18, 0, 0)).toISOString(),
+    author: { accountId: "human-user", accountType: "atlassian" },
+  };
+  const noise = Array.from({ length: 60 }, (_unused, index) => ({
+    id: String(index + 2),
+    body: `Bot progress ${index + 1}`,
+    created: new Date(Date.UTC(2026, 11, 18, 0, index + 1)).toISOString(),
+    author: { accountId: "authenticated-bot" },
   }));
-  const result = project(await run({ comments }));
-  assert.deepEqual(
-    result.new_comments.map(({ id }) => id),
-    Array.from({ length: 50 }, (_unused, index) => String(index + 16)),
+  // The command sits outside any newest-50 window. Routing reads the full
+  // paginated control history, so the command stays actionable instead of
+  // being silently dropped behind newer bot comments.
+  const result = project(await run({ comments: [command, ...noise] }));
+  assert.ok(
+    result.new_comments.some(({ id }) => id === "1"),
+    "command outside the newest 50 comments disappeared",
   );
 });
 
@@ -425,6 +460,32 @@ test("resolve context includes the latest 50 Epic comments and all scoped child 
   assert.equal(child.comments[0].id, "201");
 });
 
+test("resolve context trims a long control history to the latest 50 instead of failing", async () => {
+  const request = {
+    id: "300",
+    body: "/coord resolve",
+    created: new Date(Date.UTC(2026, 11, 18, 12, 0)).toISOString(),
+    author: { accountId: "human-user", accountType: "atlassian", displayName: "Human" },
+  };
+  const history = Array.from({ length: 60 }, (_unused, index) => ({
+    id: String(index + 1),
+    body: `Control update ${index + 1}`,
+    created: new Date(Date.UTC(2026, 11, 17, 0, index)).toISOString(),
+    author: { accountId: `human-${index + 1}`, accountType: "atlassian" },
+  }));
+  const result = project(
+    await run({
+      comments: [...history, request],
+      children: [ticket(4)],
+      tasks: [task("prior-snapshot")],
+    }),
+  );
+  const controlSource = result.resolver_context.sources.find(({ role }) => role === "control");
+  assert.equal(controlSource.comments.length, 50);
+  // The newest 50 of the 61 control comments end with the resolve request.
+  assert.deepEqual(controlSource.comments.map(({ id }) => id).slice(-2), ["60", "300"]);
+});
+
 test("resolve context scans only question prose, not structured criterion ids", async () => {
   const request = {
     id: "100",
@@ -459,6 +520,39 @@ test("resolve context scans only question prose, not structured criterion ids", 
   // Jira keys in the question prose are still resolved as external sources.
   const externalSource = resolver.sources.find(({ key }) => key === "RHCLOUD-77");
   assert.equal(externalSource?.role, "external");
+});
+
+test("resolve intake includes external blockers of direct children outside the plan", async () => {
+  // Reviewer repro (R-F3): only planned tickets contributed blocker links,
+  // so a direct child absent from the plan hid its linked external blocker
+  // from sources and ticket_snapshots, including before the first plan.
+  const request = {
+    id: "100",
+    body: "/coord resolve",
+    created: "2026-12-18T12:00:00.000Z",
+    author: { accountId: "human-user", accountType: "atlassian", displayName: "Human" },
+  };
+  const child = ticket(4, {
+    issuelinks: [{ type: { name: "Blocks" }, inwardIssue: { key: "RHCLOUD-77" } }],
+  });
+  const external = ticket(77, { parent: { key: "RHCLOUD-900" }, status: { name: "Done" } });
+  const document = plannerTaskDocument([]);
+  const result = project(
+    await run({
+      comments: [request],
+      children: [child],
+      tasks: [task("prior-snapshot")],
+      taskDocuments: { [control.key]: document },
+      externalIssues: { "RHCLOUD-77": external },
+    }),
+  );
+  const resolver = result.resolver_context;
+  const externalSource = resolver.sources.find(({ key }) => key === "RHCLOUD-77");
+  assert.equal(externalSource?.role, "external");
+  assert.ok(
+    resolver.ticket_snapshots.some(({ key }) => key === "RHCLOUD-77"),
+    "external blocker of an unplanned child is missing from ticket_snapshots",
+  );
 });
 
 test("automatic on-comments resolution starts from new comments inside the latest 50 issue windows", async () => {
@@ -518,6 +612,61 @@ test("automatic on-comments resolution starts from new comments inside the lates
     current.resolver_context.sources.find(({ role }) => role === "epic").comments.length,
     2,
   );
+});
+
+test("automatic on-comments resolution wakes the placement background scan without new control feedback", async () => {
+  // Reviewer repro: an active control with a published plan, resolve
+  // on-comments enabled, and a new child comment used to skip when
+  // placement was on, because the background path exited before the
+  // automatic resolver triggers.
+  const baseline = project(await run());
+  const now = Date.now();
+  const watermark = new Date(now - 60_000).toISOString();
+  const newComment = new Date(now - 20_000).toISOString();
+  const stepSettings = {
+    id: "90",
+    body: [
+      "COORDINATOR: Coordinator update - Step settings #1",
+      "",
+      'Coordinator step settings: {"resolve-on-comments":"true"}',
+      "Coordinator action: reply-90",
+    ].join("\n"),
+    created: watermark,
+    author: { accountId: "authenticated-bot" },
+  };
+  const receipt = {
+    id: "91",
+    body: `RESOLVER: Coordinator update - Comment resolution\n\n[resolve-watermark: ${watermark} · last-ids: ]\nResolver run: prior 0000000000000000000000000000000000000000000000000000000000000000`,
+    created: watermark,
+    author: { accountId: "authenticated-bot" },
+  };
+  const document = plannerTaskDocument([handedOff, ticket(4), blockedByOtherTeam]);
+  document.data.validation_manifest = { placement_required: true, control_team_id: "team-1" };
+  const result = await run({
+    params: { placement_required: true },
+    comments: [approval, ownComment, stepSettings, receipt],
+    tasks: [
+      task(baseline.snapshot_hash, {
+        status: "in_progress",
+        metadata: { snapshot_hash: baseline.snapshot_hash, processed_comment_ids: [approval.id] },
+      }),
+    ],
+    taskDocuments: { [control.key]: document },
+    issueComments: {
+      [parentKey]: [
+        {
+          id: "301",
+          body: "The Epic now has a new decision to review.",
+          created: newComment,
+          author: { accountId: "human-epic-author", accountType: "atlassian" },
+        },
+      ],
+    },
+  });
+  const current = project(result);
+  assert.equal(current.resolver_context.trigger_kind, "on_comments");
+  const expectedId = `auto-comments-${createHash("sha256").update(`${parentKey}#301`).digest("hex").slice(0, 20)}`;
+  assert.equal(current.resolver_context.request_comment_id, expectedId);
 });
 
 test("plan snapshots exclude configured Fullsend labels but retain unclarified", () => {
@@ -613,6 +762,119 @@ test("automatic after-triage resolution waits for the configured timeout", async
   assert.equal(current.resolver_context.triage_completion.batch_id, "batch-7");
   assert.equal(current.resolver_context.triage_completion.items[0].status, "timed_out");
   assert.equal(current.resolver_context.triage_completion.items[0].queue_comment_id, "401");
+});
+
+test("after-triage batch membership survives queue markers outside the newest 50 comments", async () => {
+  // Reviewer repro (R-G3): child B's queue marker scrolls out of its
+  // bounded window, so a two-child batch looked complete with only the
+  // still-visible member. Membership now comes from the full history, and
+  // an out-of-window marker is pinned back into the source so Python's
+  // queue-source validation can verify it.
+  const now = Date.now();
+  const queuedAt = new Date(now - 3 * 60 * 60 * 1000).toISOString();
+  const fullsendAt = new Date(now - 60 * 60 * 1000).toISOString();
+  const bot = { accountId: "authenticated-bot" };
+  const fullsend = {
+    accountId: "fullsend-service",
+    displayName: "RH Platform Services Fullsend",
+    accountType: "app",
+  };
+  const settings = {
+    id: "90",
+    body: [
+      "COORDINATOR: Coordinator update - Step settings #1",
+      "",
+      'Coordinator step settings: {"resolve-after-triage":"true"}',
+      "Coordinator action: reply-90",
+    ].join("\n"),
+    created: new Date(now - 30_000).toISOString(),
+    author: bot,
+  };
+  const anchorA = {
+    id: "401",
+    body: "Coordinator triage request: RHCLOUD-2#batch-9 /triage",
+    created: queuedAt,
+    author: bot,
+  };
+  const completionA = {
+    id: "402",
+    body: "Fullsend triage completed.",
+    created: fullsendAt,
+    author: fullsend,
+  };
+  const anchorB = {
+    id: "501",
+    body: "Coordinator triage request: RHCLOUD-2#batch-9 /triage",
+    created: queuedAt,
+    author: bot,
+  };
+  const noise = Array.from({ length: 49 }, (_unused, index) => ({
+    id: String(600 + index),
+    body: `Progress ${index}`,
+    created: new Date(now - 30 * 60_000 + index * 1000).toISOString(),
+    author: { accountId: `noise-${index}`, accountType: "atlassian" },
+  }));
+  const params = {
+    triageCompletionLabel: "triage-done",
+    triageLabels: ["triage-done"],
+    triageAuthorHints: ["RH Platform Services"],
+    triageTimeoutHours: 24,
+  };
+  // Incomplete: A is done, B never finished. B's marker is outside its
+  // newest-50 window, and the batch must not fire with A alone.
+  const capture = await run({
+    comments: [approval, ownComment, settings],
+    children: [ticket(4, { labels: ["triage-done"] }), ticket(5)],
+    params,
+  });
+  const snapshotHash = JSON.parse(capture.content).projects[0].snapshot_hash;
+  const incomplete = await run({
+    comments: [approval, ownComment, settings],
+    children: [ticket(4, { labels: ["triage-done"] }), ticket(5)],
+    issueComments: {
+      "RHCLOUD-4": [anchorA, completionA],
+      "RHCLOUD-5": [anchorB, ...noise],
+    },
+    params,
+    tasks: [
+      task(snapshotHash, {
+        status: "in_progress",
+        metadata: { snapshot_hash: snapshotHash, processed_comment_ids: [approval.id] },
+      }),
+    ],
+  });
+  assert.equal(incomplete.status, "skip", incomplete.content);
+
+  // Complete: both members done. B's marker is still outside the window,
+  // so it must be pinned into B's source for the Python validation.
+  const completionB = {
+    id: "502",
+    body: "Fullsend triage completed.",
+    created: fullsendAt,
+    author: fullsend,
+  };
+  const complete = await run({
+    comments: [approval, ownComment, settings],
+    children: [ticket(4, { labels: ["triage-done"] }), ticket(5, { labels: ["triage-done"] })],
+    issueComments: {
+      "RHCLOUD-4": [anchorA, completionA],
+      "RHCLOUD-5": [anchorB, ...noise, completionB],
+    },
+    params,
+  });
+  const current = project(complete);
+  assert.equal(current.resolver_context.trigger_kind, "after_triage");
+  const items = current.resolver_context.triage_completion.items.map(({ ticket: key }) => key);
+  assert.deepEqual([...items].sort(), ["RHCLOUD-4", "RHCLOUD-5"]);
+  const itemB = current.resolver_context.triage_completion.items.find(
+    ({ ticket: key }) => key === "RHCLOUD-5",
+  );
+  assert.equal(itemB.queue_comment_id, "501");
+  const sourceB = current.resolver_context.sources.find(({ key }) => key === "RHCLOUD-5");
+  assert.ok(
+    sourceB.comments.some(({ id }) => String(id) === "501"),
+    "out-of-window queue marker was not pinned into the source",
+  );
 });
 
 test("automatic after-triage resolution recognizes the configured label and nested Jira author", async () => {

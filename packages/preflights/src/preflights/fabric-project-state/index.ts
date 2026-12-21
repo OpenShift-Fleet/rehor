@@ -227,6 +227,11 @@ async function buildResolverContext(
     }
     for (const blocker of linkedIssues(issue).blockers) externalKeys.add(blocker);
   }
+  // Direct children outside the plan still contribute their linked blockers,
+  // so a resolve before the first plan or of an unplanned child sees the same
+  // external blockers as a planned one (R-F3).
+  for (const child of directChildren)
+    for (const blocker of linkedIssues(child).blockers) externalKeys.add(blocker);
   for (const key of questionKeys) if (!issueByKey.has(key)) externalKeys.add(key);
 
   const sources: RecordData[] = [];
@@ -246,9 +251,11 @@ async function buildResolverContext(
   ) => {
     const key = issueKey(issue);
     if (sources.some((item) => item.ticket === key)) return;
-    const issueComments = suppliedComments ? [...suppliedComments] : await reads.comments(key);
-    if (issueComments.length > 50)
-      throw new Error(`Jira returned more than 50 recent comments for ${key}`);
+    const fetched = suppliedComments ? [...suppliedComments] : await reads.comments(key);
+    // R-F6 bounds each intake source to the latest 50 comments. Supplied
+    // histories (the control's full comment history) are trimmed to the
+    // newest window instead of failing the whole resolve.
+    const issueComments = fetched.slice(Math.max(0, fetched.length - 50));
     sources.push({
       key,
       ticket: key,
@@ -546,13 +553,14 @@ function autoCommentRequest(
     : { requestId, triggerKind: "on_comments" as const };
 }
 
-function autoTriageRequest(
+async function autoTriageRequest(
   context: RecordData,
   rawControlComments: readonly RecordData[],
   botId: string,
   controlKey: string,
   params: z.infer<typeof input>,
   startedAt: string,
+  reads: ReturnType<typeof createProjectReads>,
 ) {
   const intentPrefix = `Coordinator triage request: ${controlKey}#`;
   const sources = Array.isArray(context.sources) ? context.sources : [];
@@ -566,9 +574,23 @@ function autoTriageRequest(
       !Array.isArray(source.comments)
     )
       continue;
-    for (const raw of source.comments
-      .map(record)
-      .filter((item): item is RecordData => item !== undefined)) {
+    // A full bounded window (50 comments) can hide older queue markers, so
+    // batch membership is determined from the complete history instead of
+    // comment recency (R-G3): a member whose marker scrolled out must keep
+    // an incomplete batch from looking finished. Smaller windows already
+    // contain the entire history.
+    let history: RecordData[];
+    if (source.comments.length >= 50) {
+      history = await reads.controlComments(source.key);
+    } else {
+      history = source.comments
+        .map(record)
+        .filter((item): item is RecordData => item !== undefined);
+    }
+    const windowIds = new Set(
+      source.comments.map((item) => String(record(item)?.id ?? "")).filter(Boolean),
+    );
+    for (const raw of history) {
       const comment = issueComments([raw], botId)[0];
       if (!comment || comment.botAuthor !== true) continue;
       const line = comment.body.trim().split(/\r\n|[\n\r]/, 1)[0];
@@ -578,6 +600,16 @@ function autoTriageRequest(
           line,
         );
       if (!match) continue;
+      // Pin a marker outside the bounded window back into the source so the
+      // Python queue-source validation can still verify it.
+      if (!windowIds.has(String(raw.id ?? ""))) {
+        source.comments.push(raw);
+        source.comments.sort(
+          (left, right) =>
+            Date.parse(String(record(left)?.created ?? "")) -
+            Date.parse(String(record(right)?.created ?? "")),
+        );
+      }
       const created = typeof raw.created === "string" ? raw.created : "";
       const batch = batches.get(match[1]) ?? new Map<string, RecordData>();
       const current = batch.get(source.key);
@@ -664,6 +696,84 @@ function autoTriageRequest(
       author_hints: params.triageAuthorHints,
       items: batch.items,
     },
+  };
+}
+
+/** Evaluate the automatic resolver triggers (on_unblock, on_comments,
+ * after_triage) for a scan without an unprocessed resolve request. Shared
+ * by the full scan and the placement background path so automatic
+ * resolution still wakes the coordinator when all control feedback is
+ * already processed. The triggers verify their own wake conditions, so
+ * unrelated Jira changes do not start a cycle. */
+async function automaticResolverContext(
+  reads: ReturnType<typeof createProjectReads>,
+  control: RecordData,
+  parentIssue: RecordData,
+  directChildren: readonly RecordData[],
+  rawControlComments: readonly RecordData[],
+  plannerDocument: unknown,
+  teamFieldId: string,
+  repos: PreflightRunContext["repos"],
+  botId: string,
+  plannerPlan: RecordData,
+  children: readonly RecordData[],
+  prerequisites: readonly RecordData[],
+  controlKey: string,
+  params: z.infer<typeof input>,
+): Promise<RecordData | undefined> {
+  const resolveSettings = resolverSettings(rawControlComments, botId);
+  const parked = Array.isArray(plannerPlan.parking) ? plannerPlan.parking : [];
+  const hasCompletedParkedBlocker = hasCompletedExternalParking(parked, [
+    ...children,
+    ...prerequisites,
+  ]);
+  const shouldScan =
+    resolveSettings["resolve-on-comments"] === "true" ||
+    resolveSettings["resolve-after-triage"] === "true" ||
+    (resolveSettings["resolve-on-unblock"] === "true" && hasCompletedParkedBlocker);
+  if (!shouldScan) return undefined;
+  const startedAt = new Date().toISOString();
+  const context = await buildResolverContext(
+    reads,
+    control,
+    parentIssue,
+    directChildren,
+    rawControlComments,
+    plannerDocument,
+    teamFieldId,
+    repos,
+    botId,
+    undefined,
+    undefined,
+    startedAt,
+  );
+  const trigger =
+    (resolveSettings["resolve-on-unblock"] === "true"
+      ? autoUnblockRequest(context, rawControlComments, botId)
+      : undefined) ??
+    (resolveSettings["resolve-on-comments"] === "true"
+      ? autoCommentRequest(context, rawControlComments, botId, startedAt)
+      : undefined) ??
+    (resolveSettings["resolve-after-triage"] === "true"
+      ? await autoTriageRequest(
+          context,
+          rawControlComments,
+          botId,
+          controlKey,
+          params,
+          startedAt,
+          reads,
+        )
+      : undefined);
+  if (!trigger) return undefined;
+  return {
+    ...context,
+    request_comment_id: trigger.requestId,
+    trigger_kind: trigger.triggerKind,
+    resolve_settings: resolveSettings,
+    ...("triageCompletion" in trigger && trigger.triageCompletion
+      ? { triage_completion: trigger.triageCompletion }
+      : {}),
   };
 }
 
@@ -1222,7 +1332,7 @@ export const fabricProjectState = definePreflight({
           botId = await reads.botAccountId();
         }
         operation = `read Jira comments for ${controlKey}`;
-        const rawComments = await reads.comments(controlKey);
+        const rawComments = await reads.controlComments(controlKey);
         const comments = issueComments(rawComments, botId);
         scannedControls.push({ control, comments, rawComments, task });
       }
@@ -1467,6 +1577,7 @@ export const fabricProjectState = definePreflight({
           resolvePaced && pendingResolveRequest
             ? newComments.filter((item) => item.id !== pendingResolveRequest.id)
             : newComments;
+        let backgroundResolver: RecordData | undefined;
         const automaticOnly = params.placement_required && actionableComments.length === 0;
         if (
           automaticOnly &&
@@ -1675,7 +1786,30 @@ export const fabricProjectState = definePreflight({
               ...(botId ? { runnerContext: { verifiedJiraAccountId: botId } } : {}),
             };
           }
-          continue;
+          // The background scan still evaluates the automatic resolver
+          // triggers (R-F6, R-G3, R-D10): a new child comment, a cleared
+          // external blocker, or a completed triage batch must wake the
+          // coordinator without new control feedback. Unrelated Jira
+          // changes still skip because the triggers verify their own wake
+          // conditions against the resolver watermark.
+          operation = `evaluate automatic resolver triggers for ${controlKey}`;
+          backgroundResolver = await automaticResolverContext(
+            reads,
+            control,
+            parentIssue,
+            directChildren,
+            rawComments,
+            plannerDocument,
+            teamFieldId,
+            ctx.repos,
+            botId ?? "",
+            planner_plan,
+            children,
+            prerequisites,
+            controlKey,
+            params,
+          );
+          if (!backgroundResolver) continue;
         }
         operation = `read GitHub PR snapshot for ${controlKey}`;
         const pullRequests = await reads.prSnapshot(
@@ -1793,64 +1927,24 @@ export const fabricProjectState = definePreflight({
                 resolveMatch?.[1]?.toUpperCase(),
                 new Date().toISOString(),
               )
-            : undefined;
-        if (!resolver_context) {
-          const resolveSettings = resolverSettings(rawComments, botId ?? "");
-          const parked = Array.isArray(planner_plan.parking) ? planner_plan.parking : [];
-          const hasCompletedParkedBlocker = hasCompletedExternalParking(parked, [
-            ...children,
-            ...prerequisites,
-          ]);
-          const shouldScan =
-            resolveSettings["resolve-on-comments"] === "true" ||
-            resolveSettings["resolve-after-triage"] === "true" ||
-            (resolveSettings["resolve-on-unblock"] === "true" && hasCompletedParkedBlocker);
-          if (shouldScan) {
-            const startedAt = new Date().toISOString();
-            const context = await buildResolverContext(
-              reads,
-              control,
-              parentIssue,
-              directChildren,
-              rawComments,
-              plannerDocument,
-              teamFieldId,
-              ctx.repos,
-              botId ?? "",
-              undefined,
-              undefined,
-              startedAt,
-            );
-            const trigger =
-              (resolveSettings["resolve-on-unblock"] === "true"
-                ? autoUnblockRequest(context, rawComments, botId ?? "")
-                : undefined) ??
-              (resolveSettings["resolve-on-comments"] === "true"
-                ? autoCommentRequest(context, rawComments, botId ?? "", startedAt)
-                : undefined) ??
-              (resolveSettings["resolve-after-triage"] === "true"
-                ? autoTriageRequest(
-                    context,
-                    rawComments,
-                    botId ?? "",
-                    controlKey,
-                    params,
-                    startedAt,
-                  )
-                : undefined);
-            if (trigger) {
-              resolver_context = {
-                ...context,
-                request_comment_id: trigger.requestId,
-                trigger_kind: trigger.triggerKind,
-                resolve_settings: resolveSettings,
-                ...("triageCompletion" in trigger && trigger.triageCompletion
-                  ? { triage_completion: trigger.triageCompletion }
-                  : {}),
-              };
-            }
-          }
-        }
+            : backgroundResolver;
+        if (!resolver_context)
+          resolver_context = await automaticResolverContext(
+            reads,
+            control,
+            parentIssue,
+            directChildren,
+            rawComments,
+            plannerDocument,
+            teamFieldId,
+            ctx.repos,
+            botId ?? "",
+            planner_plan,
+            children,
+            prerequisites,
+            controlKey,
+            params,
+          );
         const decisionRequest = [...unprocessedComments]
           .reverse()
           .find(

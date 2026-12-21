@@ -102,6 +102,43 @@ export function createProjectReads(proxy: ProxyWiring) {
     return account;
   }
 
+  /** Full paginated comment history in chronological order. Routing,
+   * planner receipts, and resolver settings need commands and receipts that
+   * can be older than any bounded window, so the control history reads every
+   * page. */
+  async function controlComments(key: string) {
+    const items: RecordData[] = [];
+    const ids = new Set<string>();
+    for (let page = 0; page < MAX_JIRA_PAGES; page++) {
+      const result = requireRecord(
+        await jira.getJson(`${ISSUE_API}/issue/${encodeURIComponent(key)}/comment`, {
+          query: { startAt: items.length, maxResults: PAGE_SIZE, orderBy: "created" },
+        }),
+        `Invalid Jira comment response for ${key}`,
+      );
+      if (
+        !Array.isArray(result.comments) ||
+        typeof result.total !== "number" ||
+        !Number.isSafeInteger(result.total) ||
+        result.total < items.length + result.comments.length ||
+        (result.startAt !== undefined && result.startAt !== items.length)
+      ) {
+        throw new Error(`Invalid Jira comment pagination for ${key}`);
+      }
+      for (const item of result.comments) {
+        const comment = requireRecord(item, `Invalid Jira comment on ${key}`);
+        const id = typeof comment.id === "number" ? String(comment.id) : text(comment.id);
+        if (!id || ids.has(id) || !Object.hasOwn(comment, "body"))
+          throw new Error(`Invalid Jira comment on ${key}`);
+        ids.add(id);
+        items.push(comment);
+      }
+      if (items.length === result.total) return items;
+      if (result.comments.length === 0) throw new Error(`Jira comments truncated for ${key}`);
+    }
+    throw new Error(`Jira comments exceeded page limit for ${key}`);
+  }
+
   async function comments(key: string) {
     const result = requireRecord(
       await jira.getJson(`${ISSUE_API}/issue/${encodeURIComponent(key)}/comment`, {
@@ -260,7 +297,7 @@ export function createProjectReads(proxy: ProxyWiring) {
     return { tickets, errors: Object.fromEntries(errors) };
   }
 
-  return { search, issue, comments, prSnapshot, botAccountId };
+  return { search, issue, comments, controlComments, prSnapshot, botAccountId };
 }
 
 export function readError(error: unknown): string {
