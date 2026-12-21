@@ -1442,7 +1442,32 @@ export const fabricProjectState = definePreflight({
         operation = `assess Jira control ${controlKey}`;
         requireFields(control, ["summary", "description", "status", "parent", teamFieldId]);
         for (const name of ["summary", "description"]) assertSnapshotField(control, name);
-        const automaticOnly = params.placement_required && newComments.length === 0;
+        // A resolve request the coordinator cannot complete re-offers on every
+        // scan because nothing advances its watermark until a RESOLVER receipt
+        // lands. Mirror the planner's blocked-retry gate: pace the identical
+        // request (same comment, same recorded task blockers) for the
+        // configured window, while a new human comment or changed blockers
+        // still wakes it through a different fingerprint.
+        const pendingResolveRequest = [...newComments]
+          .reverse()
+          .find((item) => RESOLVE_COMMAND.test(coordinatorCommandLine(item.body)));
+        const resolvePaced =
+          pendingResolveRequest != null &&
+          task !== undefined &&
+          blockedRetry?.check(
+            task,
+            `resolve:${pendingResolveRequest.id}`,
+            comments
+              .filter((comment) => comment.botAuthor !== true)
+              .map(({ id }) => id)
+              .sort(),
+          ) === "waiting";
+        blockedRetry?.commit();
+        const actionableComments =
+          resolvePaced && pendingResolveRequest
+            ? newComments.filter((item) => item.id !== pendingResolveRequest.id)
+            : newComments;
+        const automaticOnly = params.placement_required && actionableComments.length === 0;
         if (
           automaticOnly &&
           (hasNewFeedback || !labels(control).includes("dev-bot-coordinator:active"))
@@ -1471,7 +1496,7 @@ export const fabricProjectState = definePreflight({
               ...identity,
               snapshot_hash,
               error: "Control ticket has no parent issue",
-              new_comments: newComments,
+              new_comments: actionableComments,
             });
           continue;
         }
@@ -1752,22 +1777,23 @@ export const fabricProjectState = definePreflight({
         const resolveMatch = resolveRequest
           ? RESOLVE_COMMAND.exec(coordinatorCommandLine(resolveRequest.body))
           : null;
-        let resolver_context = resolveRequest
-          ? await buildResolverContext(
-              reads,
-              control,
-              parentIssue,
-              directChildren,
-              rawComments,
-              plannerDocument,
-              teamFieldId,
-              ctx.repos,
-              botId ?? "",
-              resolveRequest,
-              resolveMatch?.[1]?.toUpperCase(),
-              new Date().toISOString(),
-            )
-          : undefined;
+        let resolver_context =
+          !resolvePaced && resolveRequest
+            ? await buildResolverContext(
+                reads,
+                control,
+                parentIssue,
+                directChildren,
+                rawComments,
+                plannerDocument,
+                teamFieldId,
+                ctx.repos,
+                botId ?? "",
+                resolveRequest,
+                resolveMatch?.[1]?.toUpperCase(),
+                new Date().toISOString(),
+              )
+            : undefined;
         if (!resolver_context) {
           const resolveSettings = resolverSettings(rawComments, botId ?? "");
           const parked = Array.isArray(planner_plan.parking) ? planner_plan.parking : [];
@@ -1843,7 +1869,7 @@ export const fabricProjectState = definePreflight({
           : undefined;
         if (
           previous !== snapshot_hash ||
-          (params.placement_required && newComments.length > 0) ||
+          (params.placement_required && actionableComments.length > 0) ||
           (!params.placement_required && !assessment.state) ||
           planner_reinitialization_required ||
           resolver_context ||
@@ -1864,7 +1890,7 @@ export const fabricProjectState = definePreflight({
             plan_change_required,
             plan_approval_pending,
             first_run: !previous,
-            new_comments: newComments,
+            new_comments: actionableComments,
             ...(resolver_context ? { resolver_context } : {}),
             ...(resolver_decision ? { resolver_decision } : {}),
             open_pull_requests: pullRequests.tickets,

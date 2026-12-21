@@ -2072,6 +2072,124 @@ test("planner requests stay unconditional without blocked_retry_minutes", async 
   }
 });
 
+test("identical blocked resolve request is paced until the window, a new comment, or new blockers", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-07T10:00:00Z") });
+  const scope = "resolver-pacing";
+  const resolveRequest = {
+    id: "100",
+    body: "/coord resolve",
+    created: "2026-12-18T12:00:00.000Z",
+    author: { accountId: "human-user", accountType: "atlassian", displayName: "Human" },
+  };
+  // Capture the snapshot the way the coordinator's failed cycle leaves it:
+  // the resolve request comment is part of the coordination fingerprint, so
+  // the recorded snapshot must include it for later scans to be unchanged.
+  const captured = await run({ instanceId: scope, comments: [resolveRequest] });
+  assert.equal(captured.status, "start", captured.content);
+  const snapshotHash = JSON.parse(captured.content).projects[0].snapshot_hash;
+  const blockedTask = (blockers) => ({
+    external_key: control.key,
+    source_type: "jira",
+    instance_id: scope,
+    status: "in_progress",
+    metadata: { snapshot_hash: snapshotHash, blockers },
+  });
+  const scan = (over = {}) =>
+    run({
+      instanceId: scope,
+      comments: [resolveRequest],
+      tasks: [blockedTask(["Missing Rehor resolver_context for request 100"])],
+      params: { blocked_retry_minutes: 120 },
+      ...over,
+    });
+  // First attempt: the request is offered with its resolver context and the
+  // offer is recorded.
+  const offered = project(await scan());
+  assert.equal(offered.resolver_context.request_comment_id, "100");
+  // Same request comment, same recorded blockers, unchanged snapshot, inside
+  // the window: the resolve request is not re-offered and the control is
+  // unchanged, so the scan degrades to a plain skip.
+  assert.equal((await scan()).status, "skip");
+  assert.equal((await scan()).status, "skip");
+  // Window expiry is a valid wakeup: the request is offered again.
+  t.mock.timers.tick(120 * 60_000);
+  const reoffered = project(await scan());
+  assert.equal(reoffered.resolver_context.request_comment_id, "100");
+  // A new human comment wakes the request immediately inside the window.
+  const woken = project(
+    await scan({
+      comments: [
+        resolveRequest,
+        {
+          id: "101",
+          body: "Please retry the resolve after the fix",
+          created: "2026-12-18T12:05:00.000Z",
+          author: { accountId: "human-user", accountType: "atlassian", displayName: "Human" },
+        },
+      ],
+    }),
+  );
+  assert.equal(woken.resolver_context.request_comment_id, "100");
+  // Changed recorded blockers wake immediately inside the window.
+  const changed = project(
+    await scan({
+      tasks: [blockedTask(["project-resolver subagent unavailable"])],
+    }),
+  );
+  assert.equal(changed.resolver_context.request_comment_id, "100");
+});
+
+test("resolver blocked-retry leaves first attempts and blocker-free tasks unpaced", async () => {
+  const scope = "resolver-pacing-untracked";
+  const resolveRequest = {
+    id: "100",
+    body: "/coord resolve",
+    created: "2026-12-18T12:00:00.000Z",
+    author: { accountId: "human-user", accountType: "atlassian", displayName: "Human" },
+  };
+  const scan = (tasks) =>
+    run({
+      instanceId: scope,
+      comments: [resolveRequest],
+      tasks,
+      params: { blocked_retry_minutes: 120 },
+    });
+  // No coordinator task recorded yet: the first attempt is always offered.
+  assert.equal(project(await scan([])).resolver_context.request_comment_id, "100");
+  // A task without recorded blockers never paces.
+  const bare = project(
+    await scan([
+      {
+        external_key: control.key,
+        source_type: "jira",
+        instance_id: scope,
+        status: "in_progress",
+        metadata: { snapshot_hash: "stale" },
+      },
+    ]),
+  );
+  assert.equal(bare.resolver_context.request_comment_id, "100");
+});
+
+test("resolve requests stay unconditional without blocked_retry_minutes", async () => {
+  const scope = "resolver-pacing-default";
+  const resolveRequest = {
+    id: "100",
+    body: "/coord resolve",
+    created: "2026-12-18T12:00:00.000Z",
+    author: { accountId: "human-user", accountType: "atlassian", displayName: "Human" },
+  };
+  const scan = () =>
+    run({ instanceId: scope, comments: [resolveRequest], children: [ticket(4)], tasks: [] });
+  // Backward-compatible default: the gate is inactive, so every scan
+  // re-offers the request exactly like the legacy behavior.
+  const first = project(await scan());
+  const second = project(await scan());
+  for (const result of [first, second]) {
+    assert.equal(result.resolver_context.request_comment_id, "100");
+  }
+});
+
 test("planner plan is restored from the task document, not comment payloads", async () => {
   const childIssues = [handedOff, ticket(4), blockedByOtherTeam];
   const digest = planDigest(plannerTicketSnapshot(childIssues, teamFieldId));
