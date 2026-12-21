@@ -50,7 +50,7 @@ test("merged and closed PRs are cleaned before throttle; open and missing PRs st
   assert.deepEqual(github.calls.files, []);
 });
 
-test("PR lookup and archive failures warn without stopping cleanup", async () => {
+test("lookup or archive failure retains the tracking marker and does not stop other cleanup", async () => {
   const memory = fakeMemory({ memories: ["11", "12", "13"].map(entry) });
   const archiveTask = memory.archiveTask;
   memory.archiveTask = async (key) => {
@@ -66,7 +66,8 @@ test("PR lookup and archive failures warn without stopping cleanup", async () =>
   assert.match(result.content, /WARN:[\s\S]*?#11.*github unreachable/);
   assert.match(result.content, /WARN:[\s\S]*?#12.*memory down/);
   assert.deepEqual(memory.calls.archivedTasks, ["mintmaker:repo-a#13"]);
-  assert.deepEqual(memory.calls.deletedMemories, ["12", "13"]);
+  assert.deepEqual(memory.calls.deletedMemories, ["13"]);
+  assert.match(result.content, /Cleaned up 1 merged\/closed PR/);
 });
 
 test("bot PRs reach triage and another scan waits until the eight-hour boundary", async () => {
