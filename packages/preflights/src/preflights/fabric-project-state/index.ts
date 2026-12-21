@@ -797,13 +797,18 @@ function resolverDecisionContext(
   const raw = rawComments.find((item) => String(item.id ?? "") === requestComment.id);
   const author = record(raw?.author);
   if (!latestRunHash || !requestComment.authorId || !author) return undefined;
+  const authorType = (text(author.accountType) || text(author.account_type)).toLowerCase();
+  // The decision context is only built for human-authored commands: the
+  // Python live re-check cannot see the account type through mcp-atlassian
+  // (its comment shape omits it), so this raw-Jira gate is authoritative.
+  if (authorType !== "atlassian" && authorType !== "customer") return undefined;
   return {
     control_key: issueKey(control),
     parent_key: parentKey(control),
     request_comment_id: requestComment.id,
     latest_resolver_run_hash: latestRunHash,
     author_id: requestComment.authorId,
-    author_type: text(author.accountType) || text(author.account_type),
+    author_type: authorType,
     author_name: text(author.displayName) || text(author.display_name) || requestComment.authorId,
     created: requestComment.created,
     command: accept

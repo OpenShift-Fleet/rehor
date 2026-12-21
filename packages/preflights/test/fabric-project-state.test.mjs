@@ -555,6 +555,47 @@ test("resolve intake includes external blockers of direct children outside the p
   );
 });
 
+test("accept decisions build only for human-typed raw Jira authors", async () => {
+  // The Python live re-check cannot see an account type through
+  // mcp-atlassian (its comment shape omits it), so this raw-Jira gate is
+  // the authoritative human-vs-app check for resolver decisions.
+  const runHash = "f".repeat(64);
+  const receipt = {
+    id: "91",
+    body: `RESOLVER: Coordinator update - Comment resolution\n\n[resolve-watermark: 2026-12-18T11:00:00.000Z · last-ids: ]\nResolver run: prior ${runHash}`,
+    created: "2026-12-18T11:00:00.000Z",
+    author: { accountId: "authenticated-bot" },
+  };
+  const humanAccept = {
+    id: "92",
+    body: "/coord accept all",
+    created: "2026-12-18T12:00:00.000Z",
+    author: { accountId: "human-user", accountType: "atlassian" },
+  };
+  const human = project(
+    await run({
+      comments: [approval, ownComment, receipt, humanAccept],
+      tasks: [task("prior-snapshot")],
+    }),
+  );
+  assert.equal(human.resolver_decision.command.kind, "accept");
+  assert.equal(human.resolver_decision.command.action_ids, "all");
+  assert.equal(human.resolver_decision.author_type, "atlassian");
+
+  const appAccept = {
+    ...humanAccept,
+    id: "93",
+    author: { accountId: "app-account", accountType: "app" },
+  };
+  const app = project(
+    await run({
+      comments: [approval, ownComment, receipt, appAccept],
+      tasks: [task("prior-snapshot")],
+    }),
+  );
+  assert.equal(app.resolver_decision, undefined);
+});
+
 test("automatic on-comments resolution starts from new comments inside the latest 50 issue windows", async () => {
   const baseline = project(await run());
   const now = Date.now();
