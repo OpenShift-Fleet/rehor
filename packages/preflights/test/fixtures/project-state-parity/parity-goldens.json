@@ -1,7 +1,7 @@
 {
   "cases": [
     {
-      "digest": "f93f9e15c5aeb70910c4f03251b93b8d2390107df06219af59ca9f8a6661b9e4",
+      "digest": "79b534a0cc661a2dff64d0dab67b857d034bc97c5a8df4cdaec95048eaeee15d",
       "implementation_label": "implementation-bot",
       "mcp": [
         {
@@ -69,9 +69,7 @@
           "phase_labels": [
             "phase:01"
           ],
-          "planning_labels": [
-            "triaged"
-          ],
+          "planning_labels": [],
           "priority": "High",
           "related": [],
           "repo_labels": [],
@@ -2760,7 +2758,7 @@
       "team_field_id": "customfield_10001"
     },
     {
-      "digest": "13e89d0a5462d6ac5f91195863a41d0247c72cc55be2ebe9563937dc2058f947",
+      "digest": "9046c0d105f4426534ef1ba940ab3c2c81ca2d028906c2a541abaa5b95e4fb04",
       "implementation_label": "implementation-bot",
       "mcp": [
         {
@@ -2855,9 +2853,7 @@
           "phase_labels": [
             "phase:01"
           ],
-          "planning_labels": [
-            "triaged"
-          ],
+          "planning_labels": [],
           "priority": "Medium",
           "related": [
             "RHCLOUD-2"

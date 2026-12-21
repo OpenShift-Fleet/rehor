@@ -25,6 +25,7 @@ const SEARCH_API = "/rest/api/3";
 const ISSUE_API = "/rest/api/2";
 const PAGE_SIZE = 50;
 const MAX_JIRA_PAGES = 100;
+const MAX_RECENT_COMMENTS = 50;
 
 function requireRecord(value: unknown, message: string): RecordData {
   const obj = record(value);
@@ -101,7 +102,11 @@ export function createProjectReads(proxy: ProxyWiring) {
     return account;
   }
 
-  async function comments(key: string) {
+  /** Full paginated comment history in chronological order. Routing,
+   * planner receipts, and resolver settings need commands and receipts that
+   * can be older than any bounded window, so the control history reads every
+   * page. */
+  async function controlComments(key: string) {
     const items: RecordData[] = [];
     const ids = new Set<string>();
     for (let page = 0; page < MAX_JIRA_PAGES; page++) {
@@ -132,6 +137,38 @@ export function createProjectReads(proxy: ProxyWiring) {
       if (result.comments.length === 0) throw new Error(`Jira comments truncated for ${key}`);
     }
     throw new Error(`Jira comments exceeded page limit for ${key}`);
+  }
+
+  async function comments(key: string) {
+    const result = requireRecord(
+      await jira.getJson(`${ISSUE_API}/issue/${encodeURIComponent(key)}/comment`, {
+        query: { startAt: 0, maxResults: MAX_RECENT_COMMENTS, orderBy: "-created" },
+      }),
+      `Invalid Jira comment response for ${key}`,
+    );
+    const comments = result.comments;
+    const total = result.total;
+    if (
+      !Array.isArray(comments) ||
+      typeof total !== "number" ||
+      !Number.isSafeInteger(total) ||
+      total < comments.length ||
+      comments.length !== Math.min(total, MAX_RECENT_COMMENTS) ||
+      (result.startAt !== undefined && result.startAt !== 0)
+    ) {
+      throw new Error(`Invalid Jira recent-comment window for ${key}`);
+    }
+    const ids = new Set<string>();
+    for (const item of comments) {
+      const comment = requireRecord(item, `Invalid Jira comment on ${key}`);
+      const id = typeof comment.id === "number" ? String(comment.id) : text(comment.id);
+      if (!id || ids.has(id) || !Object.hasOwn(comment, "body"))
+        throw new Error(`Invalid Jira comment on ${key}`);
+      ids.add(id);
+    }
+    // Jira returns this bounded window newest-first; consumers rely on
+    // chronological order for command receipts and watermark parsing.
+    return [...comments].reverse();
   }
 
   type PullRequest = { repo: string; number: number; title: string; url: string; labels: string[] };
@@ -260,7 +297,7 @@ export function createProjectReads(proxy: ProxyWiring) {
     return { tickets, errors: Object.fromEntries(errors) };
   }
 
-  return { search, issue, comments, prSnapshot, botAccountId };
+  return { search, issue, comments, controlComments, prSnapshot, botAccountId };
 }
 
 export function readError(error: unknown): string {

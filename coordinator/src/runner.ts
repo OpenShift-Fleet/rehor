@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { realpath } from "node:fs/promises";
+import { realpath, writeFile } from "node:fs/promises";
+import { resolve } from "node:path";
 import { promisify } from "node:util";
 import type { CompatibilitySink, PreflightCycleInput } from "./adapters/compatibility";
 import { FileCycleAdmission } from "./adapters/file-admission";
@@ -455,6 +456,16 @@ export async function runCoordinator(
       // Fail during preparation, with preflight-error backoff, rather than on
       // every run attempt when the deployment cannot serve this selection.
       validateOpenCodeDeployment(prepared, options.openCodeDeployment, environment);
+      // Persist the cycle payload where the agent's own tools can reach it.
+      // The work prompt is also the model's first message, but agents
+      // reliably locate and grep workspace files; a large JSON prompt is
+      // otherwise easy to misread as missing (observed: a resolve cycle
+      // reporting "searched workspace data and bot log with no matching
+      // payload" while the complete resolver context sat in its prompt).
+      if (prepared.prompt !== undefined)
+        await writeFile(resolve(options.dataDirectory, "cycle-input.json"), prepared.prompt, {
+          mode: 0o600,
+        });
       logger.log("INFO", "Cycle configuration prepared", {
         runtime: prepared.config.runtimeId,
         provider: prepared.config.providerId,
