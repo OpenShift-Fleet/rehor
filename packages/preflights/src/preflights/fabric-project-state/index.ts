@@ -183,8 +183,12 @@ async function buildResolverContext(
         questionKeys.add(value);
     }
     if (typeof question.criterion_id === "string") questionCriteria.add(question.criterion_id);
-    const serialized = JSON.stringify(question);
-    for (const match of serialized.matchAll(RESOLVER_JIRA_KEY)) questionKeys.add(match[0]);
+    // Scan only the question prose for Jira keys. Serializing the whole
+    // question also swept structured ids (criterion_id "AC-4" matches the
+    // Jira-key shape) and turned an unreadable criterion reference into a
+    // failing Jira read for the whole scan.
+    const prose = typeof question.question === "string" ? question.question : "";
+    for (const match of prose.matchAll(RESOLVER_JIRA_KEY)) questionKeys.add(match[0]);
   }
   for (const ticket of planTickets) {
     if (!questionCriteria.size || !Array.isArray(ticket.criterion_ids)) continue;

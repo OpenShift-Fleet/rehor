@@ -425,6 +425,42 @@ test("resolve context includes the latest 50 Epic comments and all scoped child 
   assert.equal(child.comments[0].id, "201");
 });
 
+test("resolve context scans only question prose, not structured criterion ids", async () => {
+  const request = {
+    id: "100",
+    body: "/coord resolve",
+    created: "2026-12-18T12:00:00.000Z",
+    author: { accountId: "human-user", accountType: "atlassian", displayName: "Human" },
+  };
+  const document = plannerTaskDocument([ticket(4)], {
+    questions: [
+      {
+        id: "Q-1",
+        scope: "tickets",
+        criterion_id: "AC-4",
+        ticket_ids: ["RHCLOUD-4"],
+        question: "Does RHCLOUD-77 already cover the migration guide?",
+      },
+    ],
+  });
+  const external = ticket(77, { parent: { key: "RHCLOUD-900" }, status: { name: "Done" } });
+  const result = project(
+    await run({
+      comments: [request],
+      children: [ticket(4)],
+      tasks: [task("prior-snapshot")],
+      taskDocuments: { [control.key]: document },
+      externalIssues: { "RHCLOUD-77": external },
+    }),
+  );
+  const resolver = result.resolver_context;
+  // The criterion id matches the Jira-key shape but must never be read as an issue.
+  assert.ok(!resolver.sources.some(({ key }) => key === "AC-4"));
+  // Jira keys in the question prose are still resolved as external sources.
+  const externalSource = resolver.sources.find(({ key }) => key === "RHCLOUD-77");
+  assert.equal(externalSource?.role, "external");
+});
+
 test("automatic on-comments resolution starts from new comments inside the latest 50 issue windows", async () => {
   const baseline = project(await run());
   const now = Date.now();
@@ -841,7 +877,7 @@ const coordinationBlock = (hash, tickets, omitHash = false) =>
   }) +
   "\n```";
 
-function plannerTaskDocument(children, { snapshotChildren = children, parking = [] } = {}) {
+function plannerTaskDocument(children, { snapshotChildren = children, parking = [], questions = [] } = {}) {
   const ticketSnapshot = plannerTicketSnapshot(snapshotChildren, teamFieldId);
   const inputSnapshotHash = planDigest(ticketSnapshot);
   const planTickets = snapshotChildren.map((issue) => ({
@@ -871,7 +907,7 @@ function plannerTaskDocument(children, { snapshotChildren = children, parking = 
       tickets: planTickets,
       parking,
       diff: [],
-      questions: [],
+      questions,
       assumptions: [],
     },
   };
