@@ -43,6 +43,9 @@ const planningLabelFixture = JSON.parse(
     "utf8",
   ),
 );
+const teamScopeFixture = JSON.parse(
+  readFileSync(new URL("./fixtures/project-state-parity/team-scope.json", import.meta.url), "utf8"),
+);
 const parent = {
   key: parentKey,
   fields: {
@@ -664,6 +667,38 @@ test("without a selected control Team the preflight includes all Teams", async (
     result.tickets.map(({ key }) => key),
     ["RHCLOUD-4", "RHCLOUD-5"],
   );
+});
+
+test("R-D12 Team scoping matches the shared parity fixture", async () => {
+  assert.equal(teamScopeFixture.team_field_id, teamFieldId);
+  const childOf = (entry) => {
+    const issue = ticket(Number(entry.key.split("-").at(-1)));
+    if (entry.team_field_missing) delete issue.fields[teamFieldId];
+    else issue.fields[teamFieldId] = entry.team === null ? null : { id: entry.team };
+    return issue;
+  };
+  for (const scenario of teamScopeFixture.cases) {
+    const scopedControl = structuredClone(control);
+    scopedControl.fields[teamFieldId] =
+      scenario.control_team === null ? null : { id: scenario.control_team };
+    const children = scenario.children.map(childOf);
+    const options = { control: scopedControl, children, params: { placement_required: true } };
+    if (scenario.expected.error) {
+      const result = await run(options);
+      assert.equal(result.status, "error", scenario.name);
+      assert.match(result.content, new RegExp(`Missing Jira field ${teamFieldId}`), scenario.name);
+      continue;
+    }
+    const result = project(await run(options));
+    assert.deepEqual(
+      result.tickets.map(({ key }) => key).sort(),
+      [...scenario.expected.in_scope].sort(),
+      scenario.name,
+    );
+    const scoped = new Set(result.tickets.map(({ key }) => key));
+    for (const key of scenario.expected.other_team)
+      assert.ok(!scoped.has(key), `${key} must be out of scope: ${scenario.name}`);
+  }
 });
 
 test("parked and external blocker assessment matches the shared parity fixture", async () => {

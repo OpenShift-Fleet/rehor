@@ -1,0 +1,48 @@
+{
+  "team_field_id": "customfield_10001",
+  "control_key": "RHCLOUD-2",
+  "parent_key": "RHCLOUD-1",
+  "cases": [
+    {
+      "name": "control with Team scopes Epic children to that Team",
+      "control_team": "team-1",
+      "children": [
+        { "key": "RHCLOUD-4", "team": "team-1" },
+        { "key": "RHCLOUD-5", "team": "team-2" },
+        { "key": "RHCLOUD-6", "team": null }
+      ],
+      "expected": {
+        "in_scope": ["RHCLOUD-4"],
+        "other_team": ["RHCLOUD-5", "RHCLOUD-6"],
+        "error": false
+      }
+    },
+    {
+      "name": "control without Team spans every Team in the Epic",
+      "control_team": null,
+      "children": [
+        { "key": "RHCLOUD-4", "team": "team-1" },
+        { "key": "RHCLOUD-5", "team": "team-2" },
+        { "key": "RHCLOUD-6", "team": null }
+      ],
+      "expected": {
+        "in_scope": ["RHCLOUD-4", "RHCLOUD-5", "RHCLOUD-6"],
+        "other_team": [],
+        "error": false
+      }
+    },
+    {
+      "name": "child missing the Team field in the Jira response is an error",
+      "control_team": "team-1",
+      "children": [
+        { "key": "RHCLOUD-4", "team": "team-1" },
+        { "key": "RHCLOUD-7", "team_field_missing": true }
+      ],
+      "expected": {
+        "in_scope": null,
+        "other_team": null,
+        "error": true
+      }
+    }
+  ]
+}
