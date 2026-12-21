@@ -2399,6 +2399,17 @@ test("identical blocked resolve request is paced until the window, a new comment
     }),
   );
   assert.equal(changed.resolver_context.request_comment_id, "100");
+  // Reworded blocker prose keeps the same stable identity, so the pacing
+  // window still holds (REHOR-289): the coordinator rewords its recorded
+  // blockers between blocked cycles.
+  assert.equal(
+    (
+      await scan({
+        tasks: [blockedTask(["project-resolver subagent not reachable this session"])],
+      })
+    ).status,
+    "skip",
+  );
 });
 
 test("resolver blocked-retry leaves first attempts and blocker-free tasks unpaced", async () => {

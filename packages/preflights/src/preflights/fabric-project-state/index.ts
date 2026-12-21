@@ -1283,6 +1283,13 @@ export const fabricProjectState = definePreflight({
       let catalogRepos: ProjectReposMap | undefined;
       const { project, controlLabel, implementationLabel, teamFieldId } = params;
       const blockedRetry = createBlockedRetry(ctx.instanceId, id, params.blocked_retry_minutes);
+      // The resolver gate paces on the stable blocker identity: the
+      // coordinator rewords its recorded blockers between blocked cycles,
+      // and reworded prose must not defeat the pacing window (REHOR-289).
+      // The planner gate keeps the historical raw-blocker fingerprint.
+      const resolveRetry = createBlockedRetry(ctx.instanceId, id, params.blocked_retry_minutes, {
+        stableBlockerIdentity: true,
+      });
       operation = "search Jira controls";
       const candidates = await reads.search(
         `project = "${project}" AND labels = "${controlLabel}" ORDER BY key ASC`,
@@ -1564,7 +1571,7 @@ export const fabricProjectState = definePreflight({
         const resolvePaced =
           pendingResolveRequest != null &&
           task !== undefined &&
-          blockedRetry?.check(
+          resolveRetry?.check(
             task,
             `resolve:${pendingResolveRequest.id}`,
             comments
@@ -1572,7 +1579,7 @@ export const fabricProjectState = definePreflight({
               .map(({ id }) => id)
               .sort(),
           ) === "waiting";
-        blockedRetry?.commit();
+        resolveRetry?.commit();
         const actionableComments =
           resolvePaced && pendingResolveRequest
             ? newComments.filter((item) => item.id !== pendingResolveRequest.id)
