@@ -120,6 +120,54 @@ test("memory transport allows authenticated MCP lifecycle calls only at the exac
   assert.ok(fixture.requests.every(({ authorization }) => authorization === `Bearer ${token}`));
 });
 
+test("WatchDuty MintMaker reads and deletes tracking memory via scoped MCP", async (t) => {
+  const operations = [];
+  const fixture = await gateway(t, (req, res) => {
+    if (req.method === "POST" && req.url === "/mcp") {
+      let body = "";
+      req.setEncoding("utf8");
+      req.on("data", (chunk) => { body += chunk; });
+      req.on("end", () => {
+        const request = JSON.parse(body);
+        const reply = (result) => json(res, { jsonrpc: "2.0", id: request.id, result });
+        if (request.method === "initialize") {
+          return reply({ protocolVersion: "2025-03-26", capabilities: {}, serverInfo: { name: "fixture", version: "1" } });
+        }
+        if (request.method === "notifications/initialized") return res.writeHead(202).end();
+        const { name, arguments: args } = request.params;
+        operations.push({ name, args });
+        if (name === "memory_list") {
+          return reply({ structuredContent: { items: [{ id: 7, content: "tracked", tags: ["mintmaker", "mintmaker:app#11"] }] } });
+        }
+        if (name === "memory_delete") return reply({ structuredContent: { deleted: true } });
+        return json(res, {}, 404);
+      });
+      return;
+    }
+    if (req.url === "/github/graphql") {
+      return json(res, { data: { repository: { pullRequest: { state: "MERGED" } } } });
+    }
+    if (req.method === "DELETE" && req.url.startsWith("/api/tasks/")) {
+      operations.push({ name: "archive-task" });
+      return json(res, { archived: true });
+    }
+    return json(res, {}, 404);
+  });
+
+  const result = await runTsPreflight({
+    profile: profile([{ id: "obsint-mintmaker-prs", with: { report_repo: "fixture/report", report_path: "prs.csv" } }]),
+    wiring: fixture.wiring,
+  });
+  assert.equal(result.action, "skip", JSON.stringify(result.scripts));
+  assert.deepEqual(operations, [
+    { name: "memory_list", args: { tag: "mintmaker", limit: 100 } },
+    { name: "archive-task" },
+    { name: "memory_delete", args: { id: 7 } },
+  ]);
+  assert.ok(fixture.requests.some(({ url }) => url === "/github/repos/fixture/report/contents/prs.csv"));
+  assert.ok(fixture.requests.every(({ url }) => !url.startsWith("/api/memories")));
+});
+
 test("redirect following cannot send gateway credential to another origin or off-route path", async (t) => {
   const outside = await gateway(t, (_req, res) => json(res, {}));
   const fixture = await gateway(t, (req, res) => {

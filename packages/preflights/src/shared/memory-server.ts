@@ -646,12 +646,11 @@ export function createMemoryServerClient(config: MemoryServerClientConfig): Memo
     ]);
   }
 
-  async function readTaskDocument(
-    externalKey: string,
-    name: string,
-    options: TaskKeyLookupOptions | undefined,
-  ): Promise<MemoryTaskDocument | undefined> {
-    const sourceType = options?.sourceType ?? "jira";
+  async function withMemoryMcp<T>(
+    use: (
+      callTool: (tool: string, args: Record<string, unknown>) => Promise<unknown>,
+    ) => Promise<T>,
+  ): Promise<T> {
     const endpoint = `${normalizeMemoryBaseUrl(config.baseUrl).replace(/\/+$/, "")}/mcp`;
     const fetchImpl: FetchLike = config.fetch ?? fetch;
     const timeoutMs = config.timeoutMs ?? 10_000;
@@ -771,6 +770,34 @@ export function createMemoryServerClient(config: MemoryServerClientConfig): Memo
         throw new Error("Bot Memory MCP initialize result has an unsupported protocolVersion");
       protocolVersion = version;
       await request({ jsonrpc: "2.0", method: "notifications/initialized" }, true);
+      return await use(callTool);
+    } finally {
+      if (sessionId && protocolVersion) {
+        try {
+          await fetchImpl(endpoint, {
+            method: "DELETE",
+            headers: {
+              ...baseHeaders,
+              "mcp-session-id": sessionId,
+              "mcp-protocol-version": protocolVersion,
+            },
+            signal: AbortSignal.timeout(Math.min(timeoutMs, 2_000)),
+            redirect: "error",
+          });
+        } catch {
+          // Session expiry is server-managed; close failure does not hide the operation result.
+        }
+      }
+    }
+  }
+
+  async function readTaskDocument(
+    externalKey: string,
+    name: string,
+    options: TaskKeyLookupOptions | undefined,
+  ): Promise<MemoryTaskDocument | undefined> {
+    const sourceType = options?.sourceType ?? "jira";
+    return withMemoryMcp(async (callTool) => {
       const listed = await callTool("task_document_list", {
         external_key: externalKey,
         source_type: sourceType,
@@ -796,24 +823,7 @@ export function createMemoryServerClient(config: MemoryServerClientConfig): Memo
         throw new Error("Bot Memory returned an invalid task document");
       }
       return result as unknown as MemoryTaskDocument;
-    } finally {
-      if (sessionId && protocolVersion) {
-        try {
-          await fetchImpl(endpoint, {
-            method: "DELETE",
-            headers: {
-              ...baseHeaders,
-              "mcp-session-id": sessionId,
-              "mcp-protocol-version": protocolVersion,
-            },
-            signal: AbortSignal.timeout(Math.min(timeoutMs, 2_000)),
-            redirect: "error",
-          });
-        } catch {
-          // Session expiry is server-managed; close failure does not hide the read result.
-        }
-      }
-    }
+    });
   }
 
   return {
@@ -845,23 +855,38 @@ export function createMemoryServerClient(config: MemoryServerClientConfig): Memo
       }
       throw new PreflightExecutionError({ code: "memory-task-page-limit" });
     },
-    async listMemories(tag, limit = 100) {
-      try {
-        const data = await http.getJson<{ items: readonly MemoryRecord[] }>("/api/memories", {
-          query: { tag, limit },
-        });
-        if (!Array.isArray(data?.items)) throw new Error("Invalid memory listing");
-        return data.items;
-      } catch (error) {
-        throw authReject(error);
-      }
+    listMemories(tag, limit = 100) {
+      // Dispatcher preflights use the authenticated MCP route for generic memories.
+      return withMemoryMcp(async (callTool) => {
+        const data = await callTool("memory_list", { tag, limit });
+        if (
+          !isRecord(data) ||
+          !Array.isArray(data.items) ||
+          data.items.some(
+            (item) =>
+              !isRecord(item) ||
+              (typeof item.id !== "string" && typeof item.id !== "number") ||
+              typeof item.content !== "string" ||
+              !Array.isArray(item.tags) ||
+              item.tags.some((tag: unknown) => typeof tag !== "string"),
+          )
+        ) {
+          throw new Error("Invalid memory listing");
+        }
+        return data.items as MemoryRecord[];
+      });
     },
     async deleteMemory(id) {
-      try {
-        await http.delete<unknown>(`/api/memories/${encodeURIComponent(String(id))}`);
-      } catch (error) {
-        throw authReject(error);
+      const numericId = typeof id === "string" && /^[0-9]+$/.test(id) ? Number(id) : id;
+      if (
+        typeof numericId !== "number" ||
+        !Number.isInteger(numericId) ||
+        numericId < 1 ||
+        numericId > 2_147_483_647
+      ) {
+        throw new Error("Invalid memory ID");
       }
+      await withMemoryMcp((callTool) => callTool("memory_delete", { id: numericId }));
     },
     async archiveTask(externalKey) {
       try {

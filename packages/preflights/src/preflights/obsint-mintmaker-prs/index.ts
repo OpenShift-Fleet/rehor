@@ -217,6 +217,7 @@ async function fetchTrackedMintmakerEntries(
  * The Python `cleanup_merged_prs`: check every tracked PR's state and clean
  * up (archive task + delete memory) the merged/closed ones. Per-entry PR
  * check, archive, and delete failures are caught and continue as warnings.
+ * Keep the tracking marker if archival failed so cleanup can retry.
  */
 async function cleanupMergedPrs(
   deps: ObsintMintmakerDeps,
@@ -243,13 +244,14 @@ async function cleanupMergedPrs(
       await deps.memory.archiveTask(externalKey);
     } catch (error) {
       warnings.push(`could not archive task ${externalKey}: ${errorMessage(error)}`);
+      continue;
     }
     try {
       await deps.memory.deleteMemory(entry.id);
+      cleaned += 1;
     } catch (error) {
       warnings.push(`could not delete memory ${entry.id}: ${errorMessage(error)}`);
     }
-    cleaned += 1;
   }
   return cleaned;
 }

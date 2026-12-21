@@ -317,6 +317,39 @@ const mcpEndpoint = (
   return { fetch, calls, toolCalls };
 };
 
+test("memory listing validates MCP results and closes the session on failure", async () => {
+  const mcp = mcpEndpoint({
+    memory_list: { structuredContent: { items: [{ id: 7, content: "tracked", tags: [null] }] } },
+  });
+  const client = createMemoryServerClient({
+    baseUrl: "https://memory.example/mcp",
+    fetch: mcp.fetch,
+  });
+  await assert.rejects(client.listMemories("watchduty", 10), /Invalid memory listing/);
+  assert.deepEqual(
+    mcp.toolCalls().map(({ params }) => params),
+    [{ name: "memory_list", arguments: { tag: "watchduty", limit: 10 } }],
+  );
+  assert.equal(mcp.calls.at(-1).init.method, "DELETE");
+  assert.ok(mcp.calls.every(({ path }) => path === "/mcp"));
+});
+
+test("memory deletion accepts numeric IDs and propagates MCP tool errors", async () => {
+  const mcp = mcpEndpoint({ memory_delete: { isError: true } });
+  const client = createMemoryServerClient({
+    baseUrl: "https://memory.example/mcp",
+    fetch: mcp.fetch,
+  });
+  await assert.rejects(client.deleteMemory("7invalid"), /Invalid memory ID/);
+  assert.deepEqual(mcp.calls, []);
+  await assert.rejects(client.deleteMemory("7"), /Bot Memory memory_delete call failed/);
+  assert.deepEqual(
+    mcp.toolCalls().map(({ params }) => params),
+    [{ name: "memory_delete", arguments: { id: 7 } }],
+  );
+  assert.equal(mcp.calls.at(-1).init.method, "DELETE");
+});
+
 const descriptor = { id: 7, name: "planner-plan-v1", revision: 3 };
 const document = {
   id: 7,
