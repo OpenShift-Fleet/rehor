@@ -25,13 +25,13 @@ def register_slack_tools(mcp: FastMCP):
         instance_id: str | None = None,
         notify_mode: str = "immediate",
     ) -> dict:
-        """Send a Slack notification. Deduplicates by external_key (48h cooldown per ticket, any event type).
+        """Send a Slack notification. Deduplicates by external_key (48h cooldown, any event type).
 
         In daily_digest mode, suppresses the notification (digest reads from tasks table directly).
 
         external_key: The external identifier (e.g. Jira key 'RHCLOUD-12345').
         source_type: Source system — 'jira', 'github', etc.
-        event_type: 'pr_created', 'release_pending', 'needs_help', 'infra_error', 'review_reminder'.
+        event_type: Notification kind, e.g. 'pr_created', 'review_reminder', or 'test_plan_mr'.
         message: Human-readable message to post. Keep it concise (1-2 sentences + links).
         webhook_url: Slack webhook URL. Defaults to SLACK_WEBHOOK_URL env var on the memory server.
         instance_id: Bot instance identifier (optional, used for digest grouping).
@@ -71,16 +71,35 @@ def register_slack_tools(mcp: FastMCP):
             }
 
         try:
-            if "/services/" in webhook_url:
+            # Slack incoming webhooks and Workflow Builder triggers both consume
+            # a top-level `text` field. Other configured receivers use `msg`.
+            webhook_path = httpx.URL(webhook_url).path
+            if "/services/" in webhook_path or "/triggers/" in webhook_path:
                 payload = {"text": message}
             else:
                 payload = {"msg": message}
             async with httpx.AsyncClient(timeout=10) as client:
                 resp = await client.post(webhook_url, json=payload)
                 resp.raise_for_status()
-        except Exception as e:
-            logger.error("Slack webhook failed: %s", e)
-            return {"sent": False, "reason": f"Webhook error: {e}"}
+        except httpx.HTTPStatusError as error:
+            status_code = error.response.status_code
+            logger.error("Slack webhook returned HTTP %s", status_code)
+            return {"sent": False, "reason": f"Webhook returned HTTP {status_code}"}
+        except httpx.TimeoutException as error:
+            logger.error("Slack webhook timed out (%s)", type(error).__name__)
+            return {
+                "sent": False,
+                "reason": f"Webhook request failed ({type(error).__name__})",
+            }
+        except httpx.RequestError as error:
+            logger.error("Slack webhook request failed (%s)", type(error).__name__)
+            return {
+                "sent": False,
+                "reason": f"Webhook request failed ({type(error).__name__})",
+            }
+        except Exception as error:
+            logger.error("Slack webhook failed (%s)", type(error).__name__)
+            return {"sent": False, "reason": "Webhook request failed"}
 
         await pool.execute(
             """

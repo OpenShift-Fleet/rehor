@@ -2,9 +2,11 @@
 """Send Slack notification via memory-server MCP. Reads SLACK_WEBHOOK_URL from env.
 
 Usage:
-    python3 .claude/skills/slack-notify/slack_notify.py <jira_key> <event_type> <message>
+    python3 .claude/skills/slack-notify/slack_notify.py \
+        <external_key> <event_type> <message>
 
-Event types: pr_created, release_pending, needs_help, infra_error, review_reminder
+Event types include pr_created, release_pending, needs_help, infra_error,
+review_reminder, and test_plan_mr.
 """
 
 import json
