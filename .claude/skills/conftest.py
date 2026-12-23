@@ -9,7 +9,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
 import pytest
 
@@ -130,21 +130,10 @@ def mock_subprocess_result():
 
 
 @pytest.fixture
-def mock_memory_server():
-    """Mock httpx Client for memory server HTTP calls."""
-    with patch("scripts.claim_ticket_operations.httpx.Client") as mock_client_class:
-        mock_client = Mock()
-        mock_client_class.return_value.__enter__.return_value = mock_client
-        mock_response = Mock()
-        mock_response.raise_for_status = Mock()
-        mock_client.post.return_value = mock_response
-        yield mock_client
-
-
-@pytest.fixture
 def successful_jira_responses():
     """Standard JIRA responses for successful workflow."""
     return {
+        "jira_get_issue": {"fields": {"labels": ["repo:test-repo"], "summary": "Test ticket"}},
         "jira_get_transitions": {"transitions": [{"id": TEST_TRANSITION_ID, "name": "In Progress"}]},
         "jira_update_issue": {},
         "jira_transition_issue": {},
